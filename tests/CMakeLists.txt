@@ -19,3 +19,6 @@ if(PIPER_X64)
   add_executable(host_test host_test/host_test.cpp)
   target_link_libraries(host_test PRIVATE piper_common)
 endif()
+# End-to-end through SAPI for both bitnesses; needs `python build.py register-dev` first, so it is not an add_test.
+add_executable(sapi_smoke sapi_smoke/sapi_smoke.cpp)
+target_link_libraries(sapi_smoke PRIVATE piper_common sapi ole32 oleaut32)
