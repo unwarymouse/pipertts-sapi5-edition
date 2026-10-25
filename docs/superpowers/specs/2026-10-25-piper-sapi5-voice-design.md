@@ -1,6 +1,7 @@
 # Piper TTS for Windows: SAPI 5 voice with an installer — design
 
-Date: 2026-10-25. Status: DRAFT (research of 2026-10-25 folded in where marked; see "Decisions still open").
+Date: 2026-10-25. Status: FINAL for 1.0 (research 01 and 02 of 2026-10-25 folded in; every item of
+section 6 is closed).
 
 ## 1. Goal
 
@@ -15,8 +16,10 @@ user add more Piper voices (download from the public Piper voice catalogue, or i
 speaker of multi-speaker voices, and adjust speed.
 
 Out of scope for 1.0: per-voice SAPI tokens (one SAPI entry per Piper voice), pitch control (Piper has
-none), SSML prosody beyond rate and volume, Narrator / OneCore registration, code signing, ARM64 native
-builds, non-Windows.
+none), SSML prosody beyond rate and volume, `Speech_OneCore` registration (Microsoft-signed voices
+only; Narrator reads the classic SAPI 5 voice list and loads the 64-bit DLL, so Piper TTS is expected
+to appear there with no extra work — confirmed by hand in acceptance, not promised), code signing,
+ARM64 native builds, non-Windows.
 
 ### 1.1 The one rule: an average user can install and use it
 
@@ -49,8 +52,34 @@ decision below is checked against:
 - The voice token lives under `HKLM\SOFTWARE\Microsoft\Speech\Voices\Tokens\<id>` and its 32-bit mirror
   under `HKLM\SOFTWARE\WOW6432Node\...`. **SAPI does not enumerate per-user tokens**: measured on this
   machine on 2026-10-25 by cloning the Hazel token into `HKCU\...\Voices\Tokens` — neither
-  `System.Speech` nor `SpVoice.GetVoices()` listed it. So the token needs an elevated installer; user
-  preferences cannot live in the token.
+  `System.Speech` nor `SpVoice.GetVoices()` listed it; research 01 adds that SAPI also refuses to
+  instantiate an HKCU token's engine unless its CLSID is whitelisted under `HKLM\...\Speech\UserTokens`.
+  So the token needs an elevated installer; user preferences cannot live in the token.
+- From research 01 (`docs/research/01-sapi5-engine.md`, measured with a throwaway COM engine on this
+  machine, x86 and x64):
+  - `ThreadingModel=Both` is the only value that works in STA and MTA clients alike.
+  - The engine is created, `SetObjectToken` and `GetOutputFormat` are called on the **client thread**
+    the moment a program selects the voice (or creates `SpVoice` while Piper TTS is the default voice);
+    `Speak` runs on a SAPI worker thread; `GetOutputFormat` can overlap a running `Speak`. One program
+    `Speak` can reach the engine as several engine `Speak` calls; NVDA's cancel arrives as a `Speak`
+    with one empty fragment. `ullAudioStreamOffset` restarts at 0 in every engine `Speak` call.
+  - SAPI applies neither volume nor rate itself: volume = `GetVolume()/100 × State.Volume/100`. A
+    single 5 s `Write` delayed a Stop by 3.5 s, so audio goes out in ≤ 100 ms slices with a
+    `GetActions` poll before each; `pcbWritten` is not reliable after a Stop.
+  - Word and sentence events carry the **length in `wParam` and the character offset in `lParam`**
+    (Microsoft's porting guide has the two reversed); bookmark events pass the string with
+    `SPET_LPARAM_IS_STRING` and SAPI copies it; SAPI itself sends the start- and end-of-stream events.
+  - An exception or access violation escaping any COM method **kills the host program**; every entry
+    point is wrapped in `try/catch(...)`.
+  - The Settings button: SAPI creates a **new instance of the UI class for every** `IsUISupported` and
+    `DisplayUI` call, never calls `SetObjectToken` on it, passes the voice token as `pToken`, and
+    `DisplayUI` must block until the window closes. The Control Panel item is the 64-bit `sapi.cpl`
+    inside a non-elevated `rundll32`, so the 64-bit DLL serves it; a 32-bit `sapi.cpl` exists in
+    SysWOW64 for the rare 32-bit configuration path.
+  - `HKCU\Software\Microsoft\Speech\Voices` is not WOW64-redirected: one `DefaultTokenId` write serves
+    both bitnesses, provided the HKLM token key name is identical in both views.
+  - Windows 11 Smart App Control may block unsigned executables outright; SmartScreen warns on every
+    new unsigned version.
 - The **Settings...** button of the Speech control panel is enabled when the token has a subkey
   `UI\EngineProperties` whose `CLSID` value names a COM class implementing `ISpTokenUI`. IVONA uses the
   engine's own CLSID for it (one class implements `ISpTTSEngine`, `ISpObjectWithToken` and
@@ -107,7 +136,9 @@ Piper TTS\
   bin\PiperSapiHost.exe        64-bit synthesis host: libpiper + onnxruntime, named-pipe server
   bin\PiperVoiceSettings.exe   64-bit Win32 settings window
   bin\piper.dll, onnxruntime.dll, onnxruntime_providers_shared.dll
-  bin\msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll   (app-local VC runtime for onnxruntime)
+  bin\msvcp140.dll, msvcp140_1.dll, vcruntime140.dll, vcruntime140_1.dll
+                               (app-local VC runtime: piper.dll and onnxruntime.dll import exactly these
+                               four, checked with dumpbin 2026-10-25; copied from VS's Redist\MSVC\<ver>\x64\Microsoft.VC145.CRT)
   espeak-ng-data\              full espeak-ng data (all languages, 19 MB)
   LICENSES\                    GPLv3 (project, piper1-gpl, espeak-ng), onnxruntime (MIT), voice model cards
 C:\ProgramData\Piper TTS\voices\      *.onnx + *.onnx.json (+ MODEL_CARD); Users have Modify rights
@@ -131,14 +162,23 @@ life of the product; the Inno Setup AppId is `{44A89756-09F7-42AD-8D7F-9EB08FBB3
 
 - `ISpObjectWithToken`: `SetObjectToken` stores the token and reads from it the string values
   `InstallDir`, `VoicesDir`, `DefaultVoice` (written by the installer or the dev registration script).
+  Nothing else happens there or in the constructor: no host start, no file I/O (the call sits inside
+  every program's `SetVoice`).
 - `ISpTTSEngine::GetOutputFormat`: always answers `SPDFID_WaveFormatEx` with PCM, 16-bit, mono,
   **22050 Hz**, whatever the active model's native rate (the host resamples 16 kHz low-quality voices;
-  medium and high Piper voices are 22050 Hz natively). SAPI converts to the device format itself.
+  medium and high Piper voices are 22050 Hz natively). SAPI converts to the device format itself. The
+  method touches no mutable state (it can run concurrently with `Speak`).
 - `ISpTTSEngine::Speak`: described in 3.4.
-- `ISpTokenUI`: `IsUISupported` returns TRUE only for `SPDUI_EngineProperties`; `DisplayUI` launches
-  `PiperVoiceSettings.exe --parent <hwnd>`, disables the parent window, pumps messages until the
-  process exits, re-enables the parent. (Launching an exe instead of hosting a dialog in the DLL keeps
-  the DLL tiny and lets the same window open from the Start menu.)
+- `ISpTokenUI`: `IsUISupported` returns TRUE only for `SPDUI_EngineProperties` (NULL extra data and
+  NULL `punkObject` accepted). `DisplayUI` works from `pToken` alone (SAPI hands a fresh instance of
+  the class, without `SetObjectToken`): it reads `InstallDir` from the token (falling back to the DLL's
+  own folder, two levels up, when `pToken` is NULL), launches `bin\PiperVoiceSettings.exe --parent
+  <hwnd>` with `AllowSetForegroundWindow`, disables `hwndParent` when it is not NULL, pumps messages in
+  a `MsgWaitForMultipleObjects(QS_ALLINPUT)` loop until the process exits, re-enables the parent and
+  returns `S_OK` (also after Cancel). Launching an exe instead of hosting a dialog in the DLL keeps the
+  DLL tiny and lets the same window open from the Start menu.
+- Every exported method body is wrapped in `try/catch(...)` returning `E_FAIL` (or `E_OUTOFMEMORY`);
+  `DllMain` does nothing but `DisableThreadLibraryCalls`; `DllCanUnloadNow` counts live objects.
 
 Dependencies: Win32 only (kernel32, ole32, oleaut32, advapi32, user32, shell32), static CRT (`/MT`).
 No ATL; a hand-written class factory and `DllRegisterServer`/`DllUnregisterServer` that write only the
@@ -217,7 +257,8 @@ Layout (top to bottom):
 5. **Test**: edit box with a sample sentence and a **Speak** button that speaks through SAPI using the
    Piper TTS token (so the test exercises the real engine, host and current settings). **Stop**.
 6. Check box **Use Piper TTS as the default Windows voice** (writes `DefaultTokenId` under
-   `HKCU\Software\Microsoft\Speech\Voices`, both 64- and 32-bit views).
+   `HKCU\Software\Microsoft\Speech\Voices`; that key is not WOW64-redirected, so one write serves
+   32- and 64-bit programs).
 7. **OK**, **Cancel**, **Apply**.
 
 **Get more voices...** opens a second dialog: it downloads `voices.json` from the Piper voice catalogue
@@ -243,8 +284,12 @@ Command line: `--parent <hwnd>` (owner window; modal behaviour for `DisplayUI`),
 
 ```
 Speak(flags, formatId, pwfx, pFragList, pSite):
+  flags &= SPF_NLP_SPEAK_PUNC (ignored); bytes_written = 0 (offsets restart in every engine Speak)
+  if no fragment has speakable text: queue any bookmark events at offset 0, return S_OK
+      (NVDA's cancel is a Speak with one empty fragment; bookmark-only requests exist)
   settings = read HKCU (+ token defaults)
-  conn = connection to host(settings.ActiveVoice)   // start host if needed; wait ≤ 20 s for HELLO_OK
+  conn = connection to host(settings.ActiveVoice)   // start host if needed; wait ≤ 20 s for HELLO_OK,
+                                                   // polling GetActions every 50 ms: ABORT -> return S_OK
   for each fragment in pFragList:
     SPVA_Bookmark  -> queue SPEI_TTS_BOOKMARK at the current audio byte offset (lParam = bookmark text)
     SPVA_Silence   -> write SilenceMSecs of zero samples (checking actions as below)
@@ -268,15 +313,20 @@ Speak(flags, formatId, pwfx, pFragList, pSite):
             SPVES_SKIP   -> GetSkipInfo; drop the rest of this piece and that many further pieces, CompleteSkip(n)
             SPVES_RATE   -> re-read rate; it applies to pieces not yet sent
             SPVES_VOLUME -> re-read volume now
-            scale samples by volume/100
+            scale samples by (GetVolume()/100) × (fragment State.Volume/100)
           after each piece that is followed by more speech: write SentencePauseMs of silence
   return S_OK
 ```
 
-Events are sent only if `pSite->GetEventInterest()` includes them. `ullAudioStreamOffset` is the byte
-offset of the engine's output stream (22050 Hz × 2 bytes). Pitch (`PitchAdj`), emphasis,
-`SPF_NLP_SPEAK_PUNC` and unknown XML tags are ignored. Text goes to libpiper as UTF-8; espeak-ng does
-number and abbreviation expansion.
+Events are sent only if `pSite->GetEventInterest()` includes them (tested with `SPFEI(...)` bits),
+queued with `AddEvents` **before** the `Write` that carries their audio, offsets non-decreasing.
+`ullAudioStreamOffset` is the byte offset into this `Speak` call's output (22050 Hz × 2 bytes).
+Bookmark events use `SPET_LPARAM_IS_STRING` with `wParam = _wtol(name)`. The engine never sends
+start- or end-of-stream events. Pitch (`PitchAdj`), emphasis, `SPF_NLP_SPEAK_PUNC` and unknown XML
+tags are ignored. `pcbWritten` from `Write` is ignored; the engine counts bytes itself. Text goes to
+libpiper as UTF-8; espeak-ng does number and abbreviation expansion. No `pOutputSite` or fragment
+pointer survives the call; the only state kept between calls is the host connection and the settings
+cache, both behind a lock (one engine instance per `ISpVoice`; a program may hold several).
 
 Error handling: host unreachable after the start-up timeout, or host crashes mid-utterance → one
 respawn attempt for the same utterance; if that fails too, `Speak` returns `E_FAIL` with the reason in
@@ -305,7 +355,8 @@ HKLM\SOFTWARE\Microsoft\Speech\Voices\Tokens\PiperTTS            (and the same u
   Attributes\
     Name      = "Piper TTS"
     Vendor    = "Piper (OHF-Voice)"
-    Language  = "809;409"       (en-GB and en-US so language-filtered pickers find it; see "open")
+    Language  = "809;409"       (en-GB and en-US so language-filtered pickers find it; a query for
+                                 either value matches a semicolon list, research 01 §4.3)
     Gender    = "Male"          (of the bundled voice)
     Age       = "Adult"
     Version   = "1.0"
@@ -359,13 +410,13 @@ User settings (not touched by the installer): `HKCU\Software\Piper TTS\SAPI` as 
 |---|---|---|
 | Unit (doctest, x64) | protocol framing round trips; rate → length_scale mapping; sentence splitting and long-sentence cutting with offsets; proportional word-boundary placement; resampler (16 k and 44.1 k → 22.05 k, length and a sine's frequency preserved); voice config JSON parsing (sample rate, speakers, language, phoneme_type); settings reading against a redirected registry root (`HKCU\Software\Piper TTS Test`); catalogue parsing and slugs from the saved `voices.json` | `build.py test` |
 | Host | start the host on the bundled voice with `--voice-dir voices`; HELLO_OK fields; a **one-sentence** text yields audio (the `PIPER_DONE` trap); a two-sentence text yields two chunks and ≥ 1 s of non-silent audio; CANCEL mid-request ends with DONE 1 quickly; second host for the same voice exits; idle exit with `--idle-seconds 2`; a missing voice answers ERROR and exits instead of crashing | a C++ test client |
-| SAPI end to end (x64 **and** x86 builds of the same test) | with the dev registration in place: enumerate `Name=Piper TTS`; speak to a WAV stream and check duration and RMS; events: ≥ 1 sentence boundary, word boundaries equal to the word count and increasing, a `<bookmark mark="x"/>` reported at a plausible offset; rate +5 is shorter than rate 0 and rate −5 longer; async speak stopped by `Speak(NULL, SPF_PURGEBEFORESPEAK)` within 300 ms; volume 50 halves the RMS | `sapi_smoke.exe` |
+| SAPI end to end (x64 **and** x86 builds of the same test) | with the dev registration in place: enumerate `Name=Piper TTS` and `Language=409`; `ISpObjectToken::IsUISupported(EngineProperties)` is TRUE; speak to a WAV stream and check duration and RMS; events (through an `ISpNotifySink` on the default device, since file streams deliver none): ≥ 1 sentence boundary, word boundaries equal to the word count and increasing, a `<bookmark mark="x"/>` reported as a string event; rate +5 is shorter than rate 0 and rate −5 longer; async speak stopped by `Speak(NULL, SPF_PURGEBEFORESPEAK)` within 300 ms; an empty `Speak` returns at once; volume 50 halves the RMS; two `ISpVoice` objects in one process both speak | `sapi_smoke.exe` |
 | Settings window | launches with `--voices-dir`, lists the voice, writes HKCU on OK; the downloader parses a saved `voices.json` and resolves file URLs (unit-level, no network); a manual pass with NVDA or Narrator for accessibility | unit + manual checklist |
 | Installer | build the setup; `/VERYSILENT` install; both registry views have the token; `System.Speech` in 64-bit and 32-bit PowerShell list "Piper TTS"; each speaks to a WAV; `/VERYSILENT` uninstall removes token, CLSIDs and files | `tools\test_installer.ps1` (elevated) |
 
 Manual acceptance (the user): run the installer, open Control Panel → Speech → Text to Speech, pick
-Piper TTS, press Preview, press Settings..., switch voice or speed, Preview again; select Piper TTS in
-NVDA's SAPI5 synthesizer and read a page.
+Piper TTS, press Preview Voice, press Settings..., switch voice or speed, Preview again; select Piper
+TTS in NVDA's SAPI5 synthesizer and read a page; check whether Narrator lists it.
 
 ## 5. Licensing
 
@@ -375,17 +426,20 @@ onnxruntime is MIT. Each voice carries its own dataset licence (the bundled voic
 MODEL_CARD shipped beside it). `LICENSES\` in the install folder holds all of them; the installer shows
 GPL v3 as its licence page.
 
-## 6. Decisions still open (to close before the plan)
+## 6. Decisions that were open, and how they closed
 
-1. `Language` attribute `"809;409"` versus just `809`: confirm from the SAPI docs that a
-   semicolon-separated list matches either value (research 01).
-2. Rate semantics: SAPI's own description of RateAdj (research 01); the `3^(rate/10)` mapping stays
-   unless the docs say otherwise.
+1. CLOSED (research 01 §4.3): `Language = "809;409"` is valid; a query for either LCID matches.
+2. CLOSED (research 01 §1.8): Microsoft specifies only the range; `3^(rate/10)` is what RHVoice,
+   Outloud and NaturalVoiceSAPIAdapter use. Kept.
 3. CLOSED (research 02): no libpiper Windows release exists; build from source (piper1-gpl v1.8.0 +
    onnxruntime 1.22.0), see 3.7.
-4. Narrator / OneCore: only if research 01 finds evidence that a `Speech_OneCore` token loads third-party
-   SAPI engines does an optional installer task "Also offer Piper TTS to Narrator (experimental)" get
-   added; otherwise it stays out of scope.
+4. CLOSED (research 01 §4.8): `Speech_OneCore` is for Microsoft-signed voices and stays out; Narrator
+   uses the classic voice list, so no extra work is planned for it.
 5. CLOSED (research 02): no existing project is worth forking; build this design. Borrow ideas only:
    NaturalVoiceSAPIAdapter (x86/x64 packaging), OpenEvv-sapi5 (pipe host + Inno Setup),
-   mflow888/piper-chromium-sapi5 (fragment and event handling).
+   mflow888/piper-chromium-sapi5 (fragment and event handling), the Microsoft sample engine
+   (`research/refs/Windows-classic-samples/.../samplettsengine`) and this repository's own probe
+   (`research/sapi-probe/sapiprobe.cpp`, a raw-COM engine skeleton that already registers and speaks).
+
+Still unverified until the real engine is registered: what `sapi.cpl` passes to `DisplayUI`
+(`hwndParent`, title) and what Preview Voice sends to `Speak`. The engine copes with NULLs either way.
