@@ -15,3 +15,7 @@ target_compile_definitions(unit_tests PRIVATE "TEST_REPO_ROOT=L\"${PIPER_REPO_RO
 # doctest 2.4.11 forward-declares std::tuple, which MSVC 19.51 flags (C5285); let it include the std headers
 target_compile_definitions(unit_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS)
 add_test(NAME unit_tests COMMAND unit_tests)
+if(PIPER_X64)
+  add_executable(host_test host_test/host_test.cpp)
+  target_link_libraries(host_test PRIVATE piper_common)
+endif()

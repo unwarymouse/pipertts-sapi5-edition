@@ -1,4 +1,5 @@
 add_library(piper_common STATIC
+  host_client.cpp
   logger.cpp
   paths.cpp
   pipe_io.cpp

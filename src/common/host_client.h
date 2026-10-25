@@ -1,0 +1,45 @@
+#pragma once
+#include <windows.h>
+#include <functional>
+#include <string>
+#include "pipe_io.h"
+#include "protocol.h"
+
+namespace piper_sapi {
+
+struct HostLocation {
+    std::wstring host_exe;        // ...\bin\PiperSapiHost.exe
+    std::wstring voices_dir;      // folder holding <voice_id>.onnx and .onnx.json
+    std::wstring espeak_data;     // ...\espeak-ng-data
+    std::wstring voice_id;        // file stem
+    std::wstring pipe_override;   // tests only: use this pipe name instead of pipe_name_for_voice(voice_id)
+    int idle_seconds = 0;         // tests only: passed as --idle-seconds when > 0
+};
+
+// A connection to the host process of one voice. Not thread-safe; one per engine instance.
+class HostClient {
+public:
+    enum class ConnectResult { Ok, Aborted, Timeout, HostFailed };
+    // Connects to the voice's pipe, starting PiperSapiHost.exe when nothing listens, then performs the
+    // HELLO handshake. should_abort is polled every 50 ms. HostFailed carries the host's message in `error`.
+    ConnectResult connect(const HostLocation& where, DWORD timeout_ms, const std::function<bool()>& should_abort, std::wstring& error);
+    bool connected() const { return pipe_.valid(); }
+    const proto::HelloOk& info() const { return info_; }
+    bool send_synth(const proto::SynthRequest& req);
+    bool send_cancel(uint32_t request_id);
+    bool send_shutdown();
+    bool send_ping();
+    PipeStream::ReadStatus read(proto::Frame& out, DWORD timeout_ms, const std::function<bool()>& should_abort = {});
+    void close();
+    uint32_t next_request_id() { return ++last_id_; }
+    static std::wstring pipe_name(const HostLocation& where);
+    // CreateProcess of the host (no window; CREATE_BREAKAWAY_FROM_JOB when allowed). The returned process
+    // handle is the caller's to close (nullptr when not wanted).
+    static bool spawn_host(const HostLocation& where, HANDLE* process, std::wstring& error);
+private:
+    PipeStream pipe_;
+    proto::HelloOk info_;
+    uint32_t last_id_ = 0;
+};
+
+} // namespace piper_sapi

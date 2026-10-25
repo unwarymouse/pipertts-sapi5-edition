@@ -1,0 +1,317 @@
+#include "server.h"
+#include "utf.h"
+
+namespace piper_sapi::host {
+
+using proto::MsgType;
+
+Server::Server(const ServerOptions& opts, PiperSynth& synth, Logger& log) : opts_(opts), synth_(synth), log_(log) {
+    stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ready_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    last_activity_ = GetTickCount64();   // so an idle host that never gets a client still exits
+}
+
+Server::~Server() {
+    stop_all();   // a no-op after run(); joins the worker when run() never ran
+    if (stop_event_) CloseHandle(stop_event_);
+    if (ready_event_) CloseHandle(ready_event_);
+}
+
+bool Server::Connection::send(MsgType t, const std::vector<uint8_t>& p) {
+    if (closed) return false;
+    std::lock_guard lock(write_mutex);
+    if (stream.write_frame(t, p)) return true;
+    closed = true;
+    return false;
+}
+
+bool Server::listen(std::wstring& error) {
+    if (!stop_event_ || !ready_event_) {
+        error = L"cannot create the server's events";
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return false;
+    }
+    DWORD err = ERROR_SUCCESS;
+    listening_ = create_pipe_instance(opts_.pipe_name, true, &err);
+    if (listening_ == INVALID_HANDLE_VALUE) {
+        error = err == ERROR_ACCESS_DENIED ? std::wstring(L"another host owns this voice")
+                                           : L"cannot create the pipe (error " + std::to_wstring(err) + L")";
+        SetLastError(err);   // main exits 0 when another host owns the voice, 3 on any other failure
+        return false;
+    }
+    worker_ = std::thread(&Server::worker, this);
+    return true;
+}
+
+void Server::set_ready(bool ok, const std::string& error) {
+    ready_error_ = error;
+    ready_ok_ = ok;
+    SetEvent(ready_event_);   // after both stores: a thread woken by the event sees them
+}
+
+void Server::request_shutdown() { SetEvent(stop_event_); }
+
+int Server::run() {
+    const HANDLE connect_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!connect_event) log_.log("CreateEvent failed (error %lu): exiting", GetLastError());
+    const HANDLE waits[2] = {connect_event, stop_event_};
+    bool stop = connect_event == nullptr;
+    while (!stop && WaitForSingleObject(stop_event_, 0) != WAIT_OBJECT_0) {
+        reap_sessions();
+        OVERLAPPED ov{};
+        ov.hEvent = connect_event;
+        ResetEvent(connect_event);
+        bool connected = ConnectNamedPipe(listening_, &ov) != FALSE;   // overlapped: normally FALSE plus a reason
+        const DWORD err = connected ? ERROR_SUCCESS : GetLastError();
+        if (err == ERROR_PIPE_CONNECTED) {
+            connected = true;   // the client opened the pipe before this call; the event is never set
+        } else if (err == ERROR_IO_PENDING) {
+            for (;;) {
+                const DWORD w = WaitForMultipleObjects(2, waits, FALSE, 1000);
+                if (w == WAIT_OBJECT_0) {
+                    DWORD n = 0;
+                    connected = GetOverlappedResult(listening_, &ov, &n, FALSE) != FALSE;
+                    break;
+                }
+                if (w == WAIT_TIMEOUT) {
+                    reap_sessions();
+                    if (idle_expired()) {
+                        log_.log("idle exit: no client for %d s", opts_.idle_seconds);
+                        request_shutdown();
+                    }
+                    continue;
+                }
+                // Shutdown (or a failed wait): cancel the connect and let it finish, its OVERLAPPED lives here.
+                if (w != WAIT_OBJECT_0 + 1) log_.log("waiting for clients failed (error %lu): exiting", GetLastError());
+                CancelIoEx(listening_, &ov);
+                DWORD n = 0;
+                GetOverlappedResult(listening_, &ov, &n, TRUE);
+                stop = true;
+                break;
+            }
+        } else if (err != ERROR_SUCCESS && err != ERROR_NO_DATA) {
+            log_.log("ConnectNamedPipe failed (error %lu): exiting", err);
+            break;
+        }
+        if (stop) break;
+        if (!connected) {   // ERROR_NO_DATA and the like: a client came and went, reuse the instance
+            DisconnectNamedPipe(listening_);
+            continue;
+        }
+        auto conn = std::make_shared<Connection>(listening_);
+        ++connections_;
+        last_activity_ = GetTickCount64();
+        DWORD create_error = ERROR_SUCCESS;
+        listening_ = create_pipe_instance(opts_.pipe_name, false, &create_error);
+        sessions_.push_back(Session{conn, std::thread(&Server::serve, this, conn)});
+        if (listening_ == INVALID_HANDLE_VALUE) {
+            log_.log("cannot create another pipe instance (error %lu): exiting", create_error);
+            break;
+        }
+    }
+    if (connect_event) CloseHandle(connect_event);
+    stop_all();
+    return 0;
+}
+
+void Server::stop_all() {
+    if (stop_event_) SetEvent(stop_event_);   // releases connections waiting in HELLO
+    if (listening_ != INVALID_HANDLE_VALUE) {
+        CloseHandle(listening_);
+        listening_ = INVALID_HANDLE_VALUE;
+    }
+    {
+        std::lock_guard lock(queue_mutex_);   // set under the lock, so the worker cannot miss the wakeup
+        stopping_ = true;
+    }
+    queue_cv_.notify_all();
+    // Closing a stream ends its reader's INFINITE wait and any write blocked on a client that stopped
+    // reading, which also cancels the job the worker is synthesizing for it.
+    for (Session& s : sessions_) {
+        s.conn->closed = true;
+        s.conn->stream.close();
+    }
+    if (worker_.joinable()) worker_.join();
+    for (Session& s : sessions_) s.thread.join();
+    sessions_.clear();
+}
+
+void Server::reap_sessions() {
+    for (auto it = sessions_.begin(); it != sessions_.end();) {
+        if (it->conn->finished) {
+            it->thread.join();
+            it = sessions_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool Server::idle_expired() {
+    if (connections_ > 0) return false;
+    {
+        std::lock_guard lock(queue_mutex_);
+        if (!queue_.empty() || current_conn_) return false;
+    }
+    return GetTickCount64() - last_activity_ >= static_cast<ULONGLONG>(opts_.idle_seconds) * 1000;
+}
+
+void Server::serve(std::shared_ptr<Connection> conn) {
+    for (bool open = true; open;) {
+        proto::Frame f;
+        if (conn->stream.read_frame(f, INFINITE) != PipeStream::ReadStatus::Ok) break;
+        switch (f.type) {
+        case MsgType::Hello:
+            open = answer_hello(*conn, f.payload);
+            break;
+        case MsgType::Synth:
+            queue_synth(conn, f.payload);
+            break;
+        case MsgType::Cancel: {
+            uint32_t id = 0;
+            if (proto::decode_cancel(f.payload, id)) cancel_jobs_of(conn.get(), id);
+            else log_.log("malformed CANCEL (%zu bytes)", f.payload.size());
+            break;
+        }
+        case MsgType::Ping:
+            conn->send(MsgType::Pong, {});
+            break;
+        case MsgType::Shutdown:
+            log_.log("SHUTDOWN received: exiting");
+            conn->send(MsgType::Done, proto::encode_done({0, proto::kDoneOk}));   // before the stop closes this pipe
+            request_shutdown();
+            open = false;
+            break;
+        default:   // HelloOk, Error, Audio, Done and Pong only travel to clients
+            log_.log("ignored a message of type %u from a client", static_cast<unsigned>(f.type));
+            break;
+        }
+    }
+    conn->closed = true;
+    cancel_jobs_of(conn.get(), 0);
+    conn->stream.close();
+    --connections_;
+    last_activity_ = GetTickCount64();
+    conn->finished = true;
+}
+
+bool Server::answer_hello(Connection& conn, const std::vector<uint8_t>& payload) {
+    uint32_t version = 0;
+    if (!proto::decode_hello(payload, version) || version != proto::kProtocolVersion) {
+        log_.log("HELLO with unsupported protocol version %u", version);
+        conn.send(MsgType::Error, proto::encode_error({0, proto::kErrBadRequest, "unsupported protocol version " + std::to_string(version)}));
+        return false;
+    }
+    const HANDLE waits[2] = {ready_event_, stop_event_};   // ready first: a failed load still reaches the client
+    if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0) return false;   // stopping before the load ended
+    if (!ready_ok_) {
+        conn.send(MsgType::Error, proto::encode_error({0, proto::kErrVoiceLoad, ready_error_}));
+        return false;
+    }
+    proto::HelloOk info;
+    info.protocol_version = proto::kProtocolVersion;
+    info.sample_rate_native = static_cast<uint32_t>(synth_.config().sample_rate);
+    info.num_speakers = static_cast<uint32_t>(synth_.config().num_speakers);
+    info.piper_version = synth_.piper_version();
+    info.voice_id = to_utf8(opts_.voice_id);
+    return conn.send(MsgType::HelloOk, proto::encode_hello_ok(info));
+}
+
+void Server::queue_synth(const std::shared_ptr<Connection>& conn, const std::vector<uint8_t>& payload) {
+    proto::SynthRequest req;
+    if (!proto::decode_synth(payload, req)) {
+        // Every SYNTH gets a DONE: answer the request id that leads the payload, when there is one.
+        uint32_t id = 0;
+        for (size_t i = payload.size() >= 4 ? 4 : 0; i > 0; --i) id = id << 8 | payload[i - 1];
+        log_.log("req %u: malformed SYNTH (%zu bytes)", id, payload.size());
+        conn->send(MsgType::Error, proto::encode_error({id, proto::kErrBadRequest, "malformed SYNTH request"}));
+        conn->send(MsgType::Done, proto::encode_done({id, proto::kDoneError}));
+        return;
+    }
+    {
+        std::lock_guard lock(queue_mutex_);
+        queue_.push_back(Job{conn, std::move(req), std::make_shared<std::atomic<bool>>(false)});
+    }
+    queue_cv_.notify_one();
+    last_activity_ = GetTickCount64();
+}
+
+void Server::cancel_jobs_of(const Connection* conn, uint32_t request_id) {
+    std::vector<Job> dropped;
+    {
+        std::lock_guard lock(queue_mutex_);
+        for (auto it = queue_.begin(); it != queue_.end();) {
+            if (it->conn.get() == conn && (request_id == 0 || it->req.request_id == request_id)) {
+                dropped.push_back(std::move(*it));
+                it = queue_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (current_cancel_ && current_conn_ == conn && (request_id == 0 || current_id_ == request_id)) *current_cancel_ = true;
+    }
+    for (const Job& job : dropped) {   // never started; answered outside the queue lock, since a write can block
+        job.conn->send(MsgType::Done, proto::encode_done({job.req.request_id, proto::kDoneCancelled}));
+        log_.log("req %u: %zu bytes, 0 chunks, status %u, 0 ms", job.req.request_id, job.req.text.size(),
+                 static_cast<unsigned>(proto::kDoneCancelled));
+    }
+}
+
+void Server::worker() {
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock lock(queue_mutex_);
+            queue_cv_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
+            if (stopping_) return;
+            job = std::move(queue_.front());
+            queue_.pop_front();
+            current_cancel_ = job.cancelled;
+            current_conn_ = job.conn.get();
+            current_id_ = job.req.request_id;
+        }
+        process(job);
+        std::lock_guard lock(queue_mutex_);
+        current_cancel_.reset();
+        current_conn_ = nullptr;
+        current_id_ = 0;
+    }
+}
+
+void Server::process(const Job& job) {
+    Connection& conn = *job.conn;
+    const uint32_t id = job.req.request_id;
+    const ULONGLONG t0 = GetTickCount64();
+    uint32_t chunks = 0;
+    uint32_t status = proto::kDoneCancelled;   // stays so when cancelled, or its client left, before it started
+    int32_t code = proto::kErrSynthesis;
+    std::string error;
+    if (job.cancelled->load() || conn.closed) {
+        // nothing to synthesize
+    } else if (!ready_ok_) {   // only a client that skipped HELLO gets here before the load ended
+        status = proto::kDoneError;
+        code = proto::kErrVoiceLoad;
+        error = "the voice is not loaded";
+    } else {
+        status = synth_.synthesize(
+            job.req, [&] { return job.cancelled->load() || conn.closed.load(); },
+            [&](std::vector<int16_t>&& pcm, uint32_t index) {
+                proto::AudioFrame frame;
+                frame.request_id = id;
+                frame.chunk_index = index;
+                frame.sample_rate = proto::kOutputSampleRate;
+                frame.pcm = std::move(pcm);
+                ++chunks;
+                conn.send(MsgType::Audio, proto::encode_audio(frame));   // a failed send marks the connection closed: cancels
+            },
+            error);
+    }
+    if (status == proto::kDoneError) {
+        log_.log("req %u failed: %s", id, error.c_str());
+        conn.send(MsgType::Error, proto::encode_error({id, code, error}));
+    }
+    conn.send(MsgType::Done, proto::encode_done({id, status}));
+    log_.log("req %u: %zu bytes, %u chunks, status %u, %llu ms", id, job.req.text.size(), chunks, status, GetTickCount64() - t0);
+}
+
+} // namespace piper_sapi::host
