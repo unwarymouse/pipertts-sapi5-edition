@@ -24,6 +24,13 @@ TEST_CASE("abbreviations and single letters do not end a sentence") {
     CHECK(pieces_of(L"Dr. Smith lives at 5 St. James St. in the U.S. today.").size() == 1);
     CHECK(pieces_of(L"See e.g. the manual. Then stop.").size() == 2);
     CHECK(pieces_of(L"Item No. 5 is here. Done.").size() == 2);
+    CHECK(pieces_of(L"I didn't. She did.").size() == 2);                    // an apostrophe does not split a letter run
+    CHECK(pieces_of(L"I didn\u2019t. She did.").size() == 2);               // nor does the typographic one
+    CHECK(pieces_of(L"The book is John's. I borrowed it.").size() == 2);    // a possessive
+    CHECK(pieces_of(L"It was the 1990s. Then it changed.").size() == 2);    // a word with a digit is no abbreviation
+    CHECK(pieces_of(L"(See note B). Then stop.").size() == 2);              // the '.' follows a bracket, not a letter
+    CHECK(pieces_of(L"\u7d42\u308f\u308a\u3002Dr. Smith came.") ==          // the word starts with the piece
+          std::vector<std::wstring>{L"\u7d42\u308f\u308a\u3002", L"Dr. Smith came."});
 }
 
 TEST_CASE("line breaks, ellipses, quotes and CJK terminators") {
@@ -35,6 +42,13 @@ TEST_CASE("line breaks, ellipses, quotes and CJK terminators") {
     CHECK(pieces_of(L"one\vtwo\fthree\u2028four\u2029five\x85six").size() == 6);       // the other line breaks
     CHECK(pieces_of(L"\u5143\u6c17\uff1f\uff01\u3088\u3057\uff01\u884c\u304f\u3002") ==
           std::vector<std::wstring>{L"\u5143\u6c17\uff1f\uff01", L"\u3088\u3057\uff01", L"\u884c\u304f\u3002"});
+    CHECK(pieces_of(L"\u300e\u306f\u3044\u3002\u300f\u3068\u8a00\u3063\u305f\u3002") ==
+          std::vector<std::wstring>{L"\u300e\u306f\u3044\u3002\u300f", L"\u3068\u8a00\u3063\u305f\u3002"});
+    for (const wchar_t closer : {L'\u300d', L'\u300f', L'\u3011', L'\uff09', L'\u3009', L'\u300b', L'\uff63'}) {
+        const auto parts = pieces_of(std::wstring(L"\u306f\u3044\u3002") + closer + L"\u3068\u3002");
+        REQUIRE(parts.size() == 2);
+        CHECK(parts[0].back() == closer);   // each CJK closing bracket stays with its sentence
+    }
 }
 
 TEST_CASE("no text, only whitespace, no terminator") {
@@ -89,6 +103,11 @@ TEST_CASE("long sentences are cut at clause punctuation, then spaces, within the
     REQUIRE(number_spans.size() > 1);
     for (const TextSpan& s : number_spans)                          // a comma inside a number is no clause end
         CHECK((s.offset + s.length == numbers.size() || numbers[s.offset + s.length] == L' '));
+    std::wstring dashed = L"-";
+    for (int i = 0; i < 12; ++i) dashed += L" word";
+    const auto dashed_parts = pieces_of(dashed, 40);
+    REQUIRE(dashed_parts.size() > 1);
+    for (const std::wstring& p : dashed_parts) CHECK(p != L"-");    // a leading "- " is no clause cut
     const auto emoji = split_sentences(L"\U0001F600\U0001F600", 5);  // each emoji alone is over the budget
     REQUIRE(emoji.size() == 2);
     CHECK(emoji[0].length == 2); CHECK(emoji[1].offset == 2); CHECK(emoji[1].length == 2);

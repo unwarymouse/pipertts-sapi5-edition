@@ -19,15 +19,20 @@ size_t text_weight(std::wstring_view text);
 // Whitespace, here and in split_words: iswspace, U+00A0, U+3000 and U+2000-U+200A.
 //
 // Sentence pieces. A sentence ends at . ! ? U+2026 U+3002 U+FF01 U+FF1F (plus any directly following
-// closing quotes/brackets/terminators) when followed by whitespace or the end (a run holding one of the
-// CJK U+3002 U+FF01 U+FF1F ends it whatever follows: CJK text puts no space after them), or at a line
-// break (LF, VT, FF, CR, U+0085, U+2028, U+2029). A '.' after a single letter or after Mr Mrs Ms Dr St
-// vs etc e.g i.e No Prof Sr Jr Inc Ltd (case-insensitive) does not end a sentence. Pieces are trimmed of
-// whitespace at both ends and keep trailing punctuation; whitespace-only stretches produce no piece. A
-// piece heavier than max_weight is cut after the last , ; : or dash (- U+2013 U+2014) within budget
-// that is followed by whitespace (keeping the punctuation with the left part; "1,000" and "10:30" stay
-// whole), else at the last space, else hard (taking at least one character, never half a surrogate
-// pair); max_weight 0 means no cutting.
+// terminators and closing quotes or brackets: " ' ) ] U+2019 U+201D and the CJK U+300D U+300F U+3011
+// U+3009 U+300B U+FF09 U+FF63) when followed by whitespace or the end (a run holding one of the CJK
+// U+3002 U+FF01 U+FF1F ends it whatever follows: CJK text puts no space after them), or at a line break
+// (LF, VT, FF, CR, U+0085, U+2028, U+2029). A '.' right after a letter does not end a sentence when its
+// word (back to whitespace or the piece's start) holds no digit and either its last run of letters is a
+// single letter ("A." "U.S." "e.g." "i.e.") or its letters are Mr Mrs Ms Dr St vs etc No Prof Sr Jr Inc
+// Ltd (case-insensitive). Only a '.' ends a run of letters; apostrophes, quotes and other marks in the
+// word are skipped, so "didn't." and "John's." end a sentence, as does "1990s." (a digit). Pieces are
+// trimmed of whitespace at both ends and keep trailing punctuation; whitespace-only stretches produce no
+// piece. A piece heavier than max_weight is cut after the last , ; : or dash (- U+2013 U+2014) within
+// budget that is followed by whitespace and is not the first character of the text left to cut (keeping
+// the punctuation with the left part; "1,000" and "10:30" stay whole, a leading "- " is no cut), else at
+// the last space, else hard (taking at least one character, never half a surrogate pair); max_weight 0
+// means no cutting.
 std::vector<TextSpan> split_sentences(std::wstring_view text, size_t max_weight = 200);
 
 // Whitespace-separated words of a piece (offsets relative to the piece).

@@ -19,7 +19,11 @@ bool is_line_break(wchar_t c) { return (c >= L'\n' && c <= L'\r') || c == 0x0085
 
 bool is_cjk_terminator(wchar_t c) { return c == 0x3002 || c == 0xFF01 || c == 0xFF1F; }
 bool is_terminator(wchar_t c) { return c == L'.' || c == L'!' || c == L'?' || c == 0x2026 || is_cjk_terminator(c); }
-bool is_closer(wchar_t c) { return c == L'"' || c == L'\'' || c == L')' || c == L']' || c == 0x201D || c == 0x2019 || c == 0x300D; }
+// Closing quotes and brackets, the CJK U+300D U+300F U+3011 U+3009 U+300B U+FF09 U+FF63 included.
+bool is_closer(wchar_t c) {
+    return c == L'"' || c == L'\'' || c == L')' || c == L']' || c == 0x201D || c == 0x2019 || c == 0x300D ||
+           c == 0x300F || c == 0x3011 || c == 0x3009 || c == 0x300B || c == 0xFF09 || c == 0xFF63;
+}
 bool is_clause_mark(wchar_t c) { return c == L',' || c == L';' || c == L':' || c == L'-' || c == 0x2013 || c == 0x2014; }
 
 size_t skip_spaces(std::wstring_view text, size_t i) {
@@ -27,23 +31,29 @@ size_t skip_spaces(std::wstring_view text, size_t i) {
     return i;
 }
 
-// true when the word ending just before index dot is a single letter or a known abbreviation. The word
-// runs back over letters and inner dots ("e.g", "U.S"); it is one when its last letter-run is a single
-// letter or its letters (lower-cased, dots dropped) are a title.
-bool abbreviation_before(std::wstring_view text, size_t dot) {
+// true when the '.' at index dot directly follows a letter and the word it ends, which runs back to the
+// previous whitespace or to from (the piece's first character), is an abbreviation: it holds no digit
+// ("1990s", "1st") and either its last letter-run is a single letter ("A", "U.S", "e.g") or its letters
+// (lower-cased) are a title. Only letters count and only a '.' ends a letter-run: apostrophes, quotes,
+// brackets and hyphens are skipped, so "didn't" and "John's" are one run each.
+bool abbreviation_before(std::wstring_view text, size_t from, size_t dot) {
     static constexpr std::wstring_view kTitles[] = {L"mr", L"mrs", L"ms", L"dr", L"st", L"vs", L"etc",
                                                     L"no", L"prof", L"sr", L"jr", L"inc", L"ltd"};
+    if (dot == from || !std::iswalpha(text[dot - 1])) return false;     // after a bracket or quote: "B)."
     size_t start = dot;
-    while (start > 0 && (std::iswalpha(text[start - 1]) || text[start - 1] == L'.')) --start;
+    while (start > from && !is_space(text[start - 1])) --start;
     std::wstring letters;
     size_t last_run = 0;
     for (size_t i = start; i < dot; ++i) {
-        if (text[i] == L'.') {
+        const wchar_t c = text[i];
+        if (c == L'.') {
             last_run = 0;
-            continue;
+        } else if (std::iswdigit(c)) {
+            return false;
+        } else if (std::iswalpha(c)) {
+            letters += c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c - L'A' + L'a') : c;
+            ++last_run;
         }
-        letters += text[i] >= L'A' && text[i] <= L'Z' ? static_cast<wchar_t>(text[i] - L'A' + L'a') : text[i];
-        ++last_run;
     }
     if (last_run == 1) return true;
     for (std::wstring_view title : kTitles)
@@ -52,10 +62,10 @@ bool abbreviation_before(std::wstring_view text, size_t dot) {
 }
 
 // Where the part of the piece text[from, to) that starts at from (a non-space) ends: to when the rest
-// weighs at most max_weight; else right after the last clause mark within budget that whitespace
-// follows; else at the space the budget ran out on, or the last space within it; else where the budget
-// runs out, taking at least one character. A low surrogate weighs 0, so the budget never runs out
-// between it and its high surrogate.
+// weighs at most max_weight; else right after the last clause mark within budget that is not text[from]
+// (a leading "- " is no cut) and that whitespace follows; else at the space the budget ran out on, or
+// the last space within it; else where the budget runs out, taking at least one character. A low
+// surrogate weighs 0, so the budget never runs out between it and its high surrogate.
 size_t part_end(std::wstring_view text, size_t from, size_t to, size_t max_weight) {
     size_t weight = 0;
     size_t clause = from, space = from;    // the cut candidates found so far; from means none
@@ -71,7 +81,7 @@ size_t part_end(std::wstring_view text, size_t from, size_t to, size_t max_weigh
         }
         weight += w;
         if (is_space(c)) space = i;
-        else if (is_clause_mark(c) && i + 1 < to && is_space(text[i + 1])) clause = i + 1;
+        else if (i > from && is_clause_mark(c) && i + 1 < to && is_space(text[i + 1])) clause = i + 1;
     }
     return to;
 }
@@ -130,7 +140,7 @@ std::vector<TextSpan> split_sentences(std::wstring_view text, size_t max_weight)
             size_t k = j + 1;                   // past the terminators and closers that follow
             bool cjk = is_cjk_terminator(text[j]);
             for (; k < n && (is_terminator(text[k]) || is_closer(text[k])); ++k) cjk = cjk || is_cjk_terminator(text[k]);
-            if ((cjk || k == n || is_space(text[k])) && !(text[j] == L'.' && abbreviation_before(text, j))) {
+            if ((cjk || k == n || is_space(text[k])) && !(text[j] == L'.' && abbreviation_before(text, start, j))) {
                 add_piece(text, start, k, max_weight, pieces);
                 start = k = skip_spaces(text, k);
             }
