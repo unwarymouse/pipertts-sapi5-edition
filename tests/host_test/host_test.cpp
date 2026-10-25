@@ -16,10 +16,9 @@ static int g_failures = 0;
 
 struct Collected { std::vector<AudioFrame> audio; DoneMsg done{}; bool got_done = false; std::wstring error; };
 
-static Collected synth_and_collect(HostClient& c, const std::string& text, bool cancel_after_first_audio = false, DWORD timeout_ms = 30000) {
-    SynthRequest r; r.request_id = c.next_request_id(); r.text = text;
+// Reads frames until request `id`'s DONE or the timeout; cancel_after_first_audio sends its CANCEL on the first AUDIO.
+static Collected collect(HostClient& c, uint32_t id, bool cancel_after_first_audio, DWORD timeout_ms) {
     Collected out;
-    if (!c.send_synth(r)) { out.error = L"send failed"; return out; }
     const ULONGLONG deadline = GetTickCount64() + timeout_ms;
     bool cancelled = false;
     while (GetTickCount64() < deadline) {
@@ -28,16 +27,27 @@ static Collected synth_and_collect(HostClient& c, const std::string& text, bool 
         if (st == PipeStream::ReadStatus::Timeout) continue;
         if (st != PipeStream::ReadStatus::Ok) { out.error = L"pipe closed"; return out; }
         if (f.type == MsgType::Audio) {
-            AudioFrame a; if (decode_audio(f.payload, a) && a.request_id == r.request_id) out.audio.push_back(std::move(a));
-            if (cancel_after_first_audio && !cancelled) { c.send_cancel(r.request_id); cancelled = true; }
+            AudioFrame a; if (decode_audio(f.payload, a) && a.request_id == id) out.audio.push_back(std::move(a));
+            if (cancel_after_first_audio && !cancelled) { c.send_cancel(id); cancelled = true; }
         } else if (f.type == MsgType::Done) {
-            DoneMsg d; if (decode_done(f.payload, d) && d.request_id == r.request_id) { out.done = d; out.got_done = true; return out; }
+            DoneMsg d; if (decode_done(f.payload, d) && d.request_id == id) { out.done = d; out.got_done = true; return out; }
         } else if (f.type == MsgType::Error) {
             ErrorMsg e; decode_error(f.payload, e); std::printf("  host error %d: %s\n", e.code, e.message.c_str());
         }
     }
     out.error = L"timeout";
     return out;
+}
+
+static Collected synth_and_collect(HostClient& c, const std::string& text, bool cancel_after_first_audio = false, DWORD timeout_ms = 30000) {
+    SynthRequest r; r.request_id = c.next_request_id(); r.text = text;
+    if (!c.send_synth(r)) { Collected out; out.error = L"send failed"; return out; }
+    return collect(c, r.request_id, cancel_after_first_audio, timeout_ms);
+}
+
+static bool indices_in_order(const Collected& c) {
+    for (size_t i = 0; i < c.audio.size(); ++i) if (c.audio[i].chunk_index != i) return false;
+    return true;
 }
 
 static size_t total_samples(const Collected& c) { size_t n = 0; for (const auto& a : c.audio) n += a.pcm.size(); return n; }
@@ -51,6 +61,18 @@ static std::wstring arg(int argc, wchar_t** argv, const wchar_t* name) {
 static bool wait_exit(HANDLE process, DWORD ms, DWORD* code) {
     if (WaitForSingleObject(process, ms) != WAIT_OBJECT_0) return false;
     GetExitCodeProcess(process, code); return true;
+}
+
+// True once a host listens on `name`, polled for up to timeout_ms. A probe that opens the pipe closes it at once.
+static bool wait_for_pipe(const std::wstring& name, DWORD timeout_ms) {
+    const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+    for (;;) {
+        HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); return true; }
+        if (GetLastError() == ERROR_PIPE_BUSY) return true;   // there, with every instance taken for a moment
+        if (GetTickCount64() >= deadline) return false;
+        Sleep(50);
+    }
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -83,9 +105,7 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("3. two sentences\n");
     auto two = synth_and_collect(c, "This is the first sentence. And this is the second one.");
     CHECK(two.got_done && two.done.status == kDoneOk, "done ok");
-    bool idx_ok = two.audio.size() >= 2;
-    for (size_t i = 0; i < two.audio.size(); ++i) idx_ok = idx_ok && two.audio[i].chunk_index == i;
-    CHECK(idx_ok, "two chunks, indices 0 and 1");
+    CHECK(two.audio.size() >= 2 && indices_in_order(two), "two chunks, indices 0 and 1");
     CHECK(total_samples(two) >= 22050, "at least 1 s of audio");
 
     std::printf("4. cancel after the first chunk\n");
@@ -121,13 +141,44 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("9. idle exit\n");
     { HostLocation idle = loc; idle.pipe_override = loc.pipe_override + L".idle"; idle.idle_seconds = 2;
       HANDLE p = nullptr; std::wstring e; CHECK(HostClient::spawn_host(idle, &p, e), "idle host spawned");
+      // Its pipe first, so connect() attaches to this host: a host connect() started would lose the race for the
+      // pipe name and exit 0 at once, which would pass for an idle exit.
+      CHECK(wait_for_pipe(HostClient::pipe_name(idle), 10000), "idle host's pipe is up");
       HostClient ic; const auto r = ic.connect(idle, 30000, [] { return false; }, e);
       CHECK(r == HostClient::ConnectResult::Ok, "idle host connected");
       ic.close();
-      DWORD code = 99; CHECK(p && wait_exit(p, 15000, &code) && code == 0, "idle host exited with 0 after the last client left");
+      const ULONGLONG left_at = GetTickCount64();
+      DWORD code = 99; const bool exited = p && wait_exit(p, 15000, &code);
+      const ULONGLONG after = GetTickCount64() - left_at;
+      std::printf("  exit %s %llu ms after the client left\n", exited ? "came" : "not seen", after);
+      CHECK(exited && code == 0, "idle host exited with 0 within 15 s of the last client leaving");
+      CHECK(exited && after + 500 >= idle.idle_seconds * 1000ull, "not before its idle time");
       if (p) CloseHandle(p); }
 
-    std::printf("10. shutdown\n");
+    std::printf("10. a client that stops reading holds up nobody else\n");
+    { HostClient a, b; std::wstring e;
+      const bool both = a.connect(loc, 30000, [] { return false; }, e) == HostClient::ConnectResult::Ok &&
+                        b.connect(loc, 30000, [] { return false; }, e) == HostClient::ConnectResult::Ok;
+      CHECK(both, "clients A and B connected");
+      if (both) {
+          SynthRequest ra; ra.request_id = a.next_request_id(); ra.text = longtext;
+          const ULONGLONG ta = GetTickCount64();
+          CHECK(a.send_synth(ra), "A asked for ten sentences and reads nothing for 3 s");
+          Sleep(200);   // A's request is queued first
+          const ULONGLONG tb = GetTickCount64();
+          auto quick = synth_and_collect(b, "Hello from the other client.", false, 2500);
+          const ULONGLONG b_ms = GetTickCount64() - tb;
+          std::printf("  B's DONE %llu ms after its SYNTH\n", b_ms);
+          CHECK(quick.got_done && quick.done.status == kDoneOk && b_ms <= 2500, "B's one sentence done within 2.5 s");
+          const ULONGLONG waited = GetTickCount64() - ta;
+          if (waited < 3000) Sleep(static_cast<DWORD>(3000 - waited));
+          auto late = collect(a, ra.request_id, false, 30000);
+          std::printf("  A read late: %zu chunks, done %d status %u\n", late.audio.size(), late.got_done ? 1 : 0, late.done.status);
+          CHECK(late.got_done && late.done.status == kDoneOk && late.audio.size() == 10 && indices_in_order(late),
+                "A still gets all ten chunks in order and its DONE");
+      } }
+
+    std::printf("11. shutdown\n");
     CHECK(c.send_shutdown(), "shutdown sent");
     { Frame f; const auto st = c.read(f, 5000); CHECK(st == PipeStream::ReadStatus::Ok && f.type == MsgType::Done, "done after shutdown"); }
     c.close();

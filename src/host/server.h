@@ -26,15 +26,32 @@ public:
     int run();                                              // accept loop until shutdown or idle; returns 0
     void request_shutdown();
 private:
+    // One client. serve()'s thread reads from it; a writer thread of its own writes the frames other threads post,
+    // in order, so a client that reads slowly or not at all (a paused SAPI voice) holds up no other client.
+    // Lock order: out_mutex is never held together with queue_mutex_, and no pipe I/O runs under either.
     struct Connection {
-        PipeStream stream; std::mutex write_mutex; std::atomic<bool> closed{false};
+        struct OutFrame { proto::MsgType type{}; std::vector<uint8_t> payload; };
+        Connection(HANDLE h, Logger& logger) : stream(h), log(logger) {}
+        PipeStream stream;
+        Logger& log;
+        std::atomic<bool> closed{false};                    // gone or let go: post() refuses frames, its synthesis stops
         std::atomic<bool> finished{false};                  // serve() has returned: its thread can be joined at once
-        explicit Connection(HANDLE h) : stream(h) {}
-        bool send(proto::MsgType t, const std::vector<uint8_t>& p);
+        std::thread writer;                                 // started and joined by serve()
+        std::mutex out_mutex;                               // guards the members up to out_stop
+        std::condition_variable out_cv;                     // a frame posted or written, or abandon()
+        std::deque<OutFrame> out_queue;
+        size_t out_bytes = 0;                               // queued frames, headers included
+        bool out_writing = false;                           // the writer is writing a frame it took off out_queue
+        bool out_stop = false;                              // set by abandon(): the queue is dropped and stays empty
+        bool post(proto::MsgType t, std::vector<uint8_t> p);   // queues a frame for the writer; false when closed
+        bool flush(DWORD timeout_ms);                       // waits until everything posted is written (or dropped)
+        void abandon();                                     // closed, queue dropped, stream closed: ends the reader and the writer
+        void finish();                                      // end of serve(): a short flush, abandon(), joins the writer
+        void write_loop();                                  // the writer thread
     };
     struct Job { std::shared_ptr<Connection> conn; proto::SynthRequest req; std::shared_ptr<std::atomic<bool>> cancelled; };
     struct Session { std::shared_ptr<Connection> conn; std::thread thread; };
-    void serve(std::shared_ptr<Connection> conn);           // one thread per connection
+    void serve(std::shared_ptr<Connection> conn);           // one thread per connection (plus its writer)
     bool answer_hello(Connection& conn, const std::vector<uint8_t>& payload);   // false: close the connection
     void queue_synth(const std::shared_ptr<Connection>& conn, const std::vector<uint8_t>& payload);
     void worker();                                          // the single synthesis thread
@@ -42,7 +59,7 @@ private:
     void cancel_jobs_of(const Connection* conn, uint32_t request_id /*0 = all*/);
     bool idle_expired();
     void reap_sessions();                                   // joins the threads of connections that have ended
-    void stop_all();                                        // closes every pipe instance, joins every thread
+    void stop_all();                                        // closes every pipe instance, joins every thread (writers via serve)
     ServerOptions opts_; PiperSynth& synth_; Logger& log_;
     HANDLE listening_ = INVALID_HANDLE_VALUE;               // the instance currently waiting in ConnectNamedPipe
     HANDLE stop_event_ = nullptr; HANDLE ready_event_ = nullptr;

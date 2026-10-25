@@ -21,10 +21,26 @@ std::wstring quoted(const std::wstring& arg) {
     return out + L"\"";
 }
 
-struct OwnedProcess {   // the host this connect() started, watched until its pipe appears
+// The host runs in its own folder, so a relative path is made absolute against the caller's current directory.
+std::wstring absolute(const std::wstring& path) {
+    if (path.empty()) return path;
+    std::wstring out(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetFullPathNameW(path.c_str(), static_cast<DWORD>(out.size()), out.data(), nullptr);
+        if (n == 0) return path;
+        if (n < out.size()) { out.resize(n); return out; }
+        out.resize(n);   // n counts the terminator when the buffer was too small
+    }
+}
+
+struct OwnedProcess {   // the host this connect() started last, watched until its pipe appears
     HANDLE handle = nullptr;
     ~OwnedProcess() { if (handle) CloseHandle(handle); }
 };
+
+// A host that exits 0 found the pipe name taken. If no pipe shows up this long after that exit, the owner left
+// too (an idle exit racing this connect) and connect() starts one more host.
+constexpr ULONGLONG kRespawnAfterMs = 500;
 } // namespace
 
 std::wstring HostClient::pipe_name(const HostLocation& where) {
@@ -33,18 +49,19 @@ std::wstring HostClient::pipe_name(const HostLocation& where) {
 
 bool HostClient::spawn_host(const HostLocation& where, HANDLE* process, std::wstring& error) {
     if (process) *process = nullptr;
-    std::wstring cmdline = L"\"" + where.host_exe + L"\" --voice " + quoted(where.voice_id) + L" --voices-dir " +
-                           quoted(where.voices_dir) + L" --espeak-data " + quoted(where.espeak_data);
+    const std::wstring exe = absolute(where.host_exe);
+    std::wstring cmdline = L"\"" + exe + L"\" --voice " + quoted(where.voice_id) + L" --voices-dir " +
+                           quoted(absolute(where.voices_dir)) + L" --espeak-data " + quoted(absolute(where.espeak_data));
     if (!where.pipe_override.empty()) cmdline += L" --pipe " + quoted(where.pipe_override);
     if (where.idle_seconds > 0) cmdline += L" --idle-seconds " + std::to_wstring(where.idle_seconds);
-    const std::wstring dir = parent_directory(where.host_exe);
+    const std::wstring dir = parent_directory(exe);
     STARTUPINFOW si{};
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
     auto start = [&](DWORD flags) {
-        return CreateProcessW(where.host_exe.c_str(), cmdline.data(), nullptr, nullptr, FALSE, flags, nullptr,
+        return CreateProcessW(exe.c_str(), cmdline.data(), nullptr, nullptr, FALSE, flags, nullptr,
                               dir.empty() ? nullptr : dir.c_str(), &si, &pi) != FALSE;
     };
     // Breakaway keeps the host alive when the client's job object is closed; a job may forbid it.
@@ -67,7 +84,8 @@ HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD t
     const std::string wanted_voice = to_utf8(where.voice_id);
     const ULONGLONG deadline = GetTickCount64() + timeout_ms;
     OwnedProcess spawned;
-    bool did_spawn = false;
+    int spawns = 0;              // hosts this call started: the first, and at most one more after a 0 exit
+    ULONGLONG respawn_at = 0;    // when that one more host is due (0: none planned)
     int closed_retries = 0;
     for (;;) {
         HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
@@ -105,18 +123,23 @@ HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD t
             if (err == ERROR_PIPE_BUSY) {
                 WaitNamedPipeW(name.c_str(), 50);
             } else if (err == ERROR_FILE_NOT_FOUND) {
-                if (!did_spawn) {
+                if (spawns == 0 || (respawn_at != 0 && GetTickCount64() >= respawn_at)) {
                     if (!spawn_host(where, &spawned.handle, error)) return ConnectResult::HostFailed;
-                    did_spawn = true;
+                    ++spawns;
+                    respawn_at = 0;
                 } else if (spawned.handle && WaitForSingleObject(spawned.handle, 0) == WAIT_OBJECT_0) {
-                    // Our host is gone and no pipe is there. Exit code 0 means another host won the race for
-                    // the pipe name and is still starting, so only a failure ends the wait early.
+                    // Our host is gone and no pipe is there. A non-zero code is a failure: report it now. Code 0
+                    // means another host owned the pipe name; it may still be starting, or it may have been
+                    // leaving (an idle exit), and then no pipe comes back: plan one more host (kRespawnAfterMs).
                     DWORD code = 0;
                     GetExitCodeProcess(spawned.handle, &code);
                     if (code != 0) {
                         error = L"PiperSapiHost.exe exited with code " + std::to_wstring(code) + L" before it answered";
                         return ConnectResult::HostFailed;
                     }
+                    CloseHandle(spawned.handle);
+                    spawned.handle = nullptr;
+                    if (spawns == 1) respawn_at = GetTickCount64() + kRespawnAfterMs;
                 }
                 Sleep(50);
             } else {

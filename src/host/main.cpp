@@ -127,6 +127,7 @@ int serve_voice(const Args& a) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    // First, before anything loads piper.dll (delay-loaded): no system error dialog may hold a hidden host open.
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     const auto usage = [] { std::fputws(kUsage, stderr); return kExitBadArguments; };
     Args a;

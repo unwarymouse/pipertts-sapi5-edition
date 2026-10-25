@@ -1,4 +1,5 @@
 #include "synth.h"
+#include <windows.h>
 #include <algorithm>
 #include <cmath>
 #include <exception>
@@ -13,6 +14,19 @@ namespace {
 // espeak-ng's LoadPhData calls exit(1) when one of these is missing, which would end the host silently.
 constexpr const wchar_t* kEspeakCoreFiles[] = {L"phontab", L"phonindex", L"phondata", L"intonations"};
 
+// piper.dll is delay-loaded (src/host/CMakeLists.txt) and loaded here, before any libpiper call, from beside the
+// exe: a missing piper.dll or onnxruntime.dll becomes a load error the client hears about, not the loader's modal
+// dialog and a host that never exits. The module is never freed; the delay-load thunks resolve into it.
+bool load_piper_dll(std::string& error) {
+    static HMODULE module = nullptr;
+    if (module) return true;
+    module = LoadLibraryExW(L"piper.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (module) return true;
+    const DWORD code = GetLastError();
+    error = "piper.dll or onnxruntime.dll is missing beside PiperSapiHost.exe (error " + std::to_string(code) + ")";
+    return false;
+}
+
 // A request value clamped to [lo, hi]; NaN, which std::clamp lets through, gives the voice's default.
 float clamp_or(float value, float lo, float hi, float fallback) {
     return std::isnan(value) ? fallback : std::clamp(value, lo, hi);
@@ -26,6 +40,7 @@ PiperSynth::~PiperSynth() {
 bool PiperSynth::load(const std::wstring& model_path, const std::wstring& config_path, const std::wstring& espeak_data_dir,
                       std::string& error) {
     if (synth_) { error = "a voice is already loaded"; return false; }
+    if (!load_piper_dll(error)) return false;
     if (!file_exists(model_path)) { error = "voice model not found: " + to_utf8(model_path); return false; }
     if (!file_exists(config_path)) { error = "voice config not found: " + to_utf8(config_path); return false; }
     for (const wchar_t* name : kEspeakCoreFiles) {
@@ -38,7 +53,10 @@ bool PiperSynth::load(const std::wstring& model_path, const std::wstring& config
         error = "this voice needs a phonemizer Piper TTS does not include (phoneme_type \"" + config.phoneme_type + "\")";
         return false;
     }
-    try {   // a corrupt model or an unexpected config throws through libpiper's C API
+    // A corrupt model or an unexpected config throws a C++ exception through libpiper's extern "C" API. /EHsc lets
+    // the compiler assume extern "C" functions never throw, so these handlers survive only because this block
+    // also makes C++ calls that can throw (path_for_libpiper builds std::strings): keep one in it.
+    try {
         synth_ = piper_create(path_for_libpiper(model_path).c_str(), path_for_libpiper(config_path).c_str(),
                               path_for_libpiper(espeak_data_dir).c_str());
     } catch (const std::exception& e) {
@@ -66,6 +84,8 @@ uint32_t PiperSynth::synthesize(const proto::SynthRequest& req, const std::funct
     opts.length_scale = clamp_or(req.length_scale, 0.25f, 4.0f, opts.length_scale);
     opts.noise_scale = clamp_or(req.noise_scale, 0.0f, 2.0f, opts.noise_scale);
     opts.noise_w_scale = clamp_or(req.noise_w, 0.0f, 2.0f, opts.noise_w_scale);
+    // As in load(): /EHsc assumes extern "C" functions never throw, so these handlers catch libpiper's exceptions
+    // only because this block also makes C++ calls that can throw (to_pcm16_22050, on_chunk, cancelled): keep one.
     try {
         if (piper_synthesize_start(synth_, req.text.c_str(), &opts) != PIPER_OK) { error = "piper_synthesize_start failed"; return proto::kDoneError; }
         uint32_t index = 0;

@@ -1,9 +1,18 @@
 #include "server.h"
+#include <chrono>
 #include "utf.h"
 
 namespace piper_sapi::host {
 
 using proto::MsgType;
+
+namespace {
+// How long a connection's last frames (a SHUTDOWN's DONE, a refused HELLO's ERROR) may take to leave before its
+// pipe is closed regardless.
+constexpr DWORD kFlushMs = 2000;
+// Clients keep two requests in flight, a few seconds of audio; this much unread means the client is broken.
+constexpr size_t kMaxQueuedBytes = size_t{256} << 20;
+} // namespace
 
 Server::Server(const ServerOptions& opts, PiperSynth& synth, Logger& log) : opts_(opts), synth_(synth), log_(log) {
     stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -17,12 +26,71 @@ Server::~Server() {
     if (ready_event_) CloseHandle(ready_event_);
 }
 
-bool Server::Connection::send(MsgType t, const std::vector<uint8_t>& p) {
+bool Server::Connection::post(MsgType t, std::vector<uint8_t> p) {
     if (closed) return false;
-    std::lock_guard lock(write_mutex);
-    if (stream.write_frame(t, p)) return true;
+    size_t queued = 0;
+    {
+        std::lock_guard lock(out_mutex);
+        if (out_stop) return false;
+        out_bytes += proto::kHeaderSize + p.size();
+        queued = out_bytes;
+        if (queued <= kMaxQueuedBytes) out_queue.push_back(OutFrame{t, std::move(p)});
+    }
+    if (queued > kMaxQueuedBytes) {
+        log.log("a client left %zu MiB unread: closing its connection", queued >> 20);
+        abandon();
+        return false;
+    }
+    out_cv.notify_all();   // all: flush() may be waiting on the same condition variable
+    return true;
+}
+
+bool Server::Connection::flush(DWORD timeout_ms) {
+    std::unique_lock lock(out_mutex);
+    return out_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return out_queue.empty() && !out_writing; });
+}
+
+void Server::Connection::abandon() {
     closed = true;
-    return false;
+    {
+        std::lock_guard lock(out_mutex);
+        out_stop = true;
+        out_queue.clear();
+        out_bytes = 0;
+    }
+    out_cv.notify_all();
+    stream.close();   // outside the lock: ends the reader's wait and a write blocked on a client that stopped reading
+}
+
+void Server::Connection::finish() {
+    flush(kFlushMs);
+    abandon();
+    if (writer.joinable()) writer.join();
+}
+
+void Server::Connection::write_loop() {
+    for (;;) {
+        OutFrame frame;
+        {
+            std::unique_lock lock(out_mutex);
+            out_cv.wait(lock, [this] { return out_stop || !out_queue.empty(); });
+            if (out_stop) return;
+            frame = std::move(out_queue.front());
+            out_queue.pop_front();
+            out_bytes -= proto::kHeaderSize + frame.payload.size();
+            out_writing = true;
+        }
+        const bool written = stream.write_frame(frame.type, frame.payload);   // blocks while the client does not read
+        {
+            std::lock_guard lock(out_mutex);
+            out_writing = false;
+        }
+        out_cv.notify_all();
+        if (!written) {   // the client is gone: drop what is queued, stop its synthesis and end its reader
+            abandon();
+            return;
+        }
+    }
 }
 
 bool Server::listen(std::wstring& error) {
@@ -98,7 +166,7 @@ int Server::run() {
             DisconnectNamedPipe(listening_);
             continue;
         }
-        auto conn = std::make_shared<Connection>(listening_);
+        auto conn = std::make_shared<Connection>(listening_, log_);
         ++connections_;
         last_activity_ = GetTickCount64();
         DWORD create_error = ERROR_SUCCESS;
@@ -125,12 +193,9 @@ void Server::stop_all() {
         stopping_ = true;
     }
     queue_cv_.notify_all();
-    // Closing a stream ends its reader's INFINITE wait and any write blocked on a client that stopped
-    // reading, which also cancels the job the worker is synthesizing for it.
-    for (Session& s : sessions_) {
-        s.conn->closed = true;
-        s.conn->stream.close();
-    }
+    // Closing the streams first ends every reader's INFINITE wait and every write blocked on a client that stopped
+    // reading, and cancels the job the worker is synthesizing; each serve() then joins its writer.
+    for (Session& s : sessions_) s.conn->abandon();
     if (worker_.joinable()) worker_.join();
     for (Session& s : sessions_) s.thread.join();
     sessions_.clear();
@@ -157,6 +222,7 @@ bool Server::idle_expired() {
 }
 
 void Server::serve(std::shared_ptr<Connection> conn) {
+    conn->writer = std::thread(&Connection::write_loop, conn.get());   // joined by finish() below
     for (bool open = true; open;) {
         proto::Frame f;
         if (conn->stream.read_frame(f, INFINITE) != PipeStream::ReadStatus::Ok) break;
@@ -174,11 +240,12 @@ void Server::serve(std::shared_ptr<Connection> conn) {
             break;
         }
         case MsgType::Ping:
-            conn->send(MsgType::Pong, {});
+            conn->post(MsgType::Pong, {});
             break;
         case MsgType::Shutdown:
             log_.log("SHUTDOWN received: exiting");
-            conn->send(MsgType::Done, proto::encode_done({0, proto::kDoneOk}));   // before the stop closes this pipe
+            conn->post(MsgType::Done, proto::encode_done({0, proto::kDoneOk}));
+            conn->flush(kFlushMs);   // written before the stop closes this pipe
             request_shutdown();
             open = false;
             break;
@@ -187,9 +254,9 @@ void Server::serve(std::shared_ptr<Connection> conn) {
             break;
         }
     }
-    conn->closed = true;
+    conn->closed = true;   // no new frames from here on, and the worker drops this client's synthesis
     cancel_jobs_of(conn.get(), 0);
-    conn->stream.close();
+    conn->finish();        // what is already queued (a refused HELLO's ERROR) may still leave, briefly
     --connections_;
     last_activity_ = GetTickCount64();
     conn->finished = true;
@@ -199,13 +266,13 @@ bool Server::answer_hello(Connection& conn, const std::vector<uint8_t>& payload)
     uint32_t version = 0;
     if (!proto::decode_hello(payload, version) || version != proto::kProtocolVersion) {
         log_.log("HELLO with unsupported protocol version %u", version);
-        conn.send(MsgType::Error, proto::encode_error({0, proto::kErrBadRequest, "unsupported protocol version " + std::to_string(version)}));
+        conn.post(MsgType::Error, proto::encode_error({0, proto::kErrBadRequest, "unsupported protocol version " + std::to_string(version)}));
         return false;
     }
     const HANDLE waits[2] = {ready_event_, stop_event_};   // ready first: a failed load still reaches the client
     if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0) return false;   // stopping before the load ended
     if (!ready_ok_) {
-        conn.send(MsgType::Error, proto::encode_error({0, proto::kErrVoiceLoad, ready_error_}));
+        conn.post(MsgType::Error, proto::encode_error({0, proto::kErrVoiceLoad, ready_error_}));
         return false;
     }
     proto::HelloOk info;
@@ -214,7 +281,7 @@ bool Server::answer_hello(Connection& conn, const std::vector<uint8_t>& payload)
     info.num_speakers = static_cast<uint32_t>(synth_.config().num_speakers);
     info.piper_version = synth_.piper_version();
     info.voice_id = to_utf8(opts_.voice_id);
-    return conn.send(MsgType::HelloOk, proto::encode_hello_ok(info));
+    return conn.post(MsgType::HelloOk, proto::encode_hello_ok(info));
 }
 
 void Server::queue_synth(const std::shared_ptr<Connection>& conn, const std::vector<uint8_t>& payload) {
@@ -224,8 +291,8 @@ void Server::queue_synth(const std::shared_ptr<Connection>& conn, const std::vec
         uint32_t id = 0;
         for (size_t i = payload.size() >= 4 ? 4 : 0; i > 0; --i) id = id << 8 | payload[i - 1];
         log_.log("req %u: malformed SYNTH (%zu bytes)", id, payload.size());
-        conn->send(MsgType::Error, proto::encode_error({id, proto::kErrBadRequest, "malformed SYNTH request"}));
-        conn->send(MsgType::Done, proto::encode_done({id, proto::kDoneError}));
+        conn->post(MsgType::Error, proto::encode_error({id, proto::kErrBadRequest, "malformed SYNTH request"}));
+        conn->post(MsgType::Done, proto::encode_done({id, proto::kDoneError}));
         return;
     }
     {
@@ -250,8 +317,8 @@ void Server::cancel_jobs_of(const Connection* conn, uint32_t request_id) {
         }
         if (current_cancel_ && current_conn_ == conn && (request_id == 0 || current_id_ == request_id)) *current_cancel_ = true;
     }
-    for (const Job& job : dropped) {   // never started; answered outside the queue lock, since a write can block
-        job.conn->send(MsgType::Done, proto::encode_done({job.req.request_id, proto::kDoneCancelled}));
+    for (const Job& job : dropped) {   // never started; posted outside the queue lock (lock order, see server.h)
+        job.conn->post(MsgType::Done, proto::encode_done({job.req.request_id, proto::kDoneCancelled}));
         log_.log("req %u: %zu bytes, 0 chunks, status %u, 0 ms", job.req.request_id, job.req.text.size(),
                  static_cast<unsigned>(proto::kDoneCancelled));
     }
@@ -302,15 +369,15 @@ void Server::process(const Job& job) {
                 frame.sample_rate = proto::kOutputSampleRate;
                 frame.pcm = std::move(pcm);
                 ++chunks;
-                conn.send(MsgType::Audio, proto::encode_audio(frame));   // a failed send marks the connection closed: cancels
+                conn.post(MsgType::Audio, proto::encode_audio(frame));   // never blocks: the client's writer sends it
             },
             error);
     }
     if (status == proto::kDoneError) {
         log_.log("req %u failed: %s", id, error.c_str());
-        conn.send(MsgType::Error, proto::encode_error({id, code, error}));
+        conn.post(MsgType::Error, proto::encode_error({id, code, error}));
     }
-    conn.send(MsgType::Done, proto::encode_done({id, status}));
+    conn.post(MsgType::Done, proto::encode_done({id, status}));
     log_.log("req %u: %zu bytes, %u chunks, status %u, %llu ms", id, job.req.text.size(), chunks, status, GetTickCount64() - t0);
 }
 

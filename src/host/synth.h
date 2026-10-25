@@ -15,7 +15,8 @@ public:
     ~PiperSynth();
     PiperSynth(const PiperSynth&) = delete;              // owns the synthesizer; freeing it ends espeak-ng
     PiperSynth& operator=(const PiperSynth&) = delete;
-    // Checks the model, config and espeak-ng data (phontab and the other files espeak-ng exits without)
+    // Loads the delay-loaded piper.dll from beside the exe (a missing DLL is an error here, before any libpiper
+    // call), checks the model, config and espeak-ng data (phontab and the other files espeak-ng exits without)
     // exist, reads the config, refuses unsupported phoneme types, then piper_create inside try/catch.
     // One PiperSynth per process, loaded once.
     bool load(const std::wstring& model_path, const std::wstring& config_path, const std::wstring& espeak_data_dir, std::string& error);
