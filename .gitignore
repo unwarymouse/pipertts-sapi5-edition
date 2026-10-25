@@ -9,3 +9,7 @@ out/
 dist/*.exe
 *.user
 .vs/
+# Portable Inno Setup unpacked by build.py fetch
+tools/innosetup/
+# Compiled third-party runtime (libpiper, onnxruntime, espeak data)
+third_party/
