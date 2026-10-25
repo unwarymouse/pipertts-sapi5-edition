@@ -5,7 +5,19 @@
 #include <olectl.h>
 using namespace piper_sapi::engine;
 
-static const CLSID kEngineClsid = {0xD845E8A9, 0x1AB1, 0x43D1, {0x91, 0x1B, 0x81, 0xB8, 0x1F, 0x7B, 0xCD, 0x0F}};
+// The engine's CLSID, parsed on first use from PIPER_SAPI_ENGINE_CLSID_STRING (generated from CMakeLists.txt, the one
+// place it is written). INIT_ONCE rather than a static with a dynamic initialiser, whose thread-safe guard would give
+// the DLL static TLS (and make DisableThreadLibraryCalls a no-op). False only if that string is malformed.
+static BOOL CALLBACK parse_engine_clsid(PINIT_ONCE, PVOID clsid, PVOID*) {
+    return SUCCEEDED(CLSIDFromString(PIPER_SAPI_ENGINE_CLSID_STRING, static_cast<CLSID*>(clsid)));
+}
+static bool engine_clsid(CLSID* out) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    static CLSID parsed;
+    if (!InitOnceExecuteOnce(&once, parse_engine_clsid, &parsed, nullptr)) return false;
+    *out = parsed;
+    return true;
+}
 
 // REG_SZ value under `key`; name nullptr = the key's default value.
 static bool set_string(HKEY key, const wchar_t* name, const wchar_t* value) {
@@ -22,7 +34,8 @@ STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
     try {
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
-        if (clsid != kEngineClsid) return CLASS_E_CLASSNOTAVAILABLE;
+        CLSID engine;
+        if (!engine_clsid(&engine) || clsid != engine) return CLASS_E_CLASSNOTAVAILABLE;
         auto* f = new (std::nothrow) ClassFactory();
         if (!f) return E_OUTOFMEMORY;
         const HRESULT hr = f->QueryInterface(riid, ppv);
@@ -50,7 +63,9 @@ STDAPI DllRegisterServer() {
             && set_string(ips, L"ThreadingModel", L"Both");
         if (ips) RegCloseKey(ips);
         RegCloseKey(k);
-        return ok ? S_OK : SELFREG_E_CLASS;
+        if (ok) return S_OK;
+        RegDeleteTreeW(HKEY_CLASSES_ROOT, key.c_str());   // a failed write leaves no half-written registration behind
+        return SELFREG_E_CLASS;
     } catch (...) { return SELFREG_E_CLASS; }
 }
 

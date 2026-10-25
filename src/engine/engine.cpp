@@ -20,6 +20,46 @@ std::wstring token_string(ISpObjectToken* token, const wchar_t* name) {
     const std::unique_ptr<wchar_t, CoTaskMemFreer> owned(raw);
     return SUCCEEDED(hr) && raw ? std::wstring(raw) : std::wstring();
 }
+
+constexpr DWORD kCppExceptionCode = 0xE06D7363;   // the SEH code MSVC's `throw` raises
+
+enum class WaitEnd { ProcessExited, Quit, WindowProcThrew };
+
+// run_settings_ui's modal part: disables `parent` (when it is an enabled window) and dispatches this thread's
+// messages until the settings process exits. A WM_QUIT ends the wait undispatched (Quit, its exit code in
+// *quit_code). On every way out the parent is enabled again and both process handles are closed.
+// A C++ exception that a window procedure throws through DispatchMessageW stops here (WindowProcThrew). It must not
+// reach a C++ frame of ours: under /EHsc the compiler takes DispatchMessageW (extern "C") as never throwing, and a
+// scratch test of that (MSVC 14.51) skipped the destructors on x64 and crashed or corrupted the heap on x86. So this is
+// SEH, an __except for C++ exceptions and a __finally for the cleanup, with no C++ objects in the function (C2712).
+WaitEnd wait_for_settings(const PROCESS_INFORMATION& pi, HWND parent, WPARAM* quit_code) {
+    const bool disable = parent && IsWindow(parent) && IsWindowEnabled(parent);
+    WaitEnd end = WaitEnd::ProcessExited;
+    __try {
+        __try {
+            if (disable) EnableWindow(parent, FALSE);
+            bool quit = false;
+            while (!quit) {
+                // MWMO_INPUTAVAILABLE: also wake for messages that were already in the queue before the wait.
+                const DWORD r = MsgWaitForMultipleObjectsEx(1, &pi.hProcess, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                if (r != WAIT_OBJECT_0 + 1) break;   // the process exited (WAIT_OBJECT_0) or the wait failed
+                MSG msg;
+                while (!quit && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    if (msg.message == WM_QUIT) { quit = true; *quit_code = msg.wParam; }
+                    else { TranslateMessage(&msg); DispatchMessageW(&msg); }
+                }
+            }
+            if (quit) end = WaitEnd::Quit;
+        } __except (GetExceptionCode() == kCppExceptionCode ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+            end = WaitEnd::WindowProcThrew;
+        }
+    } __finally {
+        if (disable) { EnableWindow(parent, TRUE); SetForegroundWindow(parent); }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return end;
+}
 } // namespace
 
 std::wstring dll_directory() { return module_directory(g_module); }
@@ -132,6 +172,8 @@ STDMETHODIMP CPiperEngine::DisplayUI(HWND parent, LPCWSTR, LPCWSTR type, void*, 
 
 // Starts <install>\bin\PiperVoiceSettings.exe --parent <hwnd> and blocks, pumping messages, until it exits.
 // The parent window is disabled meanwhile, as a modal dialog would do. S_OK also when the window was cancelled.
+// A WM_QUIT that arrives meanwhile ends the wait (the settings window stays open) and is posted again on the way
+// out, so the host's own message loop still sees it. E_FAIL if one of the host's window procedures threw meanwhile.
 HRESULT run_settings_ui(HWND parent, const std::wstring& install_dir) {
     try {
         const std::wstring exe = join_path(join_path(install_dir, L"bin"), L"PiperVoiceSettings.exe");
@@ -142,17 +184,12 @@ HRESULT run_settings_ui(HWND parent, const std::wstring& install_dir) {
             MessageBoxW(parent, L"Piper TTS Voice Settings could not be started.", L"Piper TTS", MB_OK | MB_ICONERROR); return S_OK;
         }
         AllowSetForegroundWindow(pi.dwProcessId);
-        const bool disable = parent && IsWindow(parent) && IsWindowEnabled(parent);
-        if (disable) EnableWindow(parent, FALSE);
-        for (;;) {
-            const DWORD r = MsgWaitForMultipleObjects(1, &pi.hProcess, FALSE, INFINITE, QS_ALLINPUT);
-            if (r == WAIT_OBJECT_0 || r == WAIT_FAILED) break;
-            MSG msg;
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+        WPARAM quit_code = 0;
+        switch (wait_for_settings(pi, parent, &quit_code)) {
+            case WaitEnd::Quit: PostQuitMessage(static_cast<int>(quit_code)); return S_OK;
+            case WaitEnd::WindowProcThrew: return E_FAIL;
+            default: return S_OK;
         }
-        if (disable) { EnableWindow(parent, TRUE); SetForegroundWindow(parent); }
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-        return S_OK;
     } catch (...) { return E_FAIL; }
 }
 

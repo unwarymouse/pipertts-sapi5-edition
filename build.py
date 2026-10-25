@@ -232,11 +232,38 @@ def vc_runtime_dlls() -> list[Path]:
     return [crt / n for n in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")]
 
 
+def _retire_locked(path: Path):
+    """Moves a file Windows will not delete or overwrite out of the way: a DLL that a SAPI program (NVDA, say) has
+    loaded, or the running host. Windows still lets it be renamed, to <name>.old, or <name>.<n>.old while an older
+    retired copy is loaded too. The next stage deletes it once nothing holds it."""
+    for n in range(10):
+        old = path.with_name(f"{path.name}.{n}.old" if n else f"{path.name}.old")
+        try:
+            old.unlink(missing_ok=True)
+            path.rename(old)
+            return
+        except PermissionError:
+            continue   # that name belongs to an older copy that is still loaded
+    raise PermissionError(f"{path} is in use and cannot be moved out of the way")
+
+
+def _retire_on_error(func, path, exc_info):
+    """shutil.rmtree's onerror for dist/stage: a file that cannot be deleted is retired (see _retire_locked) and the
+    folders holding a retired file stay; any other error is raised as before."""
+    p = Path(path)
+    if func is os.unlink and isinstance(exc_info[1], PermissionError):
+        if p.suffix != ".old":   # a copy retired earlier that is still loaded just stays where it is
+            _retire_locked(p)
+    elif not (func is os.rmdir and any(p.rglob("*.old"))):
+        raise exc_info[1]
+
+
 def cmd_stage(args):
-    if STAGE.exists():
-        shutil.rmtree(STAGE)
+    if STAGE.exists():   # deletes everything it can, .old files left by an earlier stage included
+        shutil.rmtree(STAGE, onerror=_retire_on_error)
     for sub in ("bin/x64", "bin/x86", "voices"):
-        (STAGE / sub).mkdir(parents=True)
+        (STAGE / sub).mkdir(parents=True, exist_ok=True)
+    # A PiperSapi.dll that a SAPI program still has loaded was renamed to .old just above, so these copies cannot hit it.
     shutil.copy2(BUILD / "x64" / "src" / "engine" / "PiperSapi.dll", STAGE / "bin" / "x64" / "PiperSapi.dll")
     shutil.copy2(BUILD / "x86" / "src" / "engine" / "PiperSapi.dll", STAGE / "bin" / "x86" / "PiperSapi.dll")
     for exe in ("src/host/PiperSapiHost.exe", "src/settings/PiperVoiceSettings.exe"):
@@ -247,9 +274,9 @@ def cmd_stage(args):
         shutil.copy2(LIBPIPER / "bin" / name, STAGE / "bin" / name)
     for dll in vc_runtime_dlls():
         shutil.copy2(dll, STAGE / "bin" / dll.name)
-    shutil.copytree(LIBPIPER / "espeak-ng-data", STAGE / "espeak-ng-data")
+    shutil.copytree(LIBPIPER / "espeak-ng-data", STAGE / "espeak-ng-data", dirs_exist_ok=True)
     if (ROOT / "LICENSES").exists():
-        shutil.copytree(ROOT / "LICENSES", STAGE / "LICENSES")
+        shutil.copytree(ROOT / "LICENSES", STAGE / "LICENSES", dirs_exist_ok=True)
     for f in (ROOT / "voices").glob(BUNDLED_VOICE + "*"):
         shutil.copy2(f, STAGE / "voices" / f.name)
     print(f"staged into {STAGE}")
