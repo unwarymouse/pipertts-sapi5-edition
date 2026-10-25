@@ -5,6 +5,7 @@ add_library(piper_common STATIC
   protocol.cpp
   resample.cpp
   settings.cpp
+  text_split.cpp
   utf.cpp
   voice_config.cpp
 )

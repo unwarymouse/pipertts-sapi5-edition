@@ -1,0 +1,113 @@
+#include <doctest.h>
+#include <string>
+#include "text_split.h"
+
+using namespace piper_sapi;
+
+static std::vector<std::wstring> pieces_of(std::wstring_view text, size_t max_weight = 200) {
+    std::vector<std::wstring> out;
+    for (const TextSpan& s : split_sentences(text, max_weight)) out.emplace_back(text.substr(s.offset, s.length));
+    return out;
+}
+
+TEST_CASE("plain sentences") {
+    CHECK(pieces_of(L"Hello world. How are you? Fine!") == std::vector<std::wstring>{L"Hello world.", L"How are you?", L"Fine!"});
+    const auto spans = split_sentences(L"  Hello world.  How are you?");
+    REQUIRE(spans.size() == 2);
+    CHECK(spans[0].offset == 2); CHECK(spans[0].length == 12);
+    CHECK(spans[1].offset == 16); CHECK(spans[1].length == 12);
+    CHECK(pieces_of(L"It costs 3.50 now. Done.").size() == 2);                         // no whitespace after the '.'
+    CHECK(pieces_of(L"(It works.) Next.") == std::vector<std::wstring>{L"(It works.)", L"Next."});   // closing bracket
+}
+
+TEST_CASE("abbreviations and single letters do not end a sentence") {
+    CHECK(pieces_of(L"Dr. Smith lives at 5 St. James St. in the U.S. today.").size() == 1);
+    CHECK(pieces_of(L"See e.g. the manual. Then stop.").size() == 2);
+    CHECK(pieces_of(L"Item No. 5 is here. Done.").size() == 2);
+}
+
+TEST_CASE("line breaks, ellipses, quotes and CJK terminators") {
+    CHECK(pieces_of(L"Line one\nLine two\r\n\r\nLine three") == std::vector<std::wstring>{L"Line one", L"Line two", L"Line three"});
+    CHECK(pieces_of(L"Wait\u2026 what? \"Really?\" Yes.") == std::vector<std::wstring>{L"Wait\u2026", L"what?", L"\"Really?\"", L"Yes."});
+    CHECK(pieces_of(L"\u3053\u3093\u306b\u3061\u306f\u3002\u5143\u6c17\uff1f \u306f\u3044\u3002").size() == 3);
+    CHECK(pieces_of(L"Wow!!! Really?!").size() == 2);
+    CHECK(pieces_of(L"one  \ntwo  ") == std::vector<std::wstring>{L"one", L"two"});    // trailing whitespace trimmed
+    CHECK(pieces_of(L"one\vtwo\fthree\u2028four\u2029five\x85six").size() == 6);       // the other line breaks
+    CHECK(pieces_of(L"\u5143\u6c17\uff1f\uff01\u3088\u3057\uff01\u884c\u304f\u3002") ==
+          std::vector<std::wstring>{L"\u5143\u6c17\uff1f\uff01", L"\u3088\u3057\uff01", L"\u884c\u304f\u3002"});
+}
+
+TEST_CASE("no text, only whitespace, no terminator") {
+    CHECK(pieces_of(L"").empty());
+    CHECK(pieces_of(L"   \n ").empty());
+    CHECK(pieces_of(L"no terminator at all") == std::vector<std::wstring>{L"no terminator at all"});
+}
+
+TEST_CASE("weights") {
+    CHECK(char_weight(L'a') == 1); CHECK(char_weight(L' ') == 1); CHECK(char_weight(L'.') == 1); CHECK(char_weight(L'!') == 1);
+    CHECK(char_weight(L'#') == 4); CHECK(char_weight(L'$') == 4); CHECK(char_weight(L'5') == 6);
+    CHECK(char_weight(0x2192) == 8);            // arrow
+    CHECK(char_weight(0xD83D, 0xDE00) == 8);    // emoji high surrogate
+    CHECK(char_weight(0xDE00) == 0);            // its low surrogate
+    CHECK(char_weight(0x00E9) == 1);            // e-acute
+    CHECK(char_weight(0x201C) == 1);            // curly quote: prose punctuation
+    CHECK(text_weight(L"12345") == 30);
+    CHECK(text_weight(L"ab 12") == 15);
+    CHECK(char_weight(0x0001) == 1);            // control character
+    CHECK(char_weight(0x0301) == 1);            // combining acute accent: a nonspacing mark
+    CHECK(char_weight(0x093F) == 1);            // Devanagari vowel sign i: a spacing mark
+}
+
+TEST_CASE("long sentences are cut at clause punctuation, then spaces, within the weight budget") {
+    std::wstring longer;
+    for (int i = 0; i < 12; ++i) longer += L"this clause has some words in it, ";
+    longer += L"and it ends here.";
+    const auto spans = split_sentences(longer, 100);
+    REQUIRE(spans.size() >= 4);
+    size_t covered = 0;
+    for (size_t i = 0; i < spans.size(); ++i) {
+        const std::wstring_view p = std::wstring_view(longer).substr(spans[i].offset, spans[i].length);
+        CHECK(text_weight(p) <= 100);
+        if (i + 1 < spans.size()) CHECK(p.back() == L',');          // cut right after the comma
+        if (i > 0) CHECK(spans[i].offset >= spans[i - 1].offset + spans[i - 1].length);
+        covered += spans[i].length;
+    }
+    CHECK(covered >= longer.size() - 2 * spans.size());             // only the separating spaces are dropped
+    const std::wstring words = L"word word word word word word word word word word word word word word word word word word word word";
+    for (const TextSpan& s : split_sentences(words, 40)) CHECK(text_weight(std::wstring_view(words).substr(s.offset, s.length)) <= 40);
+    const std::wstring glued(300, L'x');
+    const auto hard = split_sentences(glued, 100);
+    CHECK(hard.size() == 3);
+    CHECK(split_sentences(glued, 0).size() == 1);
+    CHECK(pieces_of(L"aaaa bbbb cccc", 9) == std::vector<std::wstring>{L"aaaa bbbb", L"cccc"});   // cut at the space the budget ran out on
+    CHECK(pieces_of(L"aa bb; cc dd: ee ff - gg hh \u2013 ii jj \u2014 kk ll", 10) ==
+          std::vector<std::wstring>{L"aa bb;", L"cc dd:", L"ee ff -", L"gg hh \u2013", L"ii jj \u2014", L"kk ll"});
+    std::wstring numbers;
+    for (int i = 0; i < 8; ++i) numbers += L"1,000 and 2,000 and ";
+    numbers += L"so on.";
+    const auto number_spans = split_sentences(numbers, 100);
+    REQUIRE(number_spans.size() > 1);
+    for (const TextSpan& s : number_spans)                          // a comma inside a number is no clause end
+        CHECK((s.offset + s.length == numbers.size() || numbers[s.offset + s.length] == L' '));
+    const auto emoji = split_sentences(L"\U0001F600\U0001F600", 5);  // each emoji alone is over the budget
+    REQUIRE(emoji.size() == 2);
+    CHECK(emoji[0].length == 2); CHECK(emoji[1].offset == 2); CHECK(emoji[1].length == 2);
+}
+
+TEST_CASE("words and proportional offsets") {
+    const auto w = split_words(L"  a  bb\tccc ");
+    REQUIRE(w.size() == 3);
+    CHECK(w[0].offset == 2); CHECK(w[0].length == 1);
+    CHECK(w[1].offset == 5); CHECK(w[1].length == 2);
+    CHECK(w[2].offset == 8); CHECK(w[2].length == 3);
+    const std::wstring_view eq = L"aa bb cc";
+    CHECK(place_word_offsets(eq, split_words(eq), 600) == std::vector<uint64_t>{0, 200, 400});
+    const std::wstring_view uneven = L"a bbb";
+    CHECK(place_word_offsets(uneven, split_words(uneven), 1001) == std::vector<uint64_t>{0, 250});   // 1001*1/4 = 250.25 -> 250
+    const auto odd = place_word_offsets(L"a b c", split_words(L"a b c"), 10);
+    for (uint64_t o : odd) CHECK(o % 2 == 0);
+    CHECK(place_word_offsets(L"", {}, 100).empty());
+    CHECK(split_words(L"a\u00a0b\u3000c\u2002d").size() == 4);       // no-break, ideographic and en spaces separate words
+    const std::wstring_view weightless = L"\xDC00 \xDC00";           // lone low surrogates weigh nothing
+    CHECK(place_word_offsets(weightless, split_words(weightless), 100) == std::vector<uint64_t>{0, 0});
+}

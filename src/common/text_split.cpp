@@ -1,0 +1,174 @@
+#include "text_split.h"
+#include <windows.h>
+#include <cwchar>
+#include <cwctype>
+#include <string>
+
+namespace piper_sapi {
+
+namespace {
+
+bool is_high_surrogate(wchar_t c) { return c >= 0xD800 && c <= 0xDBFF; }
+bool is_low_surrogate(wchar_t c) { return c >= 0xDC00 && c <= 0xDFFF; }
+
+bool is_space(wchar_t c) { return std::iswspace(c) || c == 0x00A0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200A); }
+
+// Unicode's mandatory line breaks: LF VT FF CR, U+0085 (next line), U+2028 (line separator),
+// U+2029 (paragraph separator). All of them are whitespace too.
+bool is_line_break(wchar_t c) { return (c >= L'\n' && c <= L'\r') || c == 0x0085 || c == 0x2028 || c == 0x2029; }
+
+bool is_cjk_terminator(wchar_t c) { return c == 0x3002 || c == 0xFF01 || c == 0xFF1F; }
+bool is_terminator(wchar_t c) { return c == L'.' || c == L'!' || c == L'?' || c == 0x2026 || is_cjk_terminator(c); }
+bool is_closer(wchar_t c) { return c == L'"' || c == L'\'' || c == L')' || c == L']' || c == 0x201D || c == 0x2019 || c == 0x300D; }
+bool is_clause_mark(wchar_t c) { return c == L',' || c == L';' || c == L':' || c == L'-' || c == 0x2013 || c == 0x2014; }
+
+size_t skip_spaces(std::wstring_view text, size_t i) {
+    while (i < text.size() && is_space(text[i])) ++i;
+    return i;
+}
+
+// true when the word ending just before index dot is a single letter or a known abbreviation. The word
+// runs back over letters and inner dots ("e.g", "U.S"); it is one when its last letter-run is a single
+// letter or its letters (lower-cased, dots dropped) are a title.
+bool abbreviation_before(std::wstring_view text, size_t dot) {
+    static constexpr std::wstring_view kTitles[] = {L"mr", L"mrs", L"ms", L"dr", L"st", L"vs", L"etc",
+                                                    L"no", L"prof", L"sr", L"jr", L"inc", L"ltd"};
+    size_t start = dot;
+    while (start > 0 && (std::iswalpha(text[start - 1]) || text[start - 1] == L'.')) --start;
+    std::wstring letters;
+    size_t last_run = 0;
+    for (size_t i = start; i < dot; ++i) {
+        if (text[i] == L'.') {
+            last_run = 0;
+            continue;
+        }
+        letters += text[i] >= L'A' && text[i] <= L'Z' ? static_cast<wchar_t>(text[i] - L'A' + L'a') : text[i];
+        ++last_run;
+    }
+    if (last_run == 1) return true;
+    for (std::wstring_view title : kTitles)
+        if (letters == title) return true;
+    return false;
+}
+
+// Where the part of the piece text[from, to) that starts at from (a non-space) ends: to when the rest
+// weighs at most max_weight; else right after the last clause mark within budget that whitespace
+// follows; else at the space the budget ran out on, or the last space within it; else where the budget
+// runs out, taking at least one character. A low surrogate weighs 0, so the budget never runs out
+// between it and its high surrogate.
+size_t part_end(std::wstring_view text, size_t from, size_t to, size_t max_weight) {
+    size_t weight = 0;
+    size_t clause = from, space = from;    // the cut candidates found so far; from means none
+    for (size_t i = from; i < to; ++i) {
+        const wchar_t c = text[i];
+        const size_t w = static_cast<size_t>(char_weight(c, i + 1 < to ? text[i + 1] : 0));
+        if (weight + w > max_weight) {
+            if (clause > from) return clause;
+            if (is_space(c)) return i;
+            if (space > from) return space;
+            if (i > from) return i;
+            return i + 1 < to && is_high_surrogate(c) && is_low_surrogate(text[i + 1]) ? i + 2 : i + 1;
+        }
+        weight += w;
+        if (is_space(c)) space = i;
+        else if (is_clause_mark(c) && i + 1 < to && is_space(text[i + 1])) clause = i + 1;
+    }
+    return to;
+}
+
+// Adds the piece text[from, to) (from at a non-space) without its trailing whitespace, cut into parts
+// of at most max_weight (0: uncut); each part starts at its first non-space character.
+void add_piece(std::wstring_view text, size_t from, size_t to, size_t max_weight, std::vector<TextSpan>& pieces) {
+    while (to > from && is_space(text[to - 1])) --to;
+    while (from < to) {
+        const size_t end = max_weight > 0 ? part_end(text, from, to, max_weight) : to;
+        size_t last = end;
+        while (is_space(text[last - 1])) --last;    // the spaces before a cut at a space
+        pieces.push_back({from, last - from});
+        from = skip_spaces(text, end);
+    }
+}
+
+} // namespace
+
+// The classes are GetStringTypeW's. CT_CTYPE1 gives combining marks no class, so CT_CTYPE3's nonspacing
+// and vowel-mark flags find them; a few spacing marks carry neither flag and cost 8 (the Devanagari
+// visarga U+0903, the Telugu and Malayalam anusvara U+0C02 and U+0D02). CT_CTYPE1 also calls the Latin-1
+// symbols (copyright U+00A9, plus-minus U+00B1, degree U+00B0, times U+00D7) punctuation, so they cost 1.
+int char_weight(wchar_t c, wchar_t /*next: unused, kept for callers walking text*/) {
+    if (is_low_surrogate(c)) return 0;                           // its high surrogate carried the weight
+    if (is_high_surrogate(c)) return 8;                          // supplementary plane: emoji and symbols
+    WORD type = 0;
+    GetStringTypeW(CT_CTYPE1, &c, 1, &type);
+    if (type & C1_DIGIT) return 6;
+    if (type & (C1_ALPHA | C1_SPACE | C1_CNTRL | C1_BLANK)) return 1;
+    if (c < 0x80) return std::wcschr(L".,;:'\"-()?!", c) ? 1 : 4;  // ASCII punctuation and symbols
+    if (type & C1_PUNCT) return 1;                               // curly quotes, dashes, ellipsis: prose punctuation
+    WORD marks = 0;
+    GetStringTypeW(CT_CTYPE3, &c, 1, &marks);
+    if (marks & (C3_NONSPACING | C3_VOWELMARK)) return 1;        // a combining mark: part of its letter
+    return 8;                                                    // other symbols
+}
+
+size_t text_weight(std::wstring_view text) {
+    size_t total = 0;
+    for (size_t i = 0; i < text.size(); ++i)
+        total += static_cast<size_t>(char_weight(text[i], i + 1 < text.size() ? text[i + 1] : 0));
+    return total;
+}
+
+std::vector<TextSpan> split_sentences(std::wstring_view text, size_t max_weight) {
+    std::vector<TextSpan> pieces;
+    const size_t n = text.size();
+    size_t start = skip_spaces(text, 0);    // the current piece's first character
+    size_t j = start;
+    while (j < n) {
+        if (is_line_break(text[j])) {
+            add_piece(text, start, j, max_weight, pieces);
+            start = j = skip_spaces(text, j + 1);
+        } else if (is_terminator(text[j])) {
+            size_t k = j + 1;                   // past the terminators and closers that follow
+            bool cjk = is_cjk_terminator(text[j]);
+            for (; k < n && (is_terminator(text[k]) || is_closer(text[k])); ++k) cjk = cjk || is_cjk_terminator(text[k]);
+            if ((cjk || k == n || is_space(text[k])) && !(text[j] == L'.' && abbreviation_before(text, j))) {
+                add_piece(text, start, k, max_weight, pieces);
+                start = k = skip_spaces(text, k);
+            }
+            j = k;
+        } else {
+            ++j;
+        }
+    }
+    add_piece(text, start, n, max_weight, pieces);
+    return pieces;
+}
+
+std::vector<TextSpan> split_words(std::wstring_view piece) {
+    std::vector<TextSpan> words;
+    for (size_t i = skip_spaces(piece, 0); i < piece.size(); i = skip_spaces(piece, i)) {
+        const size_t start = i;
+        while (i < piece.size() && !is_space(piece[i])) ++i;
+        words.push_back({start, i - start});
+    }
+    return words;
+}
+
+std::vector<uint64_t> place_word_offsets(std::wstring_view piece, const std::vector<TextSpan>& words, uint64_t total_bytes) {
+    std::vector<uint64_t> weights;
+    weights.reserve(words.size());
+    uint64_t total = 0;
+    for (const TextSpan& w : words) {
+        weights.push_back(text_weight(piece.substr(w.offset, w.length)));
+        total += weights.back();
+    }
+    std::vector<uint64_t> offsets;
+    offsets.reserve(words.size());
+    uint64_t running = 0;
+    for (const uint64_t w : weights) {
+        offsets.push_back(total > 0 ? (total_bytes * running / total) & ~uint64_t{1} : 0);
+        running += w;
+    }
+    return offsets;
+}
+
+} // namespace piper_sapi
