@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Build driver for Piper TTS, SAPI 5 edition (Windows, MSVC).
+
+    python build.py fetch                  pinned inputs: onnxruntime zip, piper1-gpl v1.8.0, doctest, json.hpp, Inno Setup (portable)
+    python build.py libpiper [--from DIR]  build libpiper x64 into third_party/libpiper (or copy an existing libpiper install)
+    python build.py build [--debug]        configure + build build/x64 and build/x86 (Ninja + MSVC from Visual Studio)
+    python build.py test [--sapi]          unit tests (x64 + x86) and the host test; --sapi adds the SAPI smoke (after register-dev)
+    python build.py stage                  dist/stage in the install layout
+    python build.py installer              dist/PiperTTS-Setup-<version>.exe
+    python build.py register-dev           (elevated) COM-register the staged DLLs + a token pointing at dist/stage and voices/
+    python build.py unregister-dev         (elevated) undo register-dev
+    python build.py all                    libpiper (if missing), build, test, stage, installer
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+DOWNLOADS = ROOT / "downloads"
+THIRD = ROOT / "third_party"
+LIBPIPER = THIRD / "libpiper"
+PIPER_SRC = THIRD / "piper1-gpl"
+VENDOR = ROOT / "vendor"
+BUILD = ROOT / "build"
+DIST = ROOT / "dist"
+STAGE = DIST / "stage"
+TOOLS = ROOT / "tools"
+ARCHES = ("x64", "x86")
+
+ORT_VER = "1.22.0"
+ORT_ZIP = DOWNLOADS / "onnxruntime" / f"onnxruntime-win-x64-{ORT_VER}.zip"
+ORT_URL = f"https://github.com/microsoft/onnxruntime/releases/download/v{ORT_VER}/onnxruntime-win-x64-{ORT_VER}.zip"
+ORT_SHA = "174c616efc0271194488642a72f1a514e01487da4dfe84c49296d66e40ebe0da"
+PIPER_REPO = "https://github.com/OHF-Voice/piper1-gpl"
+PIPER_TAG = "v1.8.0"
+PIPER_COMMIT = "639388b6317fc4731e91d53da42aea68fd4166ff"
+INNO_EXE = DOWNLOADS / "innosetup" / "innosetup-6.7.3.exe"
+INNO_URL = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe"
+INNO_SHA = "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
+ISCC = TOOLS / "innosetup" / "ISCC.exe"
+DOCTEST_URL = "https://raw.githubusercontent.com/doctest/doctest/v2.4.11/doctest/doctest.h"
+
+ENGINE_CLSID = "{D845E8A9-1AB1-43D1-911B-81B81F7BCD0F}"
+TOKEN_SUBKEY = r"SOFTWARE\Microsoft\Speech\Voices\Tokens\PiperTTS"
+BUNDLED_VOICE = "en_GB-northern_english_male-medium"
+LIBPIPER_FILES = ("bin/piper.dll", "bin/onnxruntime.dll", "bin/onnxruntime_providers_shared.dll",
+                  "lib/piper.lib", "include/piper.h", "espeak-ng-data/phontab")
+
+
+def run(cmd, env=None, cwd=None):
+    cmd = [str(c) for c in cmd]
+    print("+", " ".join(cmd), flush=True)
+    if env is not None:   # Windows finds the program on our own PATH, never on env's: resolve it against env's PATH
+        path = next((v for k, v in env.items() if k.upper() == "PATH"), None)
+        cmd[0] = shutil.which(cmd[0], path=path) or cmd[0]
+    subprocess.check_call(cmd, env=env, cwd=str(cwd) if cwd else None)
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download(url: str, dest: Path, sha: str | None = None):
+    if dest.exists() and (sha is None or sha256(dest) == sha):
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    print(f"downloading {url}", flush=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "piper-sapi-build"})
+    with urllib.request.urlopen(req) as r, open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f)
+    got = sha256(tmp)
+    if sha and got != sha:
+        tmp.unlink()
+        sys.exit(f"sha256 mismatch for {url}: {got}")
+    tmp.replace(dest)
+    print(f"  sha256 {got}")
+
+
+def vswhere() -> Path:
+    return Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+
+
+def vs_path() -> Path:
+    if not vswhere().exists():
+        sys.exit("vswhere.exe not found: install Visual Studio with 'Desktop development with C++'")
+    out = subprocess.check_output([str(vswhere()), "-latest", "-products", "*", "-requires",
+                                   "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                                   "-property", "installationPath"], text=True).strip()
+    if not out:
+        sys.exit("no Visual Studio with the C++ x86/x64 tools found")
+    return Path(out)
+
+
+def vc_env(arch: str) -> dict:
+    """Environment after `vcvarsall.bat <arch>`, with Visual Studio's CMake and Ninja first on PATH."""
+    vs = vs_path()
+    vcvars = vs / "VC" / "Auxiliary" / "Build" / "vcvarsall.bat"
+    call_env = dict(os.environ)
+    call_env["PATH"] = str(vswhere().parent) + ";" + call_env.get("PATH", "")   # vcvarsall runs vswhere by name
+    out = subprocess.check_output(f'"{vcvars}" {arch} >nul && set', shell=True, text=True, env=call_env)
+    env = {}
+    for line in out.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            env[key] = value
+    path_key = next((k for k in env if k.upper() == "PATH"), "Path")
+    cmake_dir = vs / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake" / "CMake" / "bin"
+    ninja_dir = vs / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake" / "Ninja"
+    env[path_key] = f"{cmake_dir};{ninja_dir};" + env.get(path_key, "")
+    return env
+
+
+def find_file(root: Path, name: str) -> Path:
+    hit = next((p for p in root.rglob(name) if p.is_file()), None)
+    if hit is None:
+        sys.exit(f"{name} not found under {root}")
+    return hit
+
+
+def libpiper_ok() -> bool:
+    return all((LIBPIPER / f).exists() for f in LIBPIPER_FILES)
+
+
+def cmd_fetch(args):
+    download(ORT_URL, ORT_ZIP, ORT_SHA)
+    download(INNO_URL, INNO_EXE, INNO_SHA)
+    download(DOCTEST_URL, VENDOR / "doctest.h")
+    if not (PIPER_SRC / "libpiper" / "CMakeLists.txt").exists():
+        run(["git", "clone", "--depth", "1", "--branch", PIPER_TAG, PIPER_REPO, PIPER_SRC])
+    head = subprocess.check_output(["git", "-C", str(PIPER_SRC), "rev-parse", "HEAD"], text=True).strip()
+    if head != PIPER_COMMIT:
+        sys.exit(f"third_party/piper1-gpl is at {head}, expected {PIPER_COMMIT} ({PIPER_TAG})")
+    if not (VENDOR / "json.hpp").exists():
+        shutil.copy2(PIPER_SRC / "libpiper" / "include" / "json.hpp", VENDOR / "json.hpp")
+        print(f"  json.hpp sha256 {sha256(VENDOR / 'json.hpp')}")
+    if not ISCC.exists():
+        run([INNO_EXE, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/PORTABLE=1", f"/DIR={TOOLS / 'innosetup'}"])
+    if not ISCC.exists():
+        sys.exit("Inno Setup portable unpack failed: tools/innosetup/ISCC.exe missing")
+
+
+def copy_libpiper_install(src: Path):
+    """third_party/libpiper/{bin,lib,include,espeak-ng-data} from a libpiper `cmake --install` tree."""
+    if LIBPIPER.exists():
+        shutil.rmtree(LIBPIPER)
+    for sub in ("bin", "lib", "include"):
+        (LIBPIPER / sub).mkdir(parents=True)
+    for name in ("piper.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"):
+        shutil.copy2(find_file(src, name), LIBPIPER / "bin" / name)
+    shutil.copy2(find_file(src, "piper.lib"), LIBPIPER / "lib" / "piper.lib")
+    shutil.copy2(find_file(src, "piper.h"), LIBPIPER / "include" / "piper.h")
+    data = next((p for p in src.rglob("espeak-ng-data") if p.is_dir()), None)
+    if data is None:
+        sys.exit(f"espeak-ng-data not found under {src}")
+    shutil.copytree(data, LIBPIPER / "espeak-ng-data")
+    exe = next((p for p in src.rglob("piper_exe.exe")), None)
+    if exe:
+        shutil.copy2(exe, LIBPIPER / "bin" / "piper_exe.exe")
+    if not libpiper_ok():
+        sys.exit("third_party/libpiper is incomplete after the copy")
+    for name in ("piper.dll", "onnxruntime.dll"):
+        print(f"  {name} sha256 {sha256(LIBPIPER / 'bin' / name)}")
+
+
+def cmd_libpiper(args):
+    if args.from_dir:
+        copy_libpiper_install(Path(args.from_dir))
+        return
+    cmd_fetch(args)
+    ort_dir = BUILD / f"onnxruntime-win-x64-{ORT_VER}"
+    if not (ort_dir / "lib" / "onnxruntime.dll").exists():
+        BUILD.mkdir(exist_ok=True)
+        with zipfile.ZipFile(ORT_ZIP) as z:
+            z.extractall(BUILD)          # the zip's root folder is onnxruntime-win-x64-<ver>
+    env = vc_env("x64")
+    b = BUILD / "libpiper"
+    inst = BUILD / "libpiper-install"
+    run(["cmake", "-S", PIPER_SRC / "libpiper", "-B", b, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+         f"-DCMAKE_INSTALL_PREFIX={inst.as_posix()}", f"-DONNXRUNTIME_DIR={ort_dir.as_posix()}"], env)
+    run(["cmake", "--build", b], env)
+    run(["cmake", "--install", b], env)
+    copy_libpiper_install(inst)
+
+
+def cmd_build(args):
+    if not libpiper_ok():
+        sys.exit("third_party/libpiper missing: run `python build.py libpiper` (or `libpiper --from <install dir>`)")
+    for need in ("doctest.h", "json.hpp"):
+        if not (VENDOR / need).exists():
+            sys.exit(f"vendor/{need} missing: run `python build.py fetch`")
+    cfg = "Debug" if args.debug else "Release"
+    for arch in ARCHES:
+        env = vc_env(arch)
+        b = BUILD / arch
+        run(["cmake", "-S", ROOT, "-B", b, "-G", "Ninja", f"-DCMAKE_BUILD_TYPE={cfg}"], env)
+        run(["cmake", "--build", b], env)
+
+
+def cmd_test(args):
+    for arch in ARCHES:
+        run([BUILD / arch / "tests" / "unit_tests.exe"], cwd=ROOT)
+    host_test = BUILD / "x64" / "tests" / "host_test.exe"
+    if host_test.exists():
+        run([host_test, "--host", BUILD / "x64" / "src" / "host" / "PiperSapiHost.exe",
+             "--voices-dir", ROOT / "voices", "--espeak-data", LIBPIPER / "espeak-ng-data",
+             "--voice", BUNDLED_VOICE], cwd=ROOT)
+    if args.sapi:
+        for arch in ARCHES:
+            run([BUILD / arch / "tests" / "sapi_smoke.exe"], cwd=ROOT)
+    print("ALL TESTS PASSED")
+
+
+def vc_runtime_dlls() -> list[Path]:
+    crt_dirs = sorted((vs_path() / "VC" / "Redist" / "MSVC").glob("*/x64/Microsoft.VC*.CRT"))
+    if not crt_dirs:
+        sys.exit("no VC redistributable CRT folder under Visual Studio's VC/Redist/MSVC")
+    crt = crt_dirs[-1]
+    return [crt / n for n in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")]
+
+
+def cmd_stage(args):
+    if STAGE.exists():
+        shutil.rmtree(STAGE)
+    for sub in ("bin/x64", "bin/x86", "voices"):
+        (STAGE / sub).mkdir(parents=True)
+    shutil.copy2(BUILD / "x64" / "src" / "engine" / "PiperSapi.dll", STAGE / "bin" / "x64" / "PiperSapi.dll")
+    shutil.copy2(BUILD / "x86" / "src" / "engine" / "PiperSapi.dll", STAGE / "bin" / "x86" / "PiperSapi.dll")
+    for exe in ("src/host/PiperSapiHost.exe", "src/settings/PiperVoiceSettings.exe"):
+        src = BUILD / "x64" / exe
+        if src.exists():
+            shutil.copy2(src, STAGE / "bin" / src.name)
+    for name in ("piper.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"):
+        shutil.copy2(LIBPIPER / "bin" / name, STAGE / "bin" / name)
+    for dll in vc_runtime_dlls():
+        shutil.copy2(dll, STAGE / "bin" / dll.name)
+    shutil.copytree(LIBPIPER / "espeak-ng-data", STAGE / "espeak-ng-data")
+    if (ROOT / "LICENSES").exists():
+        shutil.copytree(ROOT / "LICENSES", STAGE / "LICENSES")
+    for f in (ROOT / "voices").glob(BUNDLED_VOICE + "*"):
+        shutil.copy2(f, STAGE / "voices" / f.name)
+    print(f"staged into {STAGE}")
+
+
+def cmd_installer(args):
+    if not ISCC.exists():
+        sys.exit("tools/innosetup/ISCC.exe missing: run `python build.py fetch`")
+    DIST.mkdir(exist_ok=True)
+    run([ISCC, f"/DMyAppVersion={VERSION}", f"/DStageDir={STAGE}", f"/DOutputDir={DIST}", ROOT / "installer" / "PiperTTS.iss"])
+    print(f"installer: {DIST / f'PiperTTS-Setup-{VERSION}.exe'}")
+
+
+def _write_token(view_flag: int, install_dir: str, voices_dir: str):
+    import winreg
+    key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, TOKEN_SUBKEY, 0, winreg.KEY_WRITE | view_flag)
+    for name, value in ((None, "Piper TTS"), ("809", "Piper TTS"), ("CLSID", ENGINE_CLSID), ("InstallDir", install_dir),
+                        ("VoicesDir", voices_dir), ("DefaultVoice", BUNDLED_VOICE)):
+        winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+    attrs = winreg.CreateKeyEx(key, "Attributes", 0, winreg.KEY_WRITE | view_flag)
+    for name, value in (("Name", "Piper TTS"), ("Vendor", "Piper (OHF-Voice)"), ("Language", "809;409"),
+                        ("Gender", "Male"), ("Age", "Adult"), ("Version", VERSION)):
+        winreg.SetValueEx(attrs, name, 0, winreg.REG_SZ, value)
+    ui = winreg.CreateKeyEx(key, r"UI\EngineProperties", 0, winreg.KEY_WRITE | view_flag)
+    winreg.SetValueEx(ui, "CLSID", 0, winreg.REG_SZ, ENGINE_CLSID)
+
+
+def _delete_tree(root, subkey: str, view_flag: int):
+    import winreg
+    try:
+        key = winreg.OpenKeyEx(root, subkey, 0, winreg.KEY_ALL_ACCESS | view_flag)
+    except FileNotFoundError:
+        return
+    with key:
+        while True:
+            try:
+                child = winreg.EnumKey(key, 0)
+            except OSError:
+                break
+            _delete_tree(key, child, view_flag)
+    winreg.DeleteKeyEx(root, subkey, view_flag, 0)
+
+
+def cmd_register_dev(args):
+    import winreg
+    for dll in ("bin/x64/PiperSapi.dll", "bin/x86/PiperSapi.dll"):
+        if not (STAGE / dll).exists():
+            sys.exit(f"{STAGE / dll} missing: run `python build.py stage` first")
+    run([r"C:\Windows\System32\regsvr32.exe", "/s", STAGE / "bin" / "x64" / "PiperSapi.dll"])
+    run([r"C:\Windows\SysWOW64\regsvr32.exe", "/s", STAGE / "bin" / "x86" / "PiperSapi.dll"])
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        _write_token(view, str(STAGE), str(ROOT / "voices"))
+    print("dev registration done: token PiperTTS -> dist/stage, voices -> voices/")
+
+
+def cmd_unregister_dev(args):
+    import winreg
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        _delete_tree(winreg.HKEY_LOCAL_MACHINE, TOKEN_SUBKEY, view)
+    for exe, dll in ((r"C:\Windows\System32\regsvr32.exe", "x64"), (r"C:\Windows\SysWOW64\regsvr32.exe", "x86")):
+        path = STAGE / "bin" / dll / "PiperSapi.dll"
+        if path.exists():
+            subprocess.call([exe, "/u", "/s", str(path)])
+    print("dev registration removed")
+
+
+def cmd_all(args):
+    if not libpiper_ok():
+        cmd_libpiper(args)
+    cmd_build(args)
+    cmd_test(args)
+    cmd_stage(args)
+    cmd_installer(args)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("fetch").set_defaults(fn=cmd_fetch)
+    lp = sub.add_parser("libpiper")
+    lp.add_argument("--from", dest="from_dir", help="copy an existing libpiper install tree instead of building")
+    lp.set_defaults(fn=cmd_libpiper)
+    b = sub.add_parser("build")
+    b.add_argument("--debug", action="store_true")
+    b.set_defaults(fn=cmd_build)
+    t = sub.add_parser("test")
+    t.add_argument("--sapi", action="store_true", help="also run the SAPI smoke tests (needs register-dev)")
+    t.set_defaults(fn=cmd_test)
+    sub.add_parser("stage").set_defaults(fn=cmd_stage)
+    sub.add_parser("installer").set_defaults(fn=cmd_installer)
+    sub.add_parser("register-dev").set_defaults(fn=cmd_register_dev)
+    sub.add_parser("unregister-dev").set_defaults(fn=cmd_unregister_dev)
+    a = sub.add_parser("all")
+    a.add_argument("--debug", action="store_true")
+    a.add_argument("--sapi", action="store_true")
+    a.set_defaults(fn=cmd_all, from_dir=None)
+    args = p.parse_args()
+    for name, default in (("debug", False), ("sapi", False), ("from_dir", None)):
+        if not hasattr(args, name):
+            setattr(args, name, default)
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
