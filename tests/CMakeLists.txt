@@ -6,6 +6,7 @@ add_executable(unit_tests
   unit/test_rate_map.cpp
   unit/test_resample.cpp
   unit/test_settings.cpp
+  unit/test_speak_plan.cpp
   unit/test_text_split.cpp
   unit/test_utf.cpp
   unit/test_voice_config.cpp
