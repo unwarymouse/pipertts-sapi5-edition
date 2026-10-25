@@ -15,3 +15,4 @@ tools/innosetup/
 third_party/libpiper/
 third_party/piper1-gpl/
 research/*.log
+dist/stage/
