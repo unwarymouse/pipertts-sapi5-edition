@@ -1,5 +1,13 @@
 add_library(piper_common STATIC
+  logger.cpp
+  paths.cpp
+  pipe_io.cpp
+  protocol.cpp
+  resample.cpp
+  settings.cpp
   utf.cpp
+  voice_config.cpp
 )
 target_include_directories(piper_common PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${PIPER_REPO_ROOT}/vendor")
-target_link_libraries(piper_common PUBLIC piper_version advapi32 shlwapi)
+# shell32: SHGetKnownFolderPath, SHCreateDirectoryExW; ole32: CoTaskMemFree for the known-folder path
+target_link_libraries(piper_common PUBLIC piper_version advapi32 shlwapi shell32 ole32)

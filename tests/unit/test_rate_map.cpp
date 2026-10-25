@@ -23,6 +23,7 @@ TEST_CASE("speed setting and SAPI rate add up") {
 
 TEST_CASE("inputs are clamped to +-10 each and the result to 0.25..4") {
     CHECK(length_scale_for(1.0f, 0, 99) == doctest::Approx(length_scale_for(1.0f, 0, 10)));
+    CHECK(length_scale_for(1.0f, 15, -10) == doctest::Approx(1.0f));
     CHECK(length_scale_for(1.0f, 10, 10) == doctest::Approx(0.25f));
     CHECK(length_scale_for(1.4f, -10, -10) == doctest::Approx(4.0f));
 }

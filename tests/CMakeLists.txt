@@ -1,7 +1,13 @@
 add_executable(unit_tests
   unit/main.cpp
+  unit/test_paths.cpp
+  unit/test_pipe_io.cpp
+  unit/test_protocol.cpp
   unit/test_rate_map.cpp
+  unit/test_resample.cpp
+  unit/test_settings.cpp
   unit/test_utf.cpp
+  unit/test_voice_config.cpp
 )
 target_link_libraries(unit_tests PRIVATE piper_common)
 target_compile_definitions(unit_tests PRIVATE "TEST_REPO_ROOT=L\"${PIPER_REPO_ROOT}\"")

@@ -1,0 +1,38 @@
+#pragma once
+#include <windows.h>
+#include <optional>
+#include <string>
+
+namespace piper_sapi {
+
+constexpr wchar_t kUserSettingsKey[] = L"Software\\Piper TTS\\SAPI";
+constexpr wchar_t kTokenKey[] = L"SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\PiperTTS";
+constexpr wchar_t kDefaultVoiceId[] = L"en_GB-northern_english_male-medium";
+
+struct UserSettings {
+    std::wstring active_voice;          // voice id (file stem); empty = the token's DefaultVoice
+    int speaker_id = 0;
+    int speed = 0;                      // -10..10
+    std::optional<float> noise_scale;   // nullopt = the voice config's value
+    std::optional<float> noise_w;
+    int sentence_pause_ms = 200;
+    bool debug = false;
+    bool operator==(const UserSettings&) const = default;
+};
+
+// Never fails: a missing key or value yields the defaults above. Out-of-range values are clamped
+// (speed to -10..10, sentence_pause_ms to 0..5000, speaker_id to >= 0).
+UserSettings load_user_settings(const wchar_t* subkey = kUserSettingsKey, HKEY root = HKEY_CURRENT_USER);
+bool save_user_settings(const UserSettings& s, const wchar_t* subkey = kUserSettingsKey, HKEY root = HKEY_CURRENT_USER);
+bool delete_user_settings(const wchar_t* subkey, HKEY root = HKEY_CURRENT_USER);
+
+// Values the installer writes into the voice token (64-bit view). The engine reads them through the
+// SAPI token object instead; the settings program and tests read them here.
+struct MachineSettings { std::wstring install_dir, voices_dir, default_voice; };
+std::optional<MachineSettings> load_machine_settings(HKEY root = HKEY_LOCAL_MACHINE, const wchar_t* token_subkey = kTokenKey);
+
+// HKCU\Software\Microsoft\Speech\Voices\DefaultTokenId (not WOW64-redirected, one write serves both).
+bool default_voice_is_piper();
+bool set_default_voice_to_piper(bool enable);   // enable=false restores nothing: it deletes the value only if it points at PiperTTS
+
+} // namespace piper_sapi
