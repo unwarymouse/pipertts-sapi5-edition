@@ -1,0 +1,11 @@
+# Big binary voice models stay out of git (the .onnx.json and MODEL_CARD are kept)
+voices/*.onnx
+# Third-party reference sources and downloaded archives
+research/refs/
+downloads/
+# Build output
+build/
+out/
+dist/*.exe
+*.user
+.vs/
