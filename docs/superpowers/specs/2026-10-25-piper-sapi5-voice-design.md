@@ -188,9 +188,10 @@ Settings read on every `Speak` (cheap registry reads, so changes made in the set
 next utterance without restarting anything): `HKCU\Software\Piper TTS\SAPI` values `ActiveVoice`
 (string, voice id), `SpeakerId` (dword), `Speed` (dword as signed −10..10, the settings window's
 slider; 0 = the voice's own pace), `NoiseScale` and `NoiseW` (strings such as `0.667`; empty or absent =
-the voice config's value), `SentencePauseMs` (dword, default 200), `Debug` (dword, 1 = log to
-`%LOCALAPPDATA%\Piper TTS\logs\sapi.log`); a missing `ActiveVoice` falls back to the token's
-`DefaultVoice`.
+the voice config's value), `SentencePauseMs` (dword, default 200), `VolumeBoost` (dword percent
+0..200, default 100, §3.4a), `Debug` (dword, 1 = log to `%LOCALAPPDATA%\Piper TTS\logs\sapi.log`); a
+missing `ActiveVoice` falls back to the token's `DefaultVoice`. Text rules come from
+`%LOCALAPPDATA%\Piper TTS\lexicon.json` (§3.4a).
 
 ### 3.2 PiperSapiHost.exe — synthesis host
 
@@ -241,9 +242,12 @@ page; one synthesizer per process, freed only at exit; one worker thread touches
 ### 3.3 PiperVoiceSettings.exe — the settings window
 
 A plain Win32 dialog (standard controls, fully keyboard- and screen-reader-accessible; this matters
-because many SAPI users are blind). Title: **Piper TTS Voice Settings**.
+because many SAPI users are blind). Title: **Piper TTS Voice Settings**. Two tabs (a standard tab
+control, Ctrl+Tab switches): **Voice** (items 1–4 below plus the volume boost) and **Speech text**
+(the lexicon editor, §3.4a); the Test group, the default-voice check box and OK/Cancel/Apply sit
+below the tabs and apply to both.
 
-Layout (top to bottom):
+**Voice** tab, layout (top to bottom):
 
 1. **Voice** group: a list view of installed voices (columns Name, Language, Quality, Speakers, Size),
    scanned from `VoicesDir` (`*.onnx` with a readable `.onnx.json`); the active voice is selected and
@@ -252,8 +256,20 @@ Layout (top to bottom):
 2. **Speaker**: combo box, enabled only for multi-speaker voices, names from `speaker_id_map`.
 3. **Speed**: trackbar −10..+10 (the `Speed` setting; a program's own SAPI rate adds to it, so
    +10 here ≈ 3× the voice's own pace); label shows the resulting factor ("1.6× faster"); **Reset**.
-4. **Advanced** (collapsed group or second tab): Noise scale and Noise W sliders (initialised from the
-   voice config; "Voice default" check box returns to it), Pause between sentences (ms, default 200).
+3a. **Volume boost**: trackbar 0–200 % (default 100 %), label shows the percentage; "Reset".
+4. **Advanced** group: Noise scale and Noise W sliders (initialised from the voice config; "Voice
+   default" check box returns to it), Pause between sentences (ms, default 200).
+
+**Speech text** tab (edits `lexicon.json`, §3.4a):
+- **Replacements**: list (Instead of / Say / Whole word) with **Add...**, **Edit...**, **Remove**; the
+  add/edit dialog has two edit boxes and a "Whole word only" check box.
+- **Swear words**: check box "Replace swear words with:" + edit box (default "bleep"); **Edit word list...**
+  opens a dialog with a multi-line edit box, one word per line, and a **Restore default list** button.
+- **Web links**: combo box "Say the site name" (default) / "Say 'link'" / "Skip links" / "Read in full".
+- **Numbers**: check box "Speak numbers the Piper TTS way: 0 to 99 as words, three digits split (934 →
+  nine thirty four), four or more digit by digit" (English voices only; the label says so).
+
+Below the tabs:
 5. **Test**: edit box with a sample sentence and a **Speak** button that speaks through SAPI using the
    Piper TTS token (so the test exercises the real engine, host and current settings). **Stop**.
 6. Check box **Use Piper TTS as the default Windows voice** (writes `DefaultTokenId` under
@@ -341,6 +357,43 @@ at `,` `;` `:` or a dash, else at a space, so no piece weighs more than 200 char
 character weights of the Godot Piper project's `text_pieces.cpp` (this user's own code; its
 `godot_cpp/char_utils` dependency is replaced by a small Unicode category table). Each piece keeps its
 offset into the fragment's text for the events.
+
+### 3.4a Speech text processing and volume boost (added 2026-10-25 at the user's request)
+
+Between the sentence splitter and the host, the engine rewrites what each piece *says* without
+touching the original text that events refer to (word and sentence events keep their original-text
+offsets; the spoken text may be longer or shorter). Order: web links → lexicon replacements → swear
+filter → numbers. Rules live in a per-user JSON file, `%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by
+the settings window and re-read by the engine when its modification time changes:
+
+```json
+{ "version": 1,
+  "replacements": [ { "from": "NVDA", "to": "N V D A", "whole_word": true } ],
+  "censor": { "enabled": true, "replacement": "bleep", "words": ["..."] },
+  "links": "site",
+  "numbers": true }
+```
+
+- **Replacements**: case-insensitive; `whole_word` (default true) matches at word boundaries, else
+  anywhere; `from` may be a phrase; applied left to right, longest `from` first, each source span
+  replaced once.
+- **Swear filter**: whole-word, case-insensitive match against the list (a default list of common
+  English swear words and slurs ships with the product and is editable); each match is replaced by the
+  replacement word ("bleep" by default). Off/on per user, on by default.
+- **Web links** (`http(s)://…`, `www.…`, `name.tld/path`, e-mail addresses): mode `site` (default) speaks
+  "link to <second-level domain> dot <tld>" ("link to github dot com"), `link` speaks "link", `skip`
+  removes it, `full` leaves the text to espeak-ng.
+- **Numbers** (English voices only, i.e. the active voice's `language_family` is `en`; on by default): a
+  standalone digit run, optionally with a leading minus, thousands separators and a decimal point, is
+  rewritten: 0–99 → number words ("ninety nine", "zero"), a leading minus → "minus"; exactly three
+  digits → hundreds digit as a word plus the last two digits: `934` → "nine thirty four", `105` → "one oh
+  five", `900` → "nine hundred"; four or more digits → digit by digit (`4435` → "four four three five",
+  `1,000` → "one zero zero zero"); a decimal part is always digit by digit after "point" (`3.14` → "three
+  point one four"). Digit runs glued to letters (`x86`, `MP3`), times (`10:30`), ordinals (`1st`) and
+  dates with slashes are left to espeak-ng.
+- **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
+  gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
+  of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
 
 ### 3.5 Registry layout written by the installer
 

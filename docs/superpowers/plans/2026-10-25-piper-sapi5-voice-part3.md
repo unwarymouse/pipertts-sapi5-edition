@@ -4,14 +4,16 @@
 
 ---
 
-### Task 7: Settings window: voices, speaker, speed, advanced, test, default voice
+### Task 7: Settings window: voices, speaker, speed, volume boost, advanced, speech text tab, test, default voice
+
+(Amended 2026-10-25: two tabs, the volume boost slider and the Speech text tab editing `lexicon.json` from Task 6b, spec §3.3 and §3.4a.)
 
 **Files:**
-- Create: `src/settings/CMakeLists.txt`, `src/settings/main.cpp`, `src/settings/voices_model.h`, `src/settings/voices_model.cpp`, `src/settings/main_dialog.h`, `src/settings/main_dialog.cpp`, `src/settings/speak_test.h`, `src/settings/speak_test.cpp`, `src/settings/resource.h`, `src/settings/settings.rc`, `src/settings/app.manifest`, `tests/unit/test_voices_model.cpp`
+- Create: `src/settings/CMakeLists.txt`, `src/settings/main.cpp`, `src/settings/voices_model.h`, `src/settings/voices_model.cpp`, `src/settings/main_dialog.h`, `src/settings/main_dialog.cpp`, `src/settings/voice_page.h`, `src/settings/voice_page.cpp` (the Voice tab's controls), `src/settings/text_page.h`, `src/settings/text_page.cpp` (the Speech text tab: replacements list, swear filter, links, numbers; the Add/Edit replacement dialog and the word-list dialog), `src/settings/speak_test.h`, `src/settings/speak_test.cpp`, `src/settings/resource.h`, `src/settings/settings.rc`, `src/settings/app.manifest`, `tests/unit/test_voices_model.cpp`
 - Modify: `CMakeLists.txt` (drop the `EXISTS` guards), `tests/CMakeLists.txt` (x64 unit tests link `voices_model.cpp` directly: list it as a source of `unit_tests` under `if(PIPER_X64)`), `build.py` (`cmd_test` runs the self-test)
 
 **Interfaces:**
-- Consumes: `VoiceConfig`/`load_voice_config`/`phoneme_type_supported`, `UserSettings` + `load/save_user_settings`, `load_machine_settings`, `default_voice_is_piper`/`set_default_voice_to_piper`, `HostClient::send_shutdown` path via `PiperSapiHost.exe --shutdown`, `rate_factor`, paths helpers.
+- Consumes: `VoiceConfig`/`load_voice_config`/`phoneme_type_supported`, `UserSettings` (incl. `volume_boost`) + `load/save_user_settings`, `load_machine_settings`, `default_voice_is_piper`/`set_default_voice_to_piper`, `TextRules`/`default_censor_words`/`LinkMode` and `load_lexicon`/`save_lexicon`/`lexicon_path` (Task 6b), `HostClient::send_shutdown` path via `PiperSapiHost.exe --shutdown`, `rate_factor`, paths helpers.
 - Produces: `PiperVoiceSettings.exe` command line: `[--parent <hwnd>] [--voices-dir <dir>] [--install-dir <dir>] [--settings-key <HKCU subkey>] [--selftest] [--set-default]`; Task 8 adds the "Get more voices..." button handler (`IDC_GET_VOICES`) which this task leaves showing a message box "Coming in the next step".
 
 `src/settings/voices_model.h`:
@@ -140,10 +142,36 @@ Run `python build.py build && python build.py test` → 33 cases pass on x64 (th
 
 - [ ] **Step 3: Resources, manifest, main**
 
-`src/settings/resource.h` (ids):
+`src/settings/resource.h` (ids; the tab pages are child dialogs `IDD_PAGE_VOICE` and `IDD_PAGE_TEXT` hosted in the main dialog's tab control `IDC_TABS`):
 ```c
 #define IDD_MAIN 100
 #define IDD_DOWNLOAD 101
+#define IDD_PAGE_VOICE 102
+#define IDD_PAGE_TEXT 103
+#define IDD_REPLACEMENT 104
+#define IDD_WORDLIST 105
+#define IDC_TABS 1200
+#define IDC_BOOST_LABEL 1210
+#define IDC_BOOST 1211
+#define IDC_BOOST_VALUE 1212
+#define IDC_BOOST_RESET 1213
+#define IDC_REPL_LIST 1220
+#define IDC_REPL_ADD 1221
+#define IDC_REPL_EDIT 1222
+#define IDC_REPL_REMOVE 1223
+#define IDC_CENSOR_ENABLE 1230
+#define IDC_CENSOR_WORD 1231
+#define IDC_CENSOR_EDITLIST 1232
+#define IDC_LINKS_LABEL 1240
+#define IDC_LINKS 1241
+#define IDC_NUMBERS 1250
+#define IDC_REPL_FROM_LABEL 1260
+#define IDC_REPL_FROM 1261
+#define IDC_REPL_TO_LABEL 1262
+#define IDC_REPL_TO 1263
+#define IDC_REPL_WHOLE 1264
+#define IDC_WORDS 1270
+#define IDC_WORDS_RESTORE 1271
 #define IDI_APP 1
 #define IDC_VOICE_LIST 1001
 #define IDC_USE_VOICE 1002
@@ -219,6 +247,31 @@ PUSHBUTTON "Cancel", IDCANCEL, 312, 380, 50, 14
 PUSHBUTTON "A&pply", IDC_APPLY, 366, 380, 50, 14
 ```
 (`IDD_DOWNLOAD` is added in Task 8.) The static before each control carries the accessible name for screen readers; keep that order.
+
+**Tabs (amendment).** The main dialog hosts a tab control `IDC_TABS` (`WC_TABCONTROL`, `WS_TABSTOP`) above the Test group; items 1–4 above move into the child dialog `IDD_PAGE_VOICE` (`WS_CHILD | DS_CONTROL`, created with `CreateDialogParamW` and positioned in the tab's display area) with one addition after Speed:
+```
+LTEXT "Volume &boost:", IDC_BOOST_LABEL, 8, 192, 60, 10
+CONTROL "", IDC_BOOST, TRACKBAR_CLASS, TBS_HORZ | TBS_AUTOTICKS | TBS_TOOLTIPS | WS_TABSTOP, 70, 188, 200, 20
+LTEXT "100%", IDC_BOOST_VALUE, 276, 192, 70, 10
+PUSHBUTTON "Rese&t", IDC_BOOST_RESET, 348, 190, 64, 14
+```
+(range 0..200, tick every 25, page size 10; the value label shows "<n>%", "Off" at 0). The second page `IDD_PAGE_TEXT` ("Speech text"):
+```
+LTEXT "&Replacements (say the second instead of the first):", -1, 8, 8, 300, 10
+CONTROL "", IDC_REPL_LIST, WC_LISTVIEW, LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 8, 20, 404, 70
+PUSHBUTTON "&Add...", IDC_REPL_ADD, 8, 94, 50, 14
+PUSHBUTTON "&Edit...", IDC_REPL_EDIT, 62, 94, 50, 14
+PUSHBUTTON "Re&move", IDC_REPL_REMOVE, 116, 94, 50, 14
+AUTOCHECKBOX "Replace s&wear words with:", IDC_CENSOR_ENABLE, 8, 116, 120, 10
+EDITTEXT IDC_CENSOR_WORD, 132, 114, 80, 13, ES_AUTOHSCROLL
+PUSHBUTTON "Edit word &list...", IDC_CENSOR_EDITLIST, 220, 113, 80, 14
+LTEXT "Web lin&ks:", IDC_LINKS_LABEL, 8, 136, 60, 10
+COMBOBOX IDC_LINKS, 70, 134, 160, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+AUTOCHECKBOX "Speak &numbers the Piper TTS way: 0 to 99 as words, three digits split (934 = nine thirty four), four or more digit by digit. English voices only.", IDC_NUMBERS, 8, 154, 404, 20, BS_MULTILINE
+```
+Columns of `IDC_REPL_LIST`: Instead of (150), Say (200), Whole word (50). `IDD_REPLACEMENT` ("Replacement"): `LTEXT "&Instead of:"`/`EDITTEXT IDC_REPL_FROM`, `LTEXT "&Say:"`/`EDITTEXT IDC_REPL_TO`, `AUTOCHECKBOX "&Whole word only" IDC_REPL_WHOLE`, OK (disabled while either edit is empty), Cancel. `IDD_WORDLIST` ("Swear words"): `LTEXT "One word per line:"`, `EDITTEXT IDC_WORDS` multi-line with `ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL`, `PUSHBUTTON "&Restore default list" IDC_WORDS_RESTORE`, OK, Cancel. Links combo entries in order: "Say the site name", "Say 'link'", "Skip links", "Read in full" (= `LinkMode::Site/Link/Skip/Full`). The Speech text page loads `load_lexicon(lexicon_path())` on init (defaults on a missing file; a malformed file shows its error in the status line and starts from defaults) and `apply()` writes it with `save_lexicon` only when the rules changed (`TextRules::operator==`); an empty censor word falls back to "bleep". Keyboard: Ctrl+Tab / Ctrl+Shift+Tab switch pages (handle `WM_NOTIFY` `TCN_SELCHANGE` and translate the accelerators in the message loop or via `IsDialogMessage` on the page); every control on both pages is reachable by Tab.
+
+Self-test additions: on the Voice page set the boost trackbar to 150 and after Apply read `volume_boost == 150` from `--settings-key`; on the Speech text page, with `--lexicon <path>` pointing into `%TEMP%\piper_sapi_tests\`, add a replacement through the model function the Add dialog calls, Apply, and `load_lexicon` must return it; delete both test artefacts at the end. (`--lexicon <path>` is a new command-line override, default `lexicon_path()`.)
 
 `src/settings/app.manifest`:
 ```xml

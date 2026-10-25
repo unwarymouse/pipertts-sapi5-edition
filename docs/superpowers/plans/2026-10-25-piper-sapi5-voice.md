@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-10-25-piper-sapi5-voice-design.md` (read sections 3.1–3.7 before each task). Research with measured SAPI and libpiper behaviour: `docs/research/01-sapi5-engine.md`, `docs/research/02-piper-and-prior-art.md`. A working raw-COM engine skeleton that registers and speaks: `research/sapi-probe/sapiprobe.cpp`. The Microsoft sample engine: `research/refs/Windows-classic-samples/Samples/Win7Samples/winui/speech/engines/samplettsengine/samplettsengine/ttsengobj.cpp`.
 
-**Plan parts:** this file (Tasks 1–3), `2026-10-25-piper-sapi5-voice-part2.md` (Tasks 4–6: host, engine), `2026-10-25-piper-sapi5-voice-part3.md` (Tasks 7–10: settings window, downloader, installer, release).
+**Plan parts:** this file (Tasks 1–3), `2026-10-25-piper-sapi5-voice-part2.md` (Tasks 4–6: host, engine), `2026-10-25-piper-sapi5-voice-part2b.md` (Task 11, added 2026-10-25: speech text rules and volume boost; runs between Tasks 6 and 7), `2026-10-25-piper-sapi5-voice-part3.md` (Tasks 7–10: settings window with two tabs, downloader, installer, release).
 
 ## Global Constraints
 
