@@ -397,8 +397,8 @@ offset into the fragment's text for the events.
 
 Between the sentence splitter and the host, the engine rewrites what each piece *says* without
 touching the original text that events refer to (word and sentence events keep their original-text
-offsets; the spoken text may be longer or shorter). Order: web links → lexicon replacements → swear
-filter → numbers. Rules live in a per-user JSON file, `%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by
+offsets; the spoken text may be longer or shorter). Order: web links → symbol runs (1.1) → lexicon
+replacements → swear filter → numbers. Rules live in a per-user JSON file, `%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by
 the settings window and re-read by the engine when its modification time changes:
 
 ```json
@@ -406,7 +406,8 @@ the settings window and re-read by the engine when its modification time changes
   "replacements": [ { "from": "NVDA", "to": "N V D A", "whole_word": true } ],
   "censor": { "enabled": true, "replacement": "bleep", "words": ["..."] },
   "links": "site",
-  "numbers": true }
+  "numbers": true,
+  "symbols": true }
 ```
 
 - **Replacements**: case-insensitive; `whole_word` (default true) matches at word boundaries, else
@@ -430,9 +431,15 @@ the settings window and re-read by the engine when its modification time changes
   check box "Shorten runs of symbols to three characters" on the Speech text tab): a run of consecutive
   characters that are neither letters, digits nor whitespace and that is longer than three characters is
   cut to its first three: `!@$@$!@!@%$` → `!@$`, `Wow!!!!!! Really???` → `Wow!!! Really???`, `........` →
-  `...`, `<<<<>>>>` → `<<<`; runs of three or fewer are untouched; whitespace ends a run; a surrogate pair
-  (emoji) counts as one character. Applied right after the web-link step, before replacements, so a
-  replacement can still target the shortened text. Language-neutral.
+  `...`, `<<<<>>>>` → `<<<`; runs of three or fewer are untouched; whitespace ends a run. One character is
+  one code point together with what extends it (combining marks, variation selectors, skin tones,
+  zero-width joiners, flag pairs), so a single emoji sequence (🏳️‍🌈, 👨‍👩‍👧‍👦) or a letter with stacked
+  diacritics is never cut; beyond U+FFFF only the emoji and pictograph blocks (U+1F000–U+1FAFF) count as
+  symbols, so words in supplementary scripts are left alone. Meaningful runs are shortened too (★★★★☆
+  → ★★★); the check box (access key Alt+S; Alt+Y is Apply's) turns the rule off. Applied right after
+  the web-link step, before replacements, so a replacement can still target the shortened text.
+  Language-neutral. Decided 2026-10-26: the label carries no example such as "(!!!!!! becomes !!!)",
+  which a screen reader at a low punctuation level voices as noise.
 - **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
