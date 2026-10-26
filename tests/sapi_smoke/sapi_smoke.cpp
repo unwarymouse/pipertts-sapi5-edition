@@ -82,12 +82,12 @@ static bool wav_info(const std::wstring& path, WavInfo& out) {
     return true;
 }
 
-static bool speak_to_wav(ISpVoice* voice, const wchar_t* text, const std::wstring& path, WavInfo& info, DWORD flags = SPF_DEFAULT) {
+static bool speak_to_wav(ISpVoice* voice, const wchar_t* text, const std::wstring& path, WavInfo& info) {
     CComPtr<ISpStream> stream;
     CSpStreamFormat fmt; fmt.AssignFormat(SPSF_22kHz16BitMono);
     if (FAILED(SPBindToFile(path.c_str(), SPFM_CREATE_ALWAYS, &stream, &fmt.FormatId(), fmt.WaveFormatExPtr()))) return false;
     if (FAILED(voice->SetOutput(stream, TRUE))) return false;
-    const HRESULT hr = voice->Speak(text, flags, nullptr);
+    const HRESULT hr = voice->Speak(text, SPF_DEFAULT, nullptr);
     voice->SetOutput(nullptr, TRUE);
     stream->Close();
     return SUCCEEDED(hr) && wav_info(path, info);
@@ -145,44 +145,39 @@ int part2() {
     CHECK(increasing, "word offsets never decrease");
     CHECK(bookmarks == 1 && mark == L"42", "bookmark event with its string");
 
-    // Fragments join into sentence runs: a bookmark adds no pause and no sentence of its own. The WAV half uses a
-    // voice of its own, so it runs even when the default device did not let the events check finish. Piper's
-    // durations vary from take to take (one text measured 4.70 to 5.40 s), so five takes of each are averaged.
-    std::printf("  a bookmark inside a run\n");
-    const wchar_t* marked = L"One two three four five six seven, eight nine ten eleven twelve. <bookmark mark=\"1\"/>Thirteen fourteen.";
-    const wchar_t* unmarked = L"One two three four five six seven, eight nine ten eleven twelve. Thirteen fourteen.";
+    // A bookmark inside a sentence: the fragments around it make one sentence piece (one sentence event, where an
+    // engine speaking each fragment as its own piece gives two), and the bookmark fires inside that piece's audio,
+    // with the word after it. The offsets follow from the engine's placement, so the check is exact. It plays on the
+    // default device, on a voice of its own (offsets from 0): SAPI delivers no events at all, not even the end of
+    // the stream, when the output is a file stream (measured, for Microsoft's voices too).
+    std::printf("  a bookmark inside a sentence (plays on the default device)\n");
     {
-        CComPtr<ISpVoice> wav_voice; wav_voice.CoCreateInstance(CLSID_SpVoice); wav_voice->SetVoice(tok);
-        constexpr int kTakes = 5;
-        double with_mark = 0, without_mark = 0;
-        bool all_spoken = true;
-        for (int i = 0; i < kTakes; ++i) {
-            WavInfo m{}, u{};
-            all_spoken = all_spoken && speak_to_wav(wav_voice, marked, base + L"_mark.wav", m, SPF_IS_XML) &&
-                         speak_to_wav(wav_voice, unmarked, base + L"_nomark.wav", u, SPF_IS_XML);
-            with_mark += m.seconds / kTakes;
-            without_mark += u.seconds / kTakes;
-        }
-        std::printf("  with the bookmark %.2f s, without %.2f s (means of %d takes)\n", with_mark, without_mark, kTakes);
-        CHECK(all_spoken && std::fabs(with_mark - without_mark) < 0.35, "the bookmark adds no pause (durations within 0.35 s)");
-    }
-    if (ended) {
-        { CSpEvent stale; while (stale.GetFrom(voice) == S_OK) {} }
-        CHECK(SUCCEEDED(voice->Speak(marked, SPF_ASYNC | SPF_IS_XML, nullptr)), "async XML speak with the bookmark started");
-        int run_sentences = 0; bool run_ended = false;
-        const ULONGLONG run_deadline = GetTickCount64() + 30000;
-        while (!run_ended && GetTickCount64() < run_deadline) {
-            voice->WaitForNotifyEvent(100);
+        CComPtr<ISpVoice> mark_voice; mark_voice.CoCreateInstance(CLSID_SpVoice); mark_voice->SetVoice(tok);
+        mark_voice->SetInterest(interest, interest);
+        mark_voice->SetNotifyWin32Event();
+        const bool started = SUCCEEDED(mark_voice->Speak(L"One two three four, <bookmark mark=\"1\"/>five six seven eight.", SPF_ASYNC | SPF_IS_XML, nullptr));
+        int mark_sentences = 0, marks = 0; bool mark_ended = false; std::wstring mark_name;
+        ULONGLONG sentence_at = 0, mark_at = 0, end_at = 0;
+        std::vector<ULONGLONG> word_at;
+        const ULONGLONG mark_deadline = GetTickCount64() + 30000;
+        while (started && !mark_ended && GetTickCount64() < mark_deadline) {
+            mark_voice->WaitForNotifyEvent(100);
             CSpEvent ev;
-            while (ev.GetFrom(voice) == S_OK) {
-                if (ev.eEventId == SPEI_SENTENCE_BOUNDARY) ++run_sentences;
-                else if (ev.eEventId == SPEI_END_INPUT_STREAM) run_ended = true;
+            while (ev.GetFrom(mark_voice) == S_OK) {
+                if (ev.eEventId == SPEI_SENTENCE_BOUNDARY) { ++mark_sentences; sentence_at = ev.ullAudioStreamOffset; }
+                else if (ev.eEventId == SPEI_WORD_BOUNDARY) word_at.push_back(ev.ullAudioStreamOffset);
+                else if (ev.eEventId == SPEI_TTS_BOOKMARK) { ++marks; mark_at = ev.ullAudioStreamOffset; mark_name = ev.String() ? ev.String() : L""; }
+                else if (ev.eEventId == SPEI_END_INPUT_STREAM) { mark_ended = true; end_at = ev.ullAudioStreamOffset; }
             }
         }
-        std::printf("  sentences %d, ended %d\n", run_sentences, run_ended);
-        CHECK(run_ended && run_sentences == 2, "two sentence events for the XML version on the default device");
-    } else {
-        std::printf("  note: the default device did not finish the events check: sentence count on the device skipped\n");
+        std::printf("  sentences %d at %llu, words %zu at", mark_sentences, sentence_at, word_at.size());
+        for (const ULONGLONG at : word_at) std::printf(" %llu", at);
+        std::printf(", bookmarks %d (%ls) at %llu, end at %llu\n", marks, mark_name.c_str(), mark_at, end_at);
+        CHECK(started && mark_ended, "end of stream arrived");
+        CHECK(mark_sentences == 1, "one sentence event: the bookmark does not split the sentence");
+        CHECK(word_at.size() == 8 && std::is_sorted(word_at.begin(), word_at.end()), "eight word events, offsets never decrease");
+        CHECK(marks == 1 && mark_name == L"1" && mark_at > 0 && mark_at < end_at, "one bookmark event, inside the sentence's audio");
+        CHECK(word_at.size() == 8 && marks == 1 && mark_at == word_at[4], "the bookmark fires with the fifth word");
     }
 
     std::printf("  abort\n");

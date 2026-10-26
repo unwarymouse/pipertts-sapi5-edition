@@ -6,12 +6,12 @@
 
 namespace piper_sapi {
 
+bool is_text_space(wchar_t c) { return std::iswspace(c) || c == 0x00A0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200A); }
+
 namespace {
 
 bool is_high_surrogate(wchar_t c) { return c >= 0xD800 && c <= 0xDBFF; }
 bool is_low_surrogate(wchar_t c) { return c >= 0xDC00 && c <= 0xDFFF; }
-
-bool is_space(wchar_t c) { return std::iswspace(c) || c == 0x00A0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200A); }
 
 // Unicode's mandatory line breaks: LF VT FF CR, U+0085 (next line), U+2028 (line separator),
 // U+2029 (paragraph separator). All of them are whitespace too.
@@ -27,7 +27,7 @@ bool is_closer(wchar_t c) {
 bool is_clause_mark(wchar_t c) { return c == L',' || c == L';' || c == L':' || c == L'-' || c == 0x2013 || c == 0x2014; }
 
 size_t skip_spaces(std::wstring_view text, size_t i) {
-    while (i < text.size() && is_space(text[i])) ++i;
+    while (i < text.size() && is_text_space(text[i])) ++i;
     return i;
 }
 
@@ -41,7 +41,7 @@ bool abbreviation_before(std::wstring_view text, size_t from, size_t dot) {
                                                     L"no", L"prof", L"sr", L"jr", L"inc", L"ltd"};
     if (dot == from || !std::iswalpha(text[dot - 1])) return false;     // after a bracket or quote: "B)."
     size_t start = dot;
-    while (start > from && !is_space(text[start - 1])) --start;
+    while (start > from && !is_text_space(text[start - 1])) --start;
     std::wstring letters;
     size_t last_run = 0;
     for (size_t i = start; i < dot; ++i) {
@@ -74,14 +74,14 @@ size_t part_end(std::wstring_view text, size_t from, size_t to, size_t max_weigh
         const size_t w = static_cast<size_t>(char_weight(c, i + 1 < to ? text[i + 1] : 0));
         if (weight + w > max_weight) {
             if (clause > from) return clause;
-            if (is_space(c)) return i;
+            if (is_text_space(c)) return i;
             if (space > from) return space;
             if (i > from) return i;
             return i + 1 < to && is_high_surrogate(c) && is_low_surrogate(text[i + 1]) ? i + 2 : i + 1;
         }
         weight += w;
-        if (is_space(c)) space = i;
-        else if (i > from && is_clause_mark(c) && i + 1 < to && is_space(text[i + 1])) clause = i + 1;
+        if (is_text_space(c)) space = i;
+        else if (i > from && is_clause_mark(c) && i + 1 < to && is_text_space(text[i + 1])) clause = i + 1;
     }
     return to;
 }
@@ -90,11 +90,11 @@ size_t part_end(std::wstring_view text, size_t from, size_t to, size_t max_weigh
 // of at most max_weight (0: uncut); each part starts at its first non-space character. Only the last part
 // ends the piece's sentence.
 void add_piece(std::wstring_view text, size_t from, size_t to, size_t max_weight, std::vector<TextSpan>& pieces) {
-    while (to > from && is_space(text[to - 1])) --to;
+    while (to > from && is_text_space(text[to - 1])) --to;
     while (from < to) {
         const size_t end = max_weight > 0 ? part_end(text, from, to, max_weight) : to;
         size_t last = end;
-        while (is_space(text[last - 1])) --last;    // the spaces before a cut at a space
+        while (is_text_space(text[last - 1])) --last;    // the spaces before a cut at a space
         pieces.push_back({from, last - from, end == to});
         from = skip_spaces(text, end);
     }
@@ -141,7 +141,7 @@ std::vector<TextSpan> split_sentences(std::wstring_view text, size_t max_weight)
             size_t k = j + 1;                   // past the terminators and closers that follow
             bool cjk = is_cjk_terminator(text[j]);
             for (; k < n && (is_terminator(text[k]) || is_closer(text[k])); ++k) cjk = cjk || is_cjk_terminator(text[k]);
-            if ((cjk || k == n || is_space(text[k])) && !(text[j] == L'.' && abbreviation_before(text, start, j))) {
+            if ((cjk || k == n || is_text_space(text[k])) && !(text[j] == L'.' && abbreviation_before(text, start, j))) {
                 add_piece(text, start, k, max_weight, pieces);
                 start = k = skip_spaces(text, k);
             }
@@ -158,7 +158,7 @@ std::vector<TextSpan> split_words(std::wstring_view piece) {
     std::vector<TextSpan> words;
     for (size_t i = skip_spaces(piece, 0); i < piece.size(); i = skip_spaces(piece, i)) {
         const size_t start = i;
-        while (i < piece.size() && !is_space(piece[i])) ++i;
+        while (i < piece.size() && !is_text_space(piece[i])) ++i;
         words.push_back({start, i - start});
     }
     return words;
@@ -180,6 +180,15 @@ std::vector<uint64_t> place_word_offsets(std::wstring_view piece, const std::vec
         running += w;
     }
     return offsets;
+}
+
+uint64_t place_bookmark_offset(std::wstring_view piece, const std::vector<TextSpan>& words,
+                               const std::vector<uint64_t>& word_offsets, size_t char_offset, uint64_t total_bytes) {
+    const uint64_t end = total_bytes & ~uint64_t{1};
+    if (char_offset >= piece.size()) return end;
+    for (size_t i = 0; i < words.size() && i < word_offsets.size(); ++i)
+        if (words[i].offset >= char_offset) return word_offsets[i];
+    return words.empty() ? 0 : end;   // inside the last word or after it: the end
 }
 
 } // namespace piper_sapi

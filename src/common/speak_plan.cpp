@@ -66,14 +66,11 @@ bool plan_has_speech(const std::vector<PlanItem>& plan) {
 
 namespace {
 
-// Whitespace as text_split.h counts it.
-bool is_space(wchar_t c) { return std::iswspace(c) || c == 0x00A0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200A); }
-
 // SAPI drops the whitespace that follows a tag (measured: "<spell>ab<bookmark mark="1"/>  cd  </spell>" gives the
 // fragments "ab" and "cd  "), so two fragments that meet without whitespace may have had some between them: a space
 // goes there, unless the second one starts with punctuation that belongs to the word in front of it.
 bool needs_space(const std::wstring& run, const std::wstring& next) {
-    if (run.empty() || next.empty() || is_space(run.back()) || is_space(next.front())) return false;
+    if (run.empty() || next.empty() || is_text_space(run.back()) || is_text_space(next.front())) return false;
     const wchar_t c = next.front();
     return c == 0 || !std::wcschr(L",.;:!?)]}…、。，！？", c);
 }
@@ -130,6 +127,7 @@ void StepBuilder::add(const PlanItem& item) {
         step.rate_adj = item.rate_adj;
         step.volume = item.volume;
         step.spell_out = true;
+        step.sentence_end = false;   // no pause after it: the text after it carries its own sentence end
         step.sources.push_back({0, item.src_offset, item.src_length});
         push(std::move(step));
         return;

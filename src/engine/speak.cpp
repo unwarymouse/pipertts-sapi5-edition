@@ -11,7 +11,6 @@
 #include <mutex>
 #include <new>
 #include <string>
-#include <string_view>
 #include <vector>
 #include "logger.h"
 #include "paths.h"
@@ -48,15 +47,6 @@ void log_quietly(const char* what) noexcept {
         engine_log().log("%s", what);
     } catch (...) {
     }
-}
-
-// Where a bookmark at char_offset goes in a piece's audio: in proportion to the weight of the text before it, on a
-// sample boundary; at the end of the audio for one at the end of the text.
-uint64_t bookmark_offset(const std::wstring& text, size_t char_offset, uint64_t piece_bytes) {
-    if (char_offset >= text.size()) return piece_bytes;
-    const uint64_t total = text_weight(text);
-    if (total == 0) return 0;
-    return (piece_bytes * text_weight(std::wstring_view(text).substr(0, char_offset)) / total) & ~uint64_t{1};
 }
 
 uint64_t silence_samples(ULONG ms) { return (static_cast<uint64_t>(ms) * proto::kOutputSampleRate + 500) / 1000; }
@@ -146,13 +136,17 @@ void SpeakSession::add_bookmarks_here(const SpeakStep& s) {
 }
 
 // The piece's bookmarks, its sentence event and, unless it is spelled out, one word event per word. Words are spread
-// over the piece's audio in proportion to their weights, bookmarks in proportion to the weight of the text before
-// them. Offsets are absolute (from bytes_) and non-decreasing; at one offset a bookmark comes first. For sentences and
-// words wParam/lParam are the length and offset in the application's text. Only the events the application asked for.
+// over the piece's audio in proportion to their weights; a bookmark goes with the first word at or after it (or at
+// the end of the audio). Offsets are absolute (from bytes_) and non-decreasing; at one offset a bookmark comes first.
+// For sentences and words wParam/lParam are the length and offset in the application's text. Only the events the
+// application asked for.
 std::vector<SPEVENT> SpeakSession::piece_events(const SpeakStep& p, uint64_t piece_bytes) const {
     std::vector<SPEVENT> events;
+    const std::vector<TextSpan> words = split_words(p.text);
+    const std::vector<uint64_t> offsets = place_word_offsets(p.text, words, piece_bytes);
     if (wants(SPEI_TTS_BOOKMARK))
-        for (const BookmarkAt& b : p.bookmarks) events.push_back(bookmark_event(b.name, bytes_ + bookmark_offset(p.text, b.char_offset, piece_bytes)));
+        for (const BookmarkAt& b : p.bookmarks)
+            events.push_back(bookmark_event(b.name, bytes_ + place_bookmark_offset(p.text, words, offsets, b.char_offset, piece_bytes)));
     if (wants(SPEI_SENTENCE_BOUNDARY)) {
         SPEVENT e{};
         e.eEventId = SPEI_SENTENCE_BOUNDARY;
@@ -163,8 +157,6 @@ std::vector<SPEVENT> SpeakSession::piece_events(const SpeakStep& p, uint64_t pie
         events.push_back(e);
     }
     if (!p.spell_out && wants(SPEI_WORD_BOUNDARY)) {
-        const std::vector<TextSpan> words = split_words(p.text);
-        const std::vector<uint64_t> offsets = place_word_offsets(p.text, words, piece_bytes);
         for (size_t i = 0; i < words.size(); ++i) {
             const SourceRange src = source_range(p, words[i].offset, words[i].length);   // through the fragments
             SPEVENT e{};

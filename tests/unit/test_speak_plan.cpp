@@ -131,7 +131,8 @@ TEST_CASE("build_steps: a spelled-out fragment is a piece of its own") {
     const auto steps = build_steps({text_item(L"Press ", 0), spell_item(L"a, b", 13, 2), text_item(L"now.", 24)});
     REQUIRE(steps.size() == 3);
     CHECK(steps[0].text == L"Press"); CHECK_FALSE(steps[0].spell_out); CHECK_FALSE(steps[0].sentence_end);
-    CHECK(steps[1].text == L"a, b"); CHECK(steps[1].spell_out); CHECK(steps[1].sentence_end);
+    // A spelled-out piece ends no sentence: no pause after it, the text after it carries its own sentence end.
+    CHECK(steps[1].text == L"a, b"); CHECK(steps[1].spell_out); CHECK_FALSE(steps[1].sentence_end);
     CHECK(steps[1].src_offset == 13); CHECK(steps[1].src_length == 2);
     CHECK_FALSE(steps[1].last_in_plan);
     CHECK(steps[2].text == L"now."); CHECK(steps[2].src_offset == 24); CHECK_FALSE(steps[2].spell_out);

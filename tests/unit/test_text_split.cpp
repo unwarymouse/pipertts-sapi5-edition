@@ -131,6 +131,30 @@ TEST_CASE("words and proportional offsets") {
     CHECK(place_word_offsets(weightless, split_words(weightless), 100) == std::vector<uint64_t>{0, 0});
 }
 
+TEST_CASE("a bookmark goes with the word that follows it") {
+    // One two three four, <bookmark mark="1"/>five six seven eight.   ->  the bookmark at char 20, right before "five"
+    const std::wstring_view piece = L"One two three four, five six seven eight.";
+    const auto words = split_words(piece);
+    REQUIRE(words.size() == 8);
+    REQUIRE(words[4].offset == 20);
+    const uint64_t total = 100001;                                    // odd: the end is rounded down to 100000
+    const auto offsets = place_word_offsets(piece, words, total);
+    REQUIRE(offsets.size() == 8);
+    CHECK(place_bookmark_offset(piece, words, offsets, 20, total) == offsets[4]);   // before word 5 of 8: word 5's offset
+    CHECK(place_bookmark_offset(piece, words, offsets, 19, total) == offsets[4]);   // in the space before it: the same
+    CHECK(place_bookmark_offset(piece, words, offsets, 15, total) == offsets[4]);   // inside word 4: the next word, 5
+    CHECK(place_bookmark_offset(piece, words, offsets, 0, total) == 0);             // at the start
+    CHECK(place_bookmark_offset(piece, words, offsets, piece.size(), total) == 100000);   // at the end: total, even
+    CHECK(place_bookmark_offset(piece, words, offsets, 37, total) == 100000);       // inside the last word: no word follows
+    CHECK(place_bookmark_offset(L"   ", {}, {}, 0, 1001) == 0);                     // no words: 0 ...
+    CHECK(place_bookmark_offset(L"   ", {}, {}, 3, 1001) == 1000);                  // ... or the end, at the end of the text
+}
+
+TEST_CASE("is_text_space is the whitespace split_words cuts at") {
+    for (const wchar_t c : {L' ', L'\t', L'\n', L' ', L'　', L' ', L' ', L' '}) CHECK(is_text_space(c));
+    for (const wchar_t c : {L'a', L'.', L',', L'、', L'0'}) CHECK_FALSE(is_text_space(c));
+}
+
 TEST_CASE("sentence_end: only the parts cut from a long piece are not sentence ends") {
     std::wstring longer;
     for (int i = 0; i < 12; ++i) longer += L"this clause has some words in it, ";

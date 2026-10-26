@@ -36,7 +36,7 @@ struct SpeakStep {
     ULONG src_offset = 0;         // Piece: original-text offset of text[0] (for events)
     ULONG src_length = 0;         // Piece: original-text length covered by this piece
     int rate_adj = 0; ULONG volume = 100; bool spell_out = false;
-    bool sentence_end = true;     // Piece: ended at a sentence terminator / line break / end of text (pause allowed after it)
+    bool sentence_end = true;     // Piece: ended at a sentence terminator / line break / end of text (pause allowed after it); false for spell_out
     bool last_in_plan = false;    // Piece: nothing speakable follows in this Speak (no later Piece)
     std::vector<BookmarkAt> bookmarks;   // Piece: bookmarks that fall inside or at the end of this piece; Silence: before or after it
     ULONG silence_ms = 0;         // Silence
@@ -48,10 +48,11 @@ struct SpeakStep {
 // except that a space goes between two that meet without whitespace (SAPI drops the whitespace after a tag, so
 // "<emph>very</emph> big" arrives as "very", "big"), unless the second starts with , . ; : ! ? ) ] } or an ellipsis or
 // a CJK comma, full stop, exclamation or question mark. A Bookmark does not break a run; a Silence (a Silence step), a
-// spell_out Text (a Piece of its own, sentence_end true) and a change of rate_adj or volume do. The last piece of a
-// run that is broken that way keeps sentence_end only when the run ended a sentence there (a terminator or a line
-// break). last_in_plan: no Piece follows. Offsets: a piece's src_offset is where its first character came from, and
-// src_length reaches to the end of its last one (markup between two fragments included).
+// spell_out Text (a Piece of its own, sentence_end false: the next run's own sentence end carries the pause) and a
+// change of rate_adj or volume do. The last piece of a run that is broken that way keeps sentence_end only when the
+// run ended a sentence there (a terminator or a line break). last_in_plan: no Piece follows. Offsets: a piece's
+// src_offset is where its first character came from, and src_length reaches to the end of its last one (markup
+// between two fragments included).
 // Bookmarks keep their order. One in a run goes to the piece whose [offset, offset + length] holds it (char_offset
 // relative to the piece), one in the whitespace before a piece to that piece at 0, one after the run's last piece to
 // that piece at its length. One in a run without pieces goes to the start of the next step (a piece at 0, a silence

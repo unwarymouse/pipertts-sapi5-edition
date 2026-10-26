@@ -19,7 +19,8 @@ int char_weight(wchar_t c, wchar_t next = 0);
 size_t text_weight(std::wstring_view text);
 
 // Whitespace, here and in split_words: iswspace, U+00A0, U+3000 and U+2000-U+200A.
-//
+bool is_text_space(wchar_t c);
+
 // Sentence pieces. A sentence ends at . ! ? U+2026 U+3002 U+FF01 U+FF1F (plus any directly following
 // terminators and closing quotes or brackets: " ' ) ] U+2019 U+201D and the CJK U+300D U+300F U+3011
 // U+3009 U+300B U+FF09 U+FF63) when followed by whitespace or the end (a run holding one of the CJK
@@ -44,5 +45,12 @@ std::vector<TextSpan> split_words(std::wstring_view piece);
 // down to an even number (16-bit samples), non-decreasing, first = 0 (all 0 when the words weigh
 // nothing). Empty words -> empty result.
 std::vector<uint64_t> place_word_offsets(std::wstring_view piece, const std::vector<TextSpan>& words, uint64_t total_bytes);
+
+// Where a bookmark at piece[char_offset] goes in the piece's audio, given the words and their place_word_offsets: at
+// the offset of the first word that starts at or after char_offset (a tie, so a stable sort that has the bookmark
+// first keeps it ahead of that word's event), or at the end of the audio (total_bytes rounded down to even) when no
+// word follows. With no words at all: 0, or the end for a bookmark at the end of the text.
+uint64_t place_bookmark_offset(std::wstring_view piece, const std::vector<TextSpan>& words,
+                               const std::vector<uint64_t>& word_offsets, size_t char_offset, uint64_t total_bytes);
 
 } // namespace piper_sapi
