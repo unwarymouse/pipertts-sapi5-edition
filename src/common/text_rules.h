@@ -22,7 +22,9 @@ struct TextRules {
     bool operator==(const TextRules&) const = default;
 };
 
-const std::vector<std::wstring>& default_censor_words();   // common English swear words and slurs, lower case
+// Common English swear words with their usual forms (plurals, -ing, -in) and slurs, lower case; words that are as often
+// ordinary (prick, chink, spic, pussy) are not in it.
+const std::vector<std::wstring>& default_censor_words();
 
 // Outside -99..99 the digits one by one ("one zero zero", "minus one two zero"). Tens and units are joined by a space.
 std::wstring number_to_words(int value);                 // -99..99: "zero", "seventeen", "ninety nine", "minus five"
@@ -44,14 +46,18 @@ std::wstring three_digit_words(std::wstring_view d3);     // "934" -> "nine thir
 // chain is left alone, whole, when a letter, a digit, ':' or '/' touches it on either side (x86, MP3, 1st, 10:30,
 // 1/2, dates with slashes).
 std::wstring rewrite_numbers(std::wstring_view text);
-// Links, left to right: "http://" or "https://" (any case) not glued to a letter, digit or one of . - _ @ / \, up to the
-// next whitespace; "www." with the same rule; an e-mail address ([A-Za-z0-9._%+-]+ "@" a domain ending in "." and
+// Links, left to right: "http://" or "https://" (any case) not glued to a letter, digit or one of - _ @ / \ (after a
+// '.' one starts a new address: "here.https://x.y"), up to the next whitespace; "www." not glued to a letter, digit or
+// one of . - _ @ / \, up to the next whitespace; an e-mail address ([A-Za-z0-9._%+-]+ "@" a domain ending in "." and
 // 2 or more letters); and a bare domain: label(.label)+ of [A-Za-z0-9-] labels at the start of a word (start of text,
-// whitespace or an opening bracket or quote before it) whose last label is 2-6 letters, all lower or all upper case
-// ("end.Then", "Mr.Smith" and "C:\dir\file.txt" stay text), followed by a '/' and a path up to the next whitespace, or
-// by the end, whitespace or punctuation. Trailing . , ; : ! ? ) stay outside a link. The site is the host's last two
-// labels, or its last three when there are three or more and the second-last is co, com, org, net, ac, gov or edu
-// ("example.co.uk"), lower case and joined by " dot " (a user, port, path or query is not part of the host).
+// whitespace or an opening bracket or quote before it) whose last label is a known top-level domain (a fixed list of
+// common ones: com, org, net, io, co, uk, de, app, dev, ...) in all lower or all upper case, not followed by "://",
+// then a '/' and a path up to the next whitespace, or the end, whitespace or punctuation. So file names and words
+// joined by a dot stay text ("readme.txt", "setup.exe", "Node.js", "home.then", "Hello.world", "It ends.In time",
+// "Mr.Smith", "C:\dir\file.txt"), while "example.com", "github.io" and "bbc.co.uk" are links, as are, with any ending,
+// "https://example.zip/x" and "www.example.md". Trailing . , ; : ! ? ) stay outside a link. The site is the host's
+// last two labels, or its last three when there are three or more and the second-last is co, com, org, net, ac, gov or
+// edu ("example.co.uk"), lower case and joined by " dot " (a user, port, path or query is not part of the host).
 // Site -> "link to <site>" ("link" when no host is found), Link -> "link", Skip -> removed with one adjacent
 // whitespace character (the one before it, else the one after), Full -> the text unchanged.
 std::wstring rewrite_links(std::wstring_view text, LinkMode mode);   // http(s)://, www., name.tld/path, e-mail

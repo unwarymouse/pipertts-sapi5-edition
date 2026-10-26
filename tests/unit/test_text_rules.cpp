@@ -86,10 +86,27 @@ TEST_CASE("a scheme-less domain is a link only at the start of a word, never wit
     CHECK(rewrite_links(L"It ends.Then more", LinkMode::Site) == L"It ends.Then more");
     CHECK(rewrite_links(L"Hello Mr.Smith", LinkMode::Site) == L"Hello Mr.Smith");
     CHECK(rewrite_links(L"open C:\\dir\\file.txt now", LinkMode::Site) == L"open C:\\dir\\file.txt now");
-    CHECK(rewrite_links(L"open readme.txt now", LinkMode::Site) == L"open link to readme dot txt now");
+    CHECK(rewrite_links(L"open readme.txt now", LinkMode::Site) == L"open readme.txt now");   // a file name, not a site
+    CHECK(rewrite_links(L"It ends.In time", LinkMode::Site) == L"It ends.In time");           // a known ending, mixed case
     CHECK(rewrite_links(L"Shop at AMAZON.COM today", LinkMode::Site) == L"Shop at link to amazon dot com today");
     CHECK(rewrite_links(L"Read (news.bbc.co.uk/sport).", LinkMode::Site) == L"Read (link to bbc dot co dot uk).");
     CHECK(rewrite_links(L"e.g. U.S.A. and a.m.", LinkMode::Site) == L"e.g. U.S.A. and a.m.");
+}
+TEST_CASE("a scheme-less name needs a known top-level domain: file names and words joined by a dot stay text") {
+    CHECK(rewrite_links(L"report.pdf", LinkMode::Site) == L"report.pdf");
+    CHECK(rewrite_links(L"setup.exe", LinkMode::Site) == L"setup.exe");
+    CHECK(rewrite_links(L"index.html", LinkMode::Site) == L"index.html");
+    CHECK(rewrite_links(L"Node.js", LinkMode::Site) == L"Node.js");
+    CHECK(rewrite_links(L"home.then slept", LinkMode::Site) == L"home.then slept");
+    CHECK(rewrite_links(L"Hello.world", LinkMode::Site) == L"Hello.world");
+    CHECK(rewrite_links(L"ok.thanks", LinkMode::Site) == L"ok.thanks");
+    CHECK(rewrite_links(L"Look here.https://x.y", LinkMode::Site) == L"Look here.link to x dot y");   // the address starts after the dot
+    CHECK(rewrite_links(L"Open my.app://settings", LinkMode::Site) == L"Open my.app://settings");     // a known ending glued to "://"
+    CHECK(rewrite_links(L"example.com", LinkMode::Site) == L"link to example dot com");
+    CHECK(rewrite_links(L"github.io", LinkMode::Site) == L"link to github dot io");
+    CHECK(rewrite_links(L"bbc.co.uk", LinkMode::Site) == L"link to bbc dot co dot uk");
+    CHECK(rewrite_links(L"https://example.zip/x", LinkMode::Site) == L"link to example dot zip");     // a scheme: any ending
+    CHECK(rewrite_links(L"www.example.md", LinkMode::Site) == L"link to example dot md");             // www.: any ending
 }
 TEST_CASE("links: modes at the edges, hosts with a user or a port, any case") {
     CHECK(rewrite_links(L"https://a.b/c now", LinkMode::Skip) == L"now");
@@ -114,4 +131,21 @@ TEST_CASE("text rules: the default censor list, a custom list and the bleep fall
     rules.censor_words = {L"darn"};
     rules.censor_replacement = L"beep";
     CHECK(apply_text_rules(L"darn this shit", rules, true) == L"beep this shit");   // a custom list replaces the default one
+}
+TEST_CASE("the default censor list leaves ordinary words alone and holds the usual forms") {
+    const std::vector<std::wstring>& list = default_censor_words();
+    CHECK(apply_censor(L"a pin prick", list, L"bleep") == L"a pin prick");
+    CHECK(apply_censor(L"a chink in the armour", list, L"bleep") == L"a chink in the armour");
+    CHECK(apply_censor(L"spic and span", list, L"bleep") == L"spic and span");
+    CHECK(apply_censor(L"the pussy cat", list, L"bleep") == L"the pussy cat");
+    CHECK(apply_censor(L"whores and sluts", list, L"bleep") == L"bleep and bleep");   // each whole word, one replacement word
+    CHECK(apply_censor(L"motherfuckers, fuckers, fuckin cocksuckers, dickheads, twats, wankers, cunts, retards", list, L"bleep")
+          == L"bleep, bleep, bleep bleep, bleep, bleep, bleep, bleep, bleep");
+    CHECK(apply_censor(L"shit's", list, L"bleep") == L"bleep's");                     // a possessive keeps its 's
+    CHECK(apply_text_rules(L"whores and sluts", TextRules{}, true) == L"bleep and bleep");
+}
+TEST_CASE("whole words and case beyond ASCII") {
+    const std::vector<Replacement> cafe = {{L"caf\u00e9", L"coffee", true}};
+    CHECK(apply_replacements(L"CAF\u00c9 au lait", cafe) == L"coffee au lait");   // CharUpperBuffW: E acute matches its capital
+    CHECK(apply_replacements(L"caf\u00e9s", cafe) == L"caf\u00e9s");               // "s" after it: not the whole word
 }

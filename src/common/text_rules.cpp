@@ -10,12 +10,15 @@
 namespace piper_sapi {
 
 // The default swear filter list: common English swear words with their usual forms, and slurs. Lower case; the
-// settings window shows it and lets the user edit it.
+// settings window shows it and lets the user edit it. Words that are just as often ordinary ("a pin prick", "a chink
+// in the armour", "spic and span", "the pussy cat") are left for the user to add.
 static const wchar_t* const kDefaultCensorWords[] = {
-    L"fuck", L"fucks", L"fucking", L"fucked", L"fucker", L"fuckers", L"motherfucker", L"motherfucking",
+    L"fuck", L"fucks", L"fucking", L"fuckin", L"fucked", L"fucker", L"fuckers",
+    L"motherfucker", L"motherfuckers", L"motherfucking",
     L"shit", L"shits", L"shitty", L"bullshit", L"bitch", L"bitches", L"asshole", L"assholes", L"cunt", L"cunts",
-    L"cocksucker", L"dickhead", L"pussy", L"bastard", L"bastards", L"whore", L"slut", L"twat", L"wanker", L"prick",
-    L"nigger", L"niggers", L"nigga", L"faggot", L"faggots", L"fag", L"retard", L"retarded", L"spic", L"chink",
+    L"cocksucker", L"cocksuckers", L"dickhead", L"dickheads", L"bastard", L"bastards", L"whore", L"whores",
+    L"slut", L"sluts", L"twat", L"twats", L"wanker", L"wankers",
+    L"nigger", L"niggers", L"nigga", L"faggot", L"faggots", L"fag", L"retard", L"retards", L"retarded",
     L"kike", L"tranny",
 };
 
@@ -125,8 +128,27 @@ bool is_trailing_punct(wchar_t c) { return is_one_of(c, L".,;:!?)"); }
 // What may follow a bare domain without a path: punctuation, a closing bracket or quote.
 bool ends_domain(wchar_t c) { return is_one_of(c, L".,;:!?)]}>\"'") || c == 0x2019 || c == 0x201D || c == 0x00BB; }
 
-// "http://", "https://" and "www." may start where the text before is not part of a word, a host or a path.
-bool free_start(std::wstring_view t, size_t i) { return i == 0 || !(is_alnum(t[i - 1]) || is_one_of(t[i - 1], L".-_@/\\")); }
+// "http://", "https://" and "www." may start where the text before is not part of a word, a host or a path. A '.'
+// right before a scheme is a missing space ("here.https://x.y"): no host or path ends just before "://".
+bool free_start(std::wstring_view t, size_t i, bool scheme) {
+    return i == 0 || !(is_alnum(t[i - 1]) || is_one_of(t[i - 1], scheme ? L"-_@/\\" : L".-_@/\\"));
+}
+
+// The top-level domains a name without "http(s)://" or "www." must end in to be a link: common generic and country
+// ones. Anything else after the last dot ("readme.txt", "setup.exe", "Node.js", "home.then") is a file name or two
+// words without a space.
+constexpr std::wstring_view kKnownTopLevelDomains[] = {
+    L"com", L"org", L"net", L"edu", L"gov", L"mil", L"int", L"info", L"biz", L"io", L"co", L"uk", L"de", L"fr", L"ca",
+    L"au", L"us", L"eu", L"nl", L"ru", L"jp", L"cn", L"in", L"br", L"es", L"it", L"se", L"no", L"ch", L"at", L"be",
+    L"dk", L"fi", L"pl", L"cz", L"ie", L"nz", L"za", L"mx", L"ar", L"kr", L"tv", L"me", L"app", L"dev", L"ai", L"xyz",
+    L"site", L"online", L"tech", L"store", L"blog", L"news", L"cloud", L"gg", L"fm", L"ly", L"to", L"cc", L"ws", L"pro",
+    L"name", L"mobi", L"asia", L"tel", L"travel", L"museum", L"aero", L"coop", L"jobs",
+};
+
+bool known_top_level_domain(std::wstring_view label) {
+    const std::wstring l = lower(label);
+    return std::find(std::begin(kKnownTopLevelDomains), std::end(kKnownTopLevelDomains), l) != std::end(kKnownTopLevelDomains);
+}
 
 // The start of a word: start of text, whitespace, or an opening bracket or quote.
 bool word_start(std::wstring_view t, size_t i) {
@@ -210,8 +232,8 @@ bool email_at(std::wstring_view t, size_t i, Link& link) {
     return true;
 }
 
-// label(.label)+ at the start of a word, the last label 2-6 letters of one case, then a path, the end, whitespace or
-// punctuation.
+// label(.label)+ at the start of a word, the last label a known top-level domain in one case and not glued to "://",
+// then a path, the end, whitespace or punctuation.
 bool bare_domain_at(std::wstring_view t, size_t i, Link& link) {
     if (!is_label_char(t[i]) || !word_start(t, i)) return false;
     size_t end = i, last = i, labels = 0;
@@ -225,11 +247,12 @@ bool bare_domain_at(std::wstring_view t, size_t i, Link& link) {
         }
         break;
     }
-    const std::wstring_view tld = t.substr(last, end - last);
-    if (labels < 2 || tld.size() < 2 || tld.size() > 6 || !std::all_of(tld.begin(), tld.end(), is_ascii_letter)) return false;
+    const std::wstring_view tld = t.substr(last, end - last);   // letters only once it is a known one
+    if (labels < 2 || !known_top_level_domain(tld)) return false;
+    if (t.substr(end).starts_with(L"://")) return false;         // "here.https://x.y": the address starts after the dot
     const bool lower_case = std::all_of(tld.begin(), tld.end(), [](wchar_t c) { return c >= L'a'; });
     const bool upper_case = std::all_of(tld.begin(), tld.end(), [](wchar_t c) { return c <= L'Z'; });
-    if (!lower_case && !upper_case) return false;   // "end.Then", "Mr.Smith": a missing space, not a site
+    if (!lower_case && !upper_case) return false;   // "It ends.In time", "Go.To": a missing space, not a site
     link.host = t.substr(i, end - i);
     if (end < t.size() && t[end] == L'/') end = token_end(t, i);
     else if (end < t.size() && !is_text_space(t[end]) && !ends_domain(t[end])) return false;
@@ -238,18 +261,18 @@ bool bare_domain_at(std::wstring_view t, size_t i, Link& link) {
 }
 
 bool link_at(std::wstring_view t, size_t i, Link& link) {
-    if (free_start(t, i)) {
+    if (free_start(t, i, true)) {
         for (const std::wstring_view scheme : {std::wstring_view(L"https://"), std::wstring_view(L"http://")}) {
             if (!starts_with_nocase(t, i, scheme)) continue;
             link.end = token_end(t, i);
             link.host = host_at(t, i + scheme.size(), link.end);
             return true;
         }
-        if (starts_with_nocase(t, i, L"www.") && i + 4 < t.size() && is_alnum(t[i + 4])) {
-            link.end = token_end(t, i);
-            link.host = host_at(t, i, link.end);
-            return true;
-        }
+    }
+    if (free_start(t, i, false) && starts_with_nocase(t, i, L"www.") && i + 4 < t.size() && is_alnum(t[i + 4])) {
+        link.end = token_end(t, i);
+        link.host = host_at(t, i, link.end);
+        return true;
     }
     return email_at(t, i, link) || bare_domain_at(t, i, link);
 }

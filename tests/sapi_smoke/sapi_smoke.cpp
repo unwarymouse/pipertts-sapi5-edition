@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -124,54 +125,99 @@ static bool write_text_file(const std::wstring& path, const char* text) {
     return ok && written == size;
 }
 
-// The volume boost and text rule checks change the user's real HKCU VolumeBoost value and lexicon file. This keeps
-// both (the lexicon copied to lexicon.json.smoke-bak and moved out of the way) and puts them back as they were, the
-// keys it had to create removed again, however the block that holds it ends.
+// What part 2 changes of the user's own state: the HKCU VolumeBoost value (and the keys that hold it) and the lexicon.
+struct UserState { std::optional<DWORD> boost; bool key_existed = false, parent_existed = false, had_lexicon = false; };
+
+// Part 2 changes the user's real VolumeBoost value and lexicon file. This pins VolumeBoost at 100 for all of part 2
+// (no level it measures depends on the user's setting), moves the user's lexicon aside (copied to
+// lexicon.json.smoke-bak, never over an existing one, then deleted) so test lexicons can take its place, and puts both
+// back as they were, the keys it had to create removed again, however part 2 ends. What it found is written to
+// smoke-state.smoke-bak before anything changes and deleted last: a run that never got to put things back (its window
+// closed, Ctrl+C) leaves that note and the lexicon backup, and the next run restores from them first.
 class UserStateGuard {
 public:
     UserStateGuard() {
-        key_existed_ = key_exists(kKey);
-        parent_existed_ = key_exists(kParentKey);
-        DWORD value = 0, size = sizeof value;
-        if (RegGetValueW(HKEY_CURRENT_USER, kKey, L"VolumeBoost", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) boost_ = value;
         lexicon_ = piper_sapi::lexicon_path();
         backup_ = lexicon_ + L".smoke-bak";
-        had_lexicon_ = GetFileAttributesW(lexicon_.c_str()) != INVALID_FILE_ATTRIBUTES;
-        if (had_lexicon_ && CopyFileW(lexicon_.c_str(), backup_.c_str(), FALSE)) {
+        note_ = piper_sapi::join_path(piper_sapi::parent_directory(lexicon_), L"smoke-state.smoke-bak");
+        recover();
+        saved_.key_existed = key_exists(kKey);
+        saved_.parent_existed = key_exists(kParentKey);
+        DWORD value = 0, size = sizeof value;
+        if (RegGetValueW(HKEY_CURRENT_USER, kKey, L"VolumeBoost", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) saved_.boost = value;
+        saved_.had_lexicon = piper_sapi::file_exists(lexicon_);
+        noted_ = write_text_file(note_, note_text(saved_).c_str());
+        if (saved_.had_lexicon && CopyFileW(lexicon_.c_str(), backup_.c_str(), TRUE)) {
             if (DeleteFileW(lexicon_.c_str())) backed_up_ = true;
             else DeleteFileW(backup_.c_str());
         }
+        pinned_ = set_boost(100);
     }
     UserStateGuard(const UserStateGuard&) = delete;
     UserStateGuard& operator=(const UserStateGuard&) = delete;
     ~UserStateGuard() {
-        restore_boost();
-        if (lexicon_free()) {
-            DeleteFileW(lexicon_.c_str());
-            if (had_lexicon_) MoveFileExW(backup_.c_str(), lexicon_.c_str(), MOVEFILE_REPLACE_EXISTING);
-        }
+        put_back(saved_);
+        clear_test_lexicon();
+        if (backed_up_) MoveFileExW(backup_.c_str(), lexicon_.c_str(), MOVEFILE_REPLACE_EXISTING);
+        DeleteFileW(note_.c_str());   // last: until here a later run can still put everything back
     }
     static bool set_boost(DWORD percent) {
         return RegSetKeyValueW(HKEY_CURRENT_USER, kKey, L"VolumeBoost", REG_DWORD, &percent, static_cast<DWORD>(sizeof percent)) == ERROR_SUCCESS;
     }
-    void restore_boost() const {
-        if (boost_) set_boost(*boost_);
-        else RegDeleteKeyValueW(HKEY_CURRENT_USER, kKey, L"VolumeBoost");
-        if (!key_existed_) delete_key_if_empty(kKey);
-        if (!parent_existed_) delete_key_if_empty(kParentKey);
-    }
-    bool lexicon_free() const { return !had_lexicon_ || backed_up_; }   // no user lexicon in the way: the test may write one
+    bool ready() const { return noted_ && pinned_; }   // the note is written and VolumeBoost is 100
+    bool lexicon_free() const { return !saved_.had_lexicon || backed_up_; }   // no user lexicon in the way: a test may write one
+    void clear_test_lexicon() const { if (lexicon_free()) DeleteFileW(lexicon_.c_str()); }
     const std::wstring& lexicon() const { return lexicon_; }
 private:
     static constexpr const wchar_t* kKey = L"Software\\Piper TTS\\SAPI";
     static constexpr const wchar_t* kParentKey = L"Software\\Piper TTS";
-    bool key_existed_ = false, parent_existed_ = false, had_lexicon_ = false, backed_up_ = false;
-    std::optional<DWORD> boost_;
-    std::wstring lexicon_, backup_;
+
+    // An earlier run that was interrupted: the user's lexicon back from its backup first, then what its note says.
+    void recover() const {
+        const bool backup = piper_sapi::file_exists(backup_);
+        if (backup) MoveFileExW(backup_.c_str(), lexicon_.c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (const std::optional<UserState> old = read_note(note_)) {
+            if (!old->had_lexicon && !backup) DeleteFileW(lexicon_.c_str());   // that run's test lexicon
+            put_back(*old);
+        }
+        DeleteFileW(note_.c_str());
+    }
+    static void put_back(const UserState& s) {
+        if (s.boost) set_boost(*s.boost);
+        else RegDeleteKeyValueW(HKEY_CURRENT_USER, kKey, L"VolumeBoost");
+        if (!s.key_existed) delete_key_if_empty(kKey);
+        if (!s.parent_existed) delete_key_if_empty(kParentKey);
+    }
+    // "<key> <parent> <lexicon> <boost>": 1 or 0 for whether each existed, then the VolumeBoost value or "-" for none.
+    static std::string note_text(const UserState& s) {
+        const std::string flags = {s.key_existed ? '1' : '0', ' ', s.parent_existed ? '1' : '0', ' ', s.had_lexicon ? '1' : '0', ' '};
+        return flags + (s.boost ? std::to_string(*s.boost) : std::string("-")) + "\n";
+    }
+    static std::optional<UserState> read_note(const std::wstring& path) {
+        char text[32] = {};
+        const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return std::nullopt;
+        DWORD got = 0;
+        const BOOL ok = ReadFile(h, text, sizeof text - 1, &got, nullptr);
+        CloseHandle(h);
+        if (!ok || got < 7 || text[1] != ' ' || text[3] != ' ' || text[5] != ' ') return std::nullopt;
+        UserState s;
+        s.key_existed = text[0] == '1';
+        s.parent_existed = text[2] == '1';
+        s.had_lexicon = text[4] == '1';
+        if (text[6] != '-') s.boost = static_cast<DWORD>(std::strtoul(text + 6, nullptr, 10));
+        return s;
+    }
+
+    UserState saved_;
+    bool noted_ = false, backed_up_ = false, pinned_ = false;
+    std::wstring lexicon_, backup_, note_;
 };
 
 int part2() {
     std::printf("part 2: audio, rate, volume, events, abort, two voices (%zu-bit)\n", sizeof(void*) * 8);
+    UserStateGuard saved;   // until part 2 ends: VolumeBoost 100 and no user lexicon; then both as they were
+    CHECK(saved.ready(), "VolumeBoost pinned at 100 for part 2 (the user's value and lexicon are put back afterwards)");
     CComPtr<ISpObjectToken> tok = find_piper_token(L"Name=Piper TTS");
     CComPtr<ISpVoice> voice; voice.CoCreateInstance(CLSID_SpVoice); voice->SetVoice(tok);
     wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);
@@ -257,14 +303,13 @@ int part2() {
         CHECK(word_at.size() == 8 && marks == 1 && mark_at == word_at[4], "the bookmark fires with the fifth word");
     }
 
-    std::printf("  volume boost and speech text rules (the user's VolumeBoost and lexicon are put back afterwards)\n");
+    std::printf("  volume boost and speech text rules\n");
     {
-        UserStateGuard saved;
         WavInfo b100{}, b200{}, b0{};
         CHECK(UserStateGuard::set_boost(100) && speak_to_wav(voice, text, base + L"_boost100.wav", b100), "VolumeBoost 100 spoken");
         CHECK(UserStateGuard::set_boost(200) && speak_to_wav(voice, text, base + L"_boost200.wav", b200), "VolumeBoost 200 spoken");
         CHECK(UserStateGuard::set_boost(0) && speak_to_wav(voice, text, base + L"_boost0.wav", b0), "VolumeBoost 0 spoken");
-        saved.restore_boost();
+        UserStateGuard::set_boost(100);   // pinned again for the rest of part 2
         std::printf("  rms at VolumeBoost 100 %.0f, 200 %.0f (x%.2f), 0 %.1f; lengths %.2f, %.2f, %.2f s\n", b100.rms, b200.rms,
                     b100.rms > 0 ? b200.rms / b100.rms : 0.0, b0.rms, b100.seconds, b200.seconds, b0.seconds);
         CHECK(b100.rms > 300 && b200.rms >= 1.3 * b100.rms, "VolumeBoost 200 is at least 1.3x the level of 100");
@@ -282,8 +327,38 @@ int part2() {
             std::printf("  \"A zebra.\" %.2f s without the lexicon, %.2f s with it (x%.2f)\n", plain.seconds, replaced.seconds,
                         plain.seconds > 0 ? replaced.seconds / plain.seconds : 0.0);
             CHECK(plain.seconds > 0.3 && replaced.seconds >= 1.6 * plain.seconds, "the lexicon's replacement is spoken (at least 1.6x as long)");
+            saved.clear_test_lexicon();
+
+            // A piece the text rules leave with nothing to say (a link alone, links skipped) is never sent: no audio, so
+            // the stream ends at offset 0, and no sentence event, but its bookmark still fires. On the default device
+            // (events), on a voice of its own (offsets from 0).
+            std::printf("  a piece the text rules leave silent (default device)\n");
+            CHECK(write_text_file(saved.lexicon(), "{\"version\": 1, \"links\": \"skip\"}"), "test lexicon with links skipped written");
+            CComPtr<ISpVoice> skip_voice; skip_voice.CoCreateInstance(CLSID_SpVoice); skip_voice->SetVoice(tok);
+            skip_voice->SetInterest(interest, interest);
+            skip_voice->SetNotifyWin32Event();
+            const bool skip_started = SUCCEEDED(skip_voice->Speak(L"<bookmark mark=\"m\"/>https://example.com", SPF_ASYNC | SPF_IS_XML, nullptr));
+            int skip_sentences = 0, skip_words = 0, skip_marks = 0; bool skip_ended = false; std::wstring skip_mark;
+            ULONGLONG skip_end_at = 0;
+            const ULONGLONG skip_deadline = GetTickCount64() + 30000;
+            while (skip_started && !skip_ended && GetTickCount64() < skip_deadline) {
+                skip_voice->WaitForNotifyEvent(100);
+                CSpEvent ev;
+                while (ev.GetFrom(skip_voice) == S_OK) {
+                    if (ev.eEventId == SPEI_SENTENCE_BOUNDARY) ++skip_sentences;
+                    else if (ev.eEventId == SPEI_WORD_BOUNDARY) ++skip_words;
+                    else if (ev.eEventId == SPEI_TTS_BOOKMARK) { ++skip_marks; skip_mark = ev.String() ? ev.String() : L""; }
+                    else if (ev.eEventId == SPEI_END_INPUT_STREAM) { skip_ended = true; skip_end_at = ev.ullAudioStreamOffset; }
+                }
+            }
+            std::printf("  sentences %d, words %d, bookmarks %d (%ls), end at %llu\n", skip_sentences, skip_words, skip_marks,
+                        skip_mark.c_str(), skip_end_at);
+            CHECK(skip_started && skip_ended && skip_end_at == 0, "end of stream at offset 0: nothing was spoken");
+            CHECK(skip_marks == 1 && skip_mark == L"m", "one bookmark event, m");
+            CHECK(skip_sentences == 0, "no sentence event");
+            saved.clear_test_lexicon();
         }
-    }   // VolumeBoost and the lexicon are back as they were
+    }
 
     std::printf("  abort\n");
     std::wstring longtext; for (int i = 0; i < 12; ++i) longtext += L"This sentence is here to make the utterance long enough to interrupt. ";
