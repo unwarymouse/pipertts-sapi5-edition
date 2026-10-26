@@ -52,6 +52,7 @@ public:
     explicit MainDialog(const DialogContext& ctx) : ctx_(ctx) {}
     BOOL init(HWND hwnd);
     INT_PTR command(int id, int code);
+    INT_PTR forward_to_page(WPARAM wparam, LPARAM lparam);   // a WM_COMMAND command() declined
     INT_PTR notify(const NMHDR* header);
     void layout_pages();
     void destroy();
@@ -63,7 +64,7 @@ public:
 
 private:
     void show_page(int index, bool focus_first);
-    bool apply();
+    bool apply(bool with_default_voice);
     void speak();
     void close(int result);
     void on_change() { if (ready_) update_apply(); }
@@ -135,7 +136,10 @@ BOOL MainDialog::init(HWND hwnd) {
         close(-1);
         return FALSE;
     }
-    for (int i = 0; i < 2; ++i) EnableThemeDialogTexture(page_window(i), ETDT_ENABLETAB);
+    for (int i = 0; i < 2; ++i) {
+        EnableThemeDialogTexture(page_window(i), ETDT_ENABLETAB);
+        SetWindowTextW(page_window(i), names[i]);   // the page's accessible name: its tab's text, as a property page has
+    }
     layout_pages();
     std::vector<std::wstring> problems;
     voice.load(problems);
@@ -217,9 +221,9 @@ INT_PTR MainDialog::command(int id, int code) {
             if (code == EN_SETFOCUS) SendMessageW(hwnd_, DM_SETDEFID, IDC_SPEAK, 0);
             else if (code == EN_KILLFOCUS) SendMessageW(hwnd_, DM_SETDEFID, IDOK, 0);
             return TRUE;
-        case IDC_APPLY: apply(); return TRUE;
+        case IDC_APPLY: apply(true); return TRUE;
         case IDOK:
-            if (apply()) close(IDOK);
+            if (apply(true)) close(IDOK);
             else if (interactive())
                 MessageBoxW(hwnd_, (L"Not everything could be saved. " + window_text(item(IDC_STATUS))).c_str(), kTitle, MB_OK | MB_ICONWARNING);
             return TRUE;
@@ -228,8 +232,20 @@ INT_PTR MainDialog::command(int id, int code) {
     }
 }
 
-// Writes what differs from what is stored: the voice settings, the speech text rules, the default Windows voice.
-bool MainDialog::apply() {
+// IsDialogMessage sends Enter on a focused push button to the top dialog as that button's BN_CLICKED, so Enter on a
+// page's button (Reset, Add...) arrives here, not at the page (DS_CONTROL). As a property sheet does, the command goes
+// on to the page that owns the control.
+INT_PTR MainDialog::forward_to_page(WPARAM wparam, LPARAM lparam) {
+    const auto control = reinterpret_cast<HWND>(lparam);
+    const HWND page = control ? GetParent(control) : nullptr;
+    if (!page || (page != voice.hwnd() && page != text.hwnd())) return FALSE;
+    SendMessageW(page, WM_COMMAND, wparam, lparam);
+    return TRUE;
+}
+
+// Writes what differs from what is stored: the voice settings and the speech text rules, and with
+// `with_default_voice` (Apply and OK; Speak leaves it alone) the default Windows voice.
+bool MainDialog::apply(bool with_default_voice) {
     std::vector<std::wstring> errors;
     bool wrote = false;
     std::wstring error;
@@ -243,7 +259,7 @@ bool MainDialog::apply() {
         else errors.push_back(error);
     }
     const bool want_default = IsDlgButtonChecked(hwnd_, IDC_DEFAULT_VOICE) == BST_CHECKED;
-    if (want_default != default_saved_) {
+    if (with_default_voice && want_default != default_saved_) {
         if (set_default_voice_to_piper(want_default)) {
             default_saved_ = want_default;
             wrote = true;
@@ -257,10 +273,11 @@ bool MainDialog::apply() {
     return errors.empty();
 }
 
-// Applies first: the engine reads the settings and the speech text rules at its next Speak, so the test says what the
-// window shows.
+// Applies the pages first: the engine reads the settings and the speech text rules at its next Speak, so the test says
+// what the window shows. The default-voice check box waits for Apply or OK: a test never changes the default Windows
+// voice.
 void MainDialog::speak() {
-    apply();
+    apply(false);
     const std::wstring sentence = window_text(item(IDC_TEST_TEXT));
     if (sentence.empty()) {
         set_status(L"Type a sentence to speak first.");
@@ -390,6 +407,31 @@ bool has_replacement(const std::wstring& lexicon, const Replacement& wanted) {
     std::string error;
     return load_lexicon(lexicon, rules, error) && std::find(rules.replacements.begin(), rules.replacements.end(), wanted) != rules.replacements.end();
 }
+
+bool same_text(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+// True when deleting `key` (RegDeleteTreeW under HKCU) would take the user's own settings with it: kUserSettingsKey
+// itself or a key above it, HKCU itself (an empty key) included.
+bool holds_user_settings(std::wstring key) {
+    while (!key.empty() && key.back() == L'\\') key.pop_back();
+    while (!key.empty() && key.front() == L'\\') key.erase(0, 1);
+    const std::wstring user = kUserSettingsKey;
+    return key.size() <= user.size() && same_text(key, user.substr(0, key.size())) &&
+           (key.empty() || key.size() == user.size() || user[key.size()] == L'\\');
+}
+
+// `path` made absolute, with its . and .. parts and forward slashes resolved (as given when that fails).
+std::wstring full_path(const std::wstring& path) {
+    const DWORD size = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    if (size == 0) return path;
+    std::wstring full(size, L'\0');
+    const DWORD length = GetFullPathNameW(path.c_str(), size, full.data(), nullptr);
+    if (length == 0 || length >= size) return path;
+    full.resize(length);
+    return full;
+}
 } // namespace
 
 INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -400,7 +442,10 @@ INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
                 dialog = new MainDialog(*reinterpret_cast<const DialogContext*>(lparam));
                 SetWindowLongPtrW(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(dialog));
                 return dialog->init(hwnd);
-            case WM_COMMAND: return dialog ? dialog->command(LOWORD(wparam), HIWORD(wparam)) : FALSE;
+            case WM_COMMAND:
+                if (!dialog) return FALSE;
+                if (dialog->command(LOWORD(wparam), HIWORD(wparam))) return TRUE;
+                return dialog->forward_to_page(wparam, lparam);
             case WM_NOTIFY: return dialog ? dialog->notify(reinterpret_cast<const NMHDR*>(lparam)) : FALSE;
             case WM_DPICHANGED: PostMessageW(hwnd, kRelayout, 0, 0); return FALSE;   // the dialog manager rescales first
             case kRelayout:
@@ -423,6 +468,15 @@ INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
 int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     SelfTestLog t;
     t.line(L"voices " + ctx.voices_dir + L", settings HKCU\\" + ctx.settings_key + L", speech text rules " + ctx.lexicon_path);
+    // The self-test deletes the key and the file it is given, before it starts and when it is done: never the user's.
+    const bool user_key = holds_user_settings(ctx.settings_key);
+    const bool user_rules = same_text(full_path(ctx.lexicon_path), full_path(lexicon_path()));
+    if (user_key)
+        t.line(L"refused: --settings-key \"" + ctx.settings_key + L"\" holds the user's own settings (HKCU\\" + kUserSettingsKey +
+               L"), which the self-test would delete");
+    if (user_rules)
+        t.line(L"refused: --lexicon \"" + ctx.lexicon_path + L"\" is the user's own speech text rules file, which the self-test would delete");
+    if (user_key || user_rules) return 2;
     delete_user_settings(ctx.settings_key.c_str());
     DeleteFileW(ctx.lexicon_path.c_str());
     HWND dlg = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&ctx));
@@ -436,6 +490,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     t.check(ListView_GetItemCount(list) == static_cast<int>(scan_voices(ctx.voices_dir).size()), L"one row per installed voice");
     t.check(ListView_GetNextItem(list, -1, LVNI_SELECTED) >= 0, L"a voice row is selected");
     t.check(window_text(GetDlgItem(voice_page, IDC_ACTIVE_LABEL)).find(L"(none)") == std::wstring::npos, L"the active voice is named");
+    t.check(window_text(voice_page) == L"Voice" && window_text(text_page) == L"Speech text", L"the pages are named for screen readers: Voice, Speech text");
 
     const std::vector<HWND> voice_order = enabled_controls(dlg, voice_page, {
         IDC_TABS, IDC_VOICE_LIST, IDC_USE_VOICE, IDC_GET_VOICES, IDC_ADD_VOICE, IDC_REMOVE_VOICE, IDC_OPEN_FOLDER, IDC_SPEAKER,
@@ -471,6 +526,18 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     t.check(!file_exists(ctx.lexicon_path), L"unchanged speech text rules are not written");
     t.check(!IsWindowEnabled(GetDlgItem(dlg, IDC_APPLY)), L"Apply is disabled again after applying");
 
+    // Enter on a focused page button: IsDialogMessage sends the button's BN_CLICKED to the main dialog, not to the page.
+    SendDlgItemMessageW(voice_page, IDC_SPEED, TBM_SETPOS, TRUE, 4);
+    SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDC_SPEED_RESET, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(voice_page, IDC_SPEED_RESET)));
+    t.check(SendDlgItemMessageW(voice_page, IDC_SPEED, TBM_GETPOS, 0, 0) == 0,
+            L"Enter on a page button reaches its page: Reset's BN_CLICKED sent to the main dialog sets speed 0");
+
+    SetDlgItemTextW(dlg, IDC_TEST_TEXT, L"");   // no sentence: Speak applies, then asks for one and plays nothing
+    click(dlg, IDC_SPEAK);
+    t.check(load_user_settings(ctx.settings_key.c_str()).speed == 0 && !IsWindowEnabled(GetDlgItem(dlg, IDC_APPLY)) &&
+                window_text(GetDlgItem(dlg, IDC_STATUS)) == L"Type a sentence to speak first.",
+            L"Speak applies the pages first: speed 0 stored");
+
     const Replacement added{L"PiperSelfTest", L"piper self test", true};
     d->text.add_replacement(added);
     click(dlg, IDC_APPLY);
@@ -481,7 +548,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     d->text.add_replacement(cancelled);
     click(dlg, IDCANCEL);   // the self-test's window is destroyed here (d is gone)
     t.check(!IsWindow(dlg), L"Cancel closes the window");
-    t.check(load_user_settings(ctx.settings_key.c_str()).speed == 4 && !has_replacement(ctx.lexicon_path, cancelled), L"Cancel writes nothing");
+    t.check(load_user_settings(ctx.settings_key.c_str()).speed == 0 && !has_replacement(ctx.lexicon_path, cancelled), L"Cancel writes nothing");
 
     if (IsWindow(dlg)) DestroyWindow(dlg);
     delete_user_settings(ctx.settings_key.c_str());

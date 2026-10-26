@@ -57,8 +57,34 @@ std::wstring speed_text(int speed, const wchar_t* times) {
 
 std::wstring boost_text(int percent) { return percent == 0 ? std::wstring(L"Off") : std::to_wstring(percent) + L"%"; }
 
+// Waits at most `timeout_ms` for `handle` (none: simply that long) while the window stays responsive: sent messages,
+// posted messages, timers and painting are handled, so it repaints and answers screen readers. Keyboard and mouse
+// input stays queued until the wait is over, so nothing is pressed half way through. True when `handle` signalled.
+bool wait_responsive(HANDLE handle, DWORD timeout_ms) {
+    constexpr DWORD kHandled = QS_SENDMESSAGE | QS_POSTMESSAGE | QS_TIMER | QS_HOTKEY | QS_PAINT;
+    const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+    for (;;) {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE | PM_QS_SENDMESSAGE | PM_QS_POSTMESSAGE | PM_QS_PAINT)) {
+            if (message.message == WM_QUIT) {   // left for the message loop it belongs to
+                PostQuitMessage(static_cast<int>(message.wParam));
+                return false;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return handle && WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        // Slices of at most 100 ms: the thread reads its queue often enough that Windows never takes the window for hung.
+        const DWORD slice = static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, 100));
+        const DWORD woke = MsgWaitForMultipleObjectsEx(handle ? 1 : 0, handle ? &handle : nullptr, slice, kHandled, 0);
+        if (handle && woke == WAIT_OBJECT_0) return true;
+        if (woke == WAIT_FAILED) return false;
+    }
+}
+
 // Stops the host serving `voice_id`, if one runs, so that its model file is free: PiperSapiHost.exe --shutdown,
-// hidden, waited for at most 5 s.
+// hidden, waited for at most 5 s (responsively).
 void stop_host(const std::wstring& install_dir, const std::wstring& voice_id) {
     const std::wstring exe = join_path(join_path(install_dir, L"bin"), L"PiperSapiHost.exe");
     if (!file_exists(exe)) return;
@@ -67,7 +93,7 @@ void stop_host(const std::wstring& install_dir, const std::wstring& voice_id) {
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return;
-    WaitForSingleObject(pi.hProcess, 5000);
+    wait_responsive(pi.hProcess, 5000);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
 }
@@ -384,16 +410,22 @@ void VoicePage::remove_selected() {
     const std::wstring question = L"Remove the voice " + voice.display_name + L" (" + voice.language_label + L", " +
                                   voice.quality_label + L")? Its files are deleted from the voices folder.";
     if (MessageBoxW(root, question.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+    // Stopping the host can take up to 5 s, and the files a moment longer: a wait cursor and a status line meanwhile,
+    // and the window keeps painting and answering screen readers (wait_responsive).
+    events_.status(L"Stopping the voice and removing its files...");
+    const HCURSOR cursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     stop_host(ctx_->install_dir, voice.id);
     std::wstring error;
     bool removed = remove_voice(ctx_->voices_dir, voice.id, error);
     for (int attempt = 1; !removed && attempt < 10; ++attempt) {   // a host just told to stop may hold the model a moment
-        Sleep(200);
+        wait_responsive(nullptr, 200);
         removed = remove_voice(ctx_->voices_dir, voice.id, error);
     }
-    if (!removed) MessageBoxW(root, error.c_str(), kTitle, MB_OK | MB_ICONWARNING);
+    SetCursor(cursor ? cursor : LoadCursorW(nullptr, IDC_ARROW));
     voices_ = scan_voices(ctx_->voices_dir);
     fill_list(active_id_);
+    events_.status(L"The voice " + voice.display_name + (removed ? L" was removed." : L" could not be removed."));
+    if (!removed) MessageBoxW(root, error.c_str(), kTitle, MB_OK | MB_ICONWARNING);
 }
 
 void VoicePage::open_folder() {

@@ -20,7 +20,9 @@ INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
 
 // --selftest (build.py test): the dialog, hidden, driven through its controls and model functions. It writes only
 // ctx.settings_key and ctx.lexicon_path and deletes both at the end; it never shows a window or a message box.
-// 0 = passed, 1 = failed; each check is reported through OutputDebugStringW and stderr or the parent's console.
+// 0 = passed, 1 = failed, 2 = refused: ctx names the user's own settings key (or a key above it) or speech text rules
+// file, which the self-test would delete. Each check is reported through OutputDebugStringW and stderr or the
+// parent's console.
 int run_selftest(HINSTANCE instance, const DialogContext& ctx);
 
 // Helpers the pages share.
