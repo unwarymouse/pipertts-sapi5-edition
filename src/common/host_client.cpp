@@ -38,6 +38,59 @@ struct OwnedProcess {   // the host this connect() started last, watched until i
     ~OwnedProcess() { if (handle) CloseHandle(handle); }
 };
 
+// The same file under two names (an 8.3 name, a junction, another mount point of the volume).
+bool same_file(const std::wstring& a, const std::wstring& b) {
+    const auto identify = [](const std::wstring& path, BY_HANDLE_FILE_INFORMATION& info) {
+        const HANDLE h = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                     OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        const bool ok = GetFileInformationByHandle(h, &info) != FALSE;
+        CloseHandle(h);
+        return ok;
+    };
+    BY_HANDLE_FILE_INFORMATION x{}, y{};
+    return identify(a, x) && identify(b, y) && x.dwVolumeSerialNumber == y.dwVolumeSerialNumber &&
+           x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+}
+
+// True when the process at the server end of `pipe` runs `host_exe`.
+bool served_by_host(HANDLE pipe, const std::wstring& host_exe) {
+    ULONG pid = 0;
+    if (!GetNamedPipeServerProcessId(pipe, &pid)) return false;
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    std::wstring image(MAX_PATH, L'\0');
+    bool named = false;
+    for (;;) {
+        DWORD size = static_cast<DWORD>(image.size());
+        if (QueryFullProcessImageNameW(process, 0, image.data(), &size)) {
+            image.resize(size);
+            named = true;
+            break;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || image.size() >= 32768) break;
+        image.resize(image.size() * 2);
+    }
+    CloseHandle(process);
+    if (!named) return false;
+    const std::wstring wanted = absolute(host_exe);
+    return CompareStringOrdinal(image.c_str(), -1, wanted.c_str(), -1, TRUE) == CSTR_EQUAL || same_file(image, wanted);
+}
+
+// Who answered on the voice's pipe, checked before anything is sent: the host, a host that left meanwhile (an idle exit
+// racing this connect: its end of the pipe is closed), or another program that took the name first. That one gets no
+// HELLO and no text, and cannot act as this client either (the pipe is opened for identification only).
+enum class Answer { Host, Gone, Other };
+Answer who_answered(HANDLE pipe, const std::wstring& host_exe) {
+    if (served_by_host(pipe, host_exe)) return Answer::Host;
+    DWORD available = 0;
+    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED) return Answer::Gone;
+    }
+    return Answer::Other;
+}
+
 // A host that exits 0 found the pipe name taken. If no pipe shows up this long after that exit, the owner left
 // too (an idle exit racing this connect) and connect() starts one more host.
 constexpr ULONGLONG kRespawnAfterMs = 500;
@@ -88,12 +141,19 @@ HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD t
     ULONGLONG respawn_at = 0;    // when that one more host is due (0: none planned)
     int closed_retries = 0;
     for (;;) {
-        HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
+            const Answer answer = who_answered(h, where.host_exe);
+            if (answer == Answer::Other) {
+                CloseHandle(h);
+                error = L"another program answered on the voice pipe";
+                return ConnectResult::HostFailed;
+            }
             pipe_ = PipeStream(h);
-            // A HELLO that cannot be written means the host closed its end (an idle exit racing this
-            // connect): retried below like a close during the handshake.
-            if (pipe_.write_frame(proto::MsgType::Hello, proto::encode_hello())) {
+            // A host that left, or a HELLO that cannot be written, means the host closed its end (an idle exit
+            // racing this connect): retried below like a close during the handshake.
+            if (answer == Answer::Host && pipe_.write_frame(proto::MsgType::Hello, proto::encode_hello())) {
                 for (;;) {
                     proto::Frame f;
                     const DWORD left = static_cast<DWORD>(std::max<LONGLONG>(0, static_cast<LONGLONG>(deadline - GetTickCount64())));

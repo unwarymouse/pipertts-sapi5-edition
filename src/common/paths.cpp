@@ -1,5 +1,7 @@
 #include "paths.h"
+#include <sddl.h>
 #include <shlobj.h>
+#include <vector>
 #include "utf.h"
 
 namespace piper_sapi {
@@ -20,6 +22,23 @@ std::string to_acp(const std::wstring& text, bool& lossy) {
     WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, text.data(), len, out.data(), n, nullptr, &used_default);
     lossy = used_default != FALSE;
     return out;
+}
+
+std::wstring read_user_sid() {
+    std::wstring sid = L"S-0";
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return sid;
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);   // fails, saying how much it needs
+    std::vector<BYTE> buffer(size);
+    LPWSTR text = nullptr;
+    if (size >= sizeof(TOKEN_USER) && GetTokenInformation(token, TokenUser, buffer.data(), size, &size) &&
+        ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &text) && text) {
+        sid = text;
+    }
+    if (text) LocalFree(text);
+    CloseHandle(token);
+    return sid;
 }
 } // namespace
 
@@ -60,6 +79,14 @@ std::wstring local_app_data_dir() {
     return dir;
 }
 
+std::wstring program_data_dir() {
+    PWSTR known = nullptr;
+    std::wstring dir;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &known)) && known) dir = known;
+    CoTaskMemFree(known);   // freed whether or not the call succeeded
+    return dir.empty() ? std::wstring(L"C:\\ProgramData") : dir;
+}
+
 bool ensure_directory(const std::wstring& dir) {
     if (dir.empty()) return false;
     if (directory_exists(dir)) return true;
@@ -92,10 +119,15 @@ std::string path_for_libpiper(const std::wstring& path) {
     return ansi;   // lossy: libpiper will not find the file; the caller logs it
 }
 
+std::wstring current_user_sid() {
+    static const std::wstring sid = read_user_sid();   // a process's user never changes
+    return sid;
+}
+
 std::wstring pipe_name_for_voice(const std::wstring& voice_id) {
     DWORD session = 0;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) session = 0;
-    return L"\\\\.\\pipe\\PiperTTS.SAPI." + std::to_wstring(session) + L"." + sanitize_voice_id(voice_id);
+    return L"\\\\.\\pipe\\PiperTTS.SAPI." + std::to_wstring(session) + L"." + current_user_sid() + L"." + sanitize_voice_id(voice_id);
 }
 
 std::wstring sanitize_voice_id(const std::wstring& voice_id) {

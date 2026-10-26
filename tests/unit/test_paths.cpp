@@ -30,9 +30,20 @@ TEST_CASE("a path with characters outside the ANSI code page becomes its short f
     CHECK(std::filesystem::exists(std::filesystem::path(p)));   // the short path opens the same file
 }
 
-TEST_CASE("pipe names are per session and sanitized") {
+TEST_CASE("pipe names are per session and per user, and sanitized") {
     const std::wstring n = pipe_name_for_voice(L"pt_PT-tug\u00e3o-medium");
-    CHECK(n.rfind(L"\\\\.\\pipe\\PiperTTS.SAPI.", 0) == 0);
-    CHECK(n.find(L"pt_PT-tug_o-medium") != std::wstring::npos);
+    DWORD session = 0;
+    REQUIRE(ProcessIdToSessionId(GetCurrentProcessId(), &session));
+    const std::wstring session_part = L"\\\\.\\pipe\\PiperTTS.SAPI." + std::to_wstring(session) + L".";
+    CHECK(n.rfind(session_part, 0) == 0);                                  // the session id first
+    CHECK(n.compare(session_part.size(), 4, L"S-1-") == 0);                // then this user's SID
+    CHECK(current_user_sid().rfind(L"S-1-", 0) == 0);
+    CHECK(n == session_part + current_user_sid() + L".pt_PT-tug_o-medium");
     CHECK(sanitize_voice_id(L"a b/c") == L"a_b_c");
+}
+
+TEST_CASE("the ProgramData folder comes from Windows") {
+    const std::wstring dir = program_data_dir();
+    CHECK(directory_exists(dir));
+    CHECK(dir.back() != L'\\');
 }

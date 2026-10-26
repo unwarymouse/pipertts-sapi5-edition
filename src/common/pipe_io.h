@@ -41,8 +41,10 @@ private:
 };
 
 // Server-side helper: creates one instance of the named pipe (overlapped, byte mode, duplex,
-// PIPE_UNLIMITED_INSTANCES); first_instance adds FILE_FLAG_FIRST_PIPE_INSTANCE. Returns INVALID_HANDLE_VALUE
-// and sets *error on failure (ERROR_ACCESS_DENIED with first_instance means another server owns the name).
-HANDLE create_pipe_instance(const std::wstring& name, bool first_instance, DWORD* error);
+// PIPE_UNLIMITED_INSTANCES); first_instance adds FILE_FLAG_FIRST_PIPE_INSTANCE. The pipe's DACL gives full access to
+// SYSTEM, the Administrators and the user `user_sid` names (empty: this process's user, current_user_sid()), and to
+// nobody else. Returns INVALID_HANDLE_VALUE and sets *error on failure (ERROR_ACCESS_DENIED with first_instance means
+// another server owns the name).
+HANDLE create_pipe_instance(const std::wstring& name, bool first_instance, DWORD* error, const std::wstring& user_sid = {});
 
 } // namespace piper_sapi

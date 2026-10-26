@@ -433,6 +433,34 @@ Minimum: `HKLM\SOFTWARE\Classes\CLSID\{clsid}\InprocServer32` with `(Default)` =
 - **Other readers of `Speech_OneCore` through SAPI:** Chrome reads it with an `ISpObjectTokenCategory` set to `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices` (Mozilla bug 1544143 notes this is not an official interface; the same bug added OneCore voices to Firefox 106). Whether such a browser would list and instantiate a third-party token placed there is UNVERIFIED.
 - **Verdict:** register only in the classic category. A `Speech_OneCore` registration is optional, unproven, and unsupported by Microsoft.
 
+### 4.9 2026-10-26 addendum: pipe identity [EMP, DOC]
+
+The engine reaches the host over a named pipe. A token is per-machine, but the processes that load the engine are
+not alike: the same user non-elevated and elevated, SYSTEM (NVDA on the secure desktop and the sign-in screen runs
+there, in the user's session), other users in the same session (Run as different user). The 1.0 build before the fix
+named the pipe `PiperTTS.SAPI.<session>.<voice>` and created it with a NULL `SECURITY_ATTRIBUTES`. A named pipe's
+default DACL gives full control to SYSTEM, Administrators and the creator owner and read access to Everyone and
+Anonymous; an elevated token's default owner is `BUILTIN\Administrators`, not the user. **Measured:** a host started by
+an elevated `System.Speech` client, then the same speak from `runas /trustlevel:0x20000` (High IL, Administrators
+deny-only): `cannot open the voice pipe (error 5)` in `sapi.log` and a 46-byte WAV, silence until the host's idle exit.
+Any local process could also create the guessable name first (pipe squatting) and receive the text, or impersonate a
+client (the default client QoS is `SecurityImpersonation`).
+
+The model since:
+- Name `\\.\pipe\PiperTTS.SAPI.<session>.<user SID>.<slug>`: the string SID of the process token's `TokenUser`
+  (`S-0` if unreadable). The host is started by the client and inherits its token, so both compute the same name.
+  Elevated and non-elevated programs of one user share one host; SYSTEM and other users get their own.
+- Explicit DACL `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;<user SID>)`, passed to every `CreateNamedPipeW` of the host. No
+  integrity label is set: an object created by a High-IL process gets no label and counts as Medium, so non-elevated
+  programs of the same user may open it.
+- The client opens the pipe with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` and, before HELLO, checks the
+  server: `GetNamedPipeServerProcessId` -> `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` ->
+  `QueryFullProcessImageNameW` equals the expected `bin\PiperSapiHost.exe` (case-insensitive after
+  `GetFullPathNameW`, or the same file by volume serial and file index). Anything else ends the connect with "another
+  program answered on the voice pipe"; a server end that closed meanwhile (an idle exit) is retried as before.
+- `PiperSapiHost.exe --shutdown-all` (Setup, the uninstaller) enumerates `\\.\pipe\` and stops every host of a voice in
+  the voices folder, whichever account owns it: the DACL admits Administrators.
+
 ---
 
 ## 5. The "Settings..." button (engine properties UI)

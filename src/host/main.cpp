@@ -3,8 +3,11 @@
 #include <atomic>
 #include <cstdio>
 #include <cwchar>
+#include <cwctype>
+#include <iterator>
 #include <string>
 #include <thread>
+#include <vector>
 #include "logger.h"
 #include "paths.h"
 #include "pipe_io.h"
@@ -61,7 +64,9 @@ bool parse_args(int argc, wchar_t** argv, Args& a) {
 void send_shutdown_to(const std::wstring& pipe_name) {
     HANDLE h = INVALID_HANDLE_VALUE;
     for (int attempt = 0; attempt < 10; ++attempt) {   // busy: the host is between two pipe instances
-        h = CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        // Identification only: whatever holds the name cannot act as Setup, which runs this elevated.
+        h = CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) break;
         WaitNamedPipeW(pipe_name.c_str(), 100);
     }
@@ -83,17 +88,49 @@ void send_shutdown_to(const std::wstring& pipe_name) {
     }
 }
 
+// The voice slug in a host's pipe name, PiperTTS.SAPI.<session-id>.<user-sid>.<slug>; empty for any other pipe.
+std::wstring slug_of_pipe(const std::wstring& name) {
+    static constexpr wchar_t kPrefix[] = L"PiperTTS.SAPI.";
+    const size_t prefix = std::size(kPrefix) - 1;
+    if (name.size() <= prefix || _wcsnicmp(name.c_str(), kPrefix, prefix) != 0) return {};
+    size_t i = prefix;
+    while (i < name.size() && std::iswdigit(name[i])) ++i;   // the session id
+    if (i == prefix || i >= name.size() || name[i] != L'.') return {};
+    const size_t sid = ++i;
+    while (i < name.size() && (name[i] == L'S' || name[i] == L'-' || std::iswdigit(name[i]))) ++i;   // the user's SID
+    if (i == sid || i >= name.size() || name[i] != L'.') return {};
+    return name.substr(i + 1);
+}
+
+// Every running host of a voice in `voices_dir`, whichever account started it and in whichever session: the pipes
+// whose slug is a model's in that folder. Setup and the uninstaller run elevated and the pipes admit the
+// Administrators, so the hosts of other accounts (SYSTEM's, for NVDA on the secure desktop) stop as well.
 void shutdown_all(const std::wstring& voices_dir) {
+    std::vector<std::wstring> slugs;
     WIN32_FIND_DATAW found{};
-    const HANDLE find = FindFirstFileW(join_path(voices_dir, L"*.onnx").c_str(), &found);
+    HANDLE find = FindFirstFileW(join_path(voices_dir, L"*.onnx").c_str(), &found);
     if (find == INVALID_HANDLE_VALUE) return;
     do {
         const std::wstring name = found.cFileName;
         const bool model = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && name.size() > 5 &&
                            _wcsicmp(name.c_str() + name.size() - 5, L".onnx") == 0;
-        if (model) send_shutdown_to(pipe_name_for_voice(name.substr(0, name.size() - 5)));
+        if (model) slugs.push_back(sanitize_voice_id(name.substr(0, name.size() - 5)));
     } while (FindNextFileW(find, &found));
     FindClose(find);
+    std::vector<std::wstring> pipes;   // all found first: every shutdown changes the list of pipes
+    find = FindFirstFileW(L"\\\\.\\pipe\\*", &found);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        const std::wstring slug = slug_of_pipe(found.cFileName);
+        for (const std::wstring& wanted : slugs) {
+            if (!slug.empty() && _wcsicmp(slug.c_str(), wanted.c_str()) == 0) {
+                pipes.push_back(std::wstring(L"\\\\.\\pipe\\") + found.cFileName);
+                break;
+            }
+        }
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+    for (const std::wstring& pipe : pipes) send_shutdown_to(pipe);
 }
 
 int serve_voice(const Args& a) {

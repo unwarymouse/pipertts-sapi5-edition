@@ -1,12 +1,15 @@
 // Drives a real PiperSapiHost.exe over its pipe. Usage:
 //   host_test --host <PiperSapiHost.exe> --voices-dir <dir> --espeak-data <dir> --voice <id>
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 #include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
 #include "host_client.h"
 #include "paths.h"
+#include "pipe_io.h"
 
 using namespace piper_sapi;
 using namespace piper_sapi::proto;
@@ -178,7 +181,58 @@ int wmain(int argc, wchar_t** argv) {
                 "A still gets all ten chunks in order and its DONE");
       } }
 
-    std::printf("11. shutdown\n");
+    std::printf("11. the host's pipe admits SYSTEM, the Administrators and this user, and nobody else\n");
+    { // A probe with READ_CONTROL only: the host takes it for a client that leaves at once.
+      const std::wstring name = HostClient::pipe_name(loc);
+      HANDLE probe = INVALID_HANDLE_VALUE;
+      for (int attempt = 0; attempt < 10 && probe == INVALID_HANDLE_VALUE; ++attempt) {
+          probe = CreateFileW(name.c_str(), READ_CONTROL, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+          if (probe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) WaitNamedPipeW(name.c_str(), 100);
+          else break;
+      }
+      PACL dacl = nullptr; PSECURITY_DESCRIPTOR sd = nullptr;
+      const DWORD rc = probe == INVALID_HANDLE_VALUE ? GetLastError()
+                     : GetSecurityInfo(probe, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd);
+      bool system = false, admins = false, user = false; int others = 0;
+      for (DWORD i = 0; rc == ERROR_SUCCESS && dacl && i < dacl->AceCount; ++i) {
+          ACCESS_ALLOWED_ACE* ace = nullptr;
+          LPWSTR text = nullptr;
+          if (!GetAce(dacl, i, reinterpret_cast<void**>(&ace)) || ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE ||
+              !ConvertSidToStringSidW(&ace->SidStart, &text)) { ++others; continue; }
+          const std::wstring sid = text;
+          LocalFree(text);
+          const bool full = (ace->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS;
+          std::printf("  ACE %ls mask 0x%08lX\n", sid.c_str(), static_cast<unsigned long>(ace->Mask));
+          if (full && sid == L"S-1-5-18") system = true;
+          else if (full && sid == L"S-1-5-32-544") admins = true;
+          else if (full && sid == current_user_sid()) user = true;
+          else ++others;
+      }
+      CHECK(rc == ERROR_SUCCESS && dacl, "the DACL was read through a client handle");
+      CHECK(system && admins && user, "full access for SYSTEM, the Administrators and this user");
+      CHECK(others == 0, "no other ACE (no Everyone, no anonymous)");
+      if (sd) LocalFree(sd);
+      if (probe != INVALID_HANDLE_VALUE) CloseHandle(probe); }
+
+    std::printf("12. a program that took the voice's pipe name first gets no HELLO\n");
+    { HostLocation fake = loc; fake.pipe_override = loc.pipe_override + L".fake";
+      DWORD create_error = 0;
+      const HANDLE server = create_pipe_instance(fake.pipe_override, true, &create_error);   // this test process, not PiperSapiHost.exe
+      CHECK(server != INVALID_HANDLE_VALUE, "fake server pipe created");
+      HostClient fc; std::wstring e;
+      const ULONGLONG tf = GetTickCount64();
+      const auto r = fc.connect(fake, 5000, [] { return false; }, e);
+      std::printf("  result %d after %llu ms: %ls\n", static_cast<int>(r), GetTickCount64() - tf, e.c_str());
+      CHECK(r == HostClient::ConnectResult::HostFailed && e.find(L"another program answered") != std::wstring::npos,
+            "connect fails: another program answered on the voice pipe");
+      DWORD waiting = 0;   // nothing was written to it: the client closed its end without a byte
+      const BOOL peeked = server != INVALID_HANDLE_VALUE && PeekNamedPipe(server, nullptr, 0, nullptr, &waiting, nullptr);
+      const DWORD peek_error = peeked ? ERROR_SUCCESS : GetLastError();
+      CHECK(peeked ? waiting == 0 : peek_error == ERROR_BROKEN_PIPE || peek_error == ERROR_PIPE_NOT_CONNECTED,
+            "the fake server received nothing");
+      if (server != INVALID_HANDLE_VALUE) CloseHandle(server); }
+
+    std::printf("13. shutdown\n");
     CHECK(c.send_shutdown(), "shutdown sent");
     { Frame f; const auto st = c.read(f, 5000); CHECK(st == PipeStream::ReadStatus::Ok && f.type == MsgType::Done, "done after shutdown"); }
     c.close();

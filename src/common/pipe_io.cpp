@@ -1,7 +1,9 @@
 #include "pipe_io.h"
+#include <sddl.h>
 #include <algorithm>
 #include <cstring>
 #include <utility>
+#include "paths.h"
 
 namespace piper_sapi {
 
@@ -139,12 +141,24 @@ PipeStream::ReadStatus PipeStream::read_exact(void* buffer, DWORD size, DWORD fi
     return ReadStatus::Ok;
 }
 
-HANDLE create_pipe_instance(const std::wstring& name, bool first_instance, DWORD* error) {
+HANDLE create_pipe_instance(const std::wstring& name, bool first_instance, DWORD* error, const std::wstring& user_sid) {
+    // An explicit DACL. The default one admits the creator's owner besides SYSTEM and the Administrators, and the owner
+    // of an elevated program is the Administrators group: a host that an elevated program started would shut out the
+    // same user's other programs (research 01, section 4.9).
+    const std::wstring sddl = L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + (user_sid.empty() ? current_user_sid() : user_sid) + L")";
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) {
+        if (error) *error = GetLastError();
+        return INVALID_HANDLE_VALUE;
+    }
+    SECURITY_ATTRIBUTES attributes{sizeof attributes, descriptor, FALSE};
     const DWORD open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first_instance ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0u);
     const HANDLE pipe = CreateNamedPipeW(name.c_str(), open_mode,
                                          PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                         PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0, nullptr);
-    if (error) *error = pipe == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+                                         PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0, &attributes);
+    const DWORD err = pipe == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    LocalFree(descriptor);
+    if (error) *error = err;
     return pipe;
 }
 

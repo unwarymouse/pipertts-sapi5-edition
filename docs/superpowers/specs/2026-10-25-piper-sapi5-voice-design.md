@@ -198,7 +198,9 @@ missing `ActiveVoice` falls back to the token's `DefaultVoice`. Text rules come 
 `PiperSapiHost.exe --voice <voice-id>` loads `<VoicesDir>\<voice-id>.onnx` (+ `.onnx.json`) with
 `<InstallDir>\espeak-ng-data` and serves the named pipe
 `\\.\pipe\PiperTTS.SAPI.<session-id>.<voice-id>` (session id = the Windows terminal-services session, so
-two logged-in users do not collide; the voice id is the file stem, sanitised to `[A-Za-z0-9_.-]`).
+two logged-in users do not collide; the voice id is the file stem, sanitised to `[A-Za-z0-9_.-]`). Changed
+2026-10-26: `PiperTTS.SAPI.<session-id>.<user-sid>.<voice-id>` with an explicit DACL (SYSTEM, Administrators, the
+user) and a client-side check that the server is `PiperSapiHost.exe` (research 01, section 4.9).
 `--voice-dir` and `--espeak-data` override the paths (dev and tests).
 
 Lifecycle:

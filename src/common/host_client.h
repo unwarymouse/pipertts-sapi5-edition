@@ -21,7 +21,9 @@ class HostClient {
 public:
     enum class ConnectResult { Ok, Aborted, Timeout, HostFailed };
     // Connects to the voice's pipe, starting PiperSapiHost.exe when nothing listens, then performs the
-    // HELLO handshake. should_abort is polled every 50 ms. HostFailed carries the host's message in `error`.
+    // HELLO handshake. should_abort is polled every 50 ms. HostFailed carries the host's message in `error`. The
+    // process at the other end must run where.host_exe; anything else gets no HELLO and the connect fails with
+    // "another program answered on the voice pipe". The pipe is opened for identification only (SECURITY_SQOS_PRESENT).
     ConnectResult connect(const HostLocation& where, DWORD timeout_ms, const std::function<bool()>& should_abort, std::wstring& error);
     bool connected() const { return pipe_.valid(); }
     const proto::HelloOk& info() const { return info_; }
