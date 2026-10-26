@@ -134,7 +134,8 @@ These rules change what Piper TTS says, never the text a program shows. They are
   `Wow!!!!!!!! Really????????` becomes "Wow!!! Really???" and a line of `--------` or a row of emoji does
   not drag on. Each emoji counts as one character, however many parts it is made of; runs of three or
   fewer, words and numbers are left alone. Ratings such as ★★★★☆ are shortened too; untick the box to
-  hear every character.
+  hear every character. While it is on, a replacement or swear word written with four or more symbols in
+  a row cannot match: write its shortened form instead.
 
 ### Below the tabs
 

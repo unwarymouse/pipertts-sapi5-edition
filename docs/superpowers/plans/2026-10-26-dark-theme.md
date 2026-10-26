@@ -150,6 +150,7 @@ Spec §3.4a "Symbol runs". Runs after Task 12 (both touch `text_page.cpp`).
 
 **Files:**
 - Modify: `src/common/text_rules.h` (`TextRules::symbols = true`; `std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3);` and the new step in `apply_text_rules` right after `rewrite_links`), `src/common/text_rules.cpp`, `src/common/lexicon.cpp` (`"symbols"` key, default true, round trip), `src/settings/resource.h` (`IDC_SYMBOLS 1251`), `src/settings/settings.rc` (an `AUTOCHECKBOX "Shorten runs of s&ymbols to three characters (!!!!!! becomes !!!)"` on the Speech text page under the Numbers box; keep the page height), `src/settings/text_page.cpp` (load/read/changed/apply the box), `tests/unit/test_text_rules.cpp`, `tests/unit/test_lexicon.cpp`.
+- As built (2026-10-26): the box reads "Shorten runs of &symbols to three characters" (Alt+S; Alt+Y is Apply's, and the "(!!!!!! becomes !!!)" example was dropped as screen-reader noise); a character is a code point plus its extenders; the fix round (`.superpowers/sdd/fix-round-1.1-brief.md`) carries runs across piece cuts, keeps signs glued to digits and treats letters unknown to Windows' character table as letters.
 
 - [ ] **Step 1: Failing tests**
 

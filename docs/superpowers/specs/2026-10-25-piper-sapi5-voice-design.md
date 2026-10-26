@@ -450,6 +450,14 @@ the settings window and re-read by the engine when its modification time changes
   the web-link step, before replacements, so a replacement can still target the shortened text.
   Language-neutral. Decided 2026-10-26: the label carries no example such as "(!!!!!! becomes !!!)",
   which a screen reader at a low punctuation level voices as noise.
+  Details settled by the Task 13 review (2026-10-26): a run continues across the splitter's hard cuts
+  (pieces that start exactly where the previous one ended), so a 100-emoji line still yields three; a sign
+  or currency glued to a digit (`-`, `+`, `$`, `#`, `£`, `€`, `¥`) ends the run before it and is never
+  dropped, so `Coffee.........$2.50` keeps its price; letters that Windows' character table does not know
+  (Georgian Mtavruli, Javanese, newer Han) count as letters, not symbols. Known and accepted: a replacement
+  or swear-list entry written with four or more symbols in a row cannot match while the rule is on (write
+  the shortened form, or untick the box); links read in full are shortened like any other text; some
+  Indic spacing marks and invisible format characters still count as symbols of their own (ledger).
 - **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
