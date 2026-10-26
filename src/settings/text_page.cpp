@@ -204,6 +204,7 @@ void TextPage::load(std::vector<std::wstring>& problems) {
     const auto mode = std::find(std::begin(kLinkModes), std::end(kLinkModes), rules.links);
     ComboBox_SetCurSel(item(IDC_LINKS), mode == std::end(kLinkModes) ? 0 : static_cast<int>(mode - std::begin(kLinkModes)));
     CheckDlgButton(hwnd_, IDC_NUMBERS, rules.numbers ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(hwnd_, IDC_SYMBOLS, rules.symbols ? BST_CHECKED : BST_UNCHECKED);
     fill_list(replacements_.empty() ? -1 : 0);
 }
 
@@ -216,6 +217,7 @@ TextRules TextPage::read() const {
     const int mode = ComboBox_GetCurSel(item(IDC_LINKS));
     r.links = mode >= 0 && mode < static_cast<int>(std::size(kLinkModes)) ? kLinkModes[mode] : LinkMode::Site;
     r.numbers = IsDlgButtonChecked(hwnd_, IDC_NUMBERS) == BST_CHECKED;
+    r.symbols = IsDlgButtonChecked(hwnd_, IDC_SYMBOLS) == BST_CHECKED;
     return r;
 }
 
@@ -254,6 +256,7 @@ INT_PTR TextPage::on_command(int id, int code) {
         case IDC_CENSOR_EDITLIST: edit_word_list(); break;
         case IDC_CENSOR_ENABLE:
         case IDC_NUMBERS:
+        case IDC_SYMBOLS:
             if (code == BN_CLICKED) events_.changed();
             break;
         case IDC_CENSOR_WORD:

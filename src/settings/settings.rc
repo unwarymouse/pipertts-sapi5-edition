@@ -104,6 +104,7 @@ BEGIN
     LTEXT "Web l&inks:", IDC_LINKS_LABEL, 6, 152, 60, 9
     COMBOBOX IDC_LINKS, 68, 150, 160, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     AUTOCHECKBOX "Speak &numbers the Piper TTS way: 0 to 99 as words, three digits split (934 = nine thirty four), four or more digit by digit. English voices only.", IDC_NUMBERS, 6, 170, 388, 20, BS_MULTILINE
+    AUTOCHECKBOX "Shorten runs of &symbols to three characters (!!!!!! becomes !!!)", IDC_SYMBOLS, 6, 193, 388, 10
 END
 
 IDD_REPLACEMENT DIALOGEX 0, 0, 260, 84

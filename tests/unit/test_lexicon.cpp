@@ -33,6 +33,7 @@ TextRules custom_rules() {
     r.censor_words = {L"darn", L"heck"};
     r.links = LinkMode::Skip;
     r.numbers = false;
+    r.symbols = false;
     return r;
 }
 } // namespace
@@ -54,6 +55,29 @@ TEST_CASE("lexicon round trip") {
     CHECK(text.find("\"from\": \"caf\xC3\xA9\"") != std::string::npos);   // UTF-8 in the file
     CHECK(text.find("\"version\"") < text.find("\"replacements\""));     // the spec's key order
     CHECK(text.find("\"censor\"") < text.find("\"links\""));
+}
+
+TEST_CASE("the symbols flag sits next to numbers, round-trips, and is on when the file does not say") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    TextRules off;
+    off.symbols = false;
+    REQUIRE_MESSAGE(save_lexicon(path, off, err), err);
+    const std::string text = read_all(path);
+    CHECK(text.find("\"symbols\": false") != std::string::npos);
+    CHECK(text.find("\"numbers\": true") < text.find("\"symbols\""));   // right after "numbers"
+    TextRules back;
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK_FALSE(back.symbols);
+    CHECK(back == off);
+    write_all(path, "{ \"version\": 1, \"links\": \"link\", \"numbers\": false }");   // a 1.0 file: no "symbols" key
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK(back.symbols);
+    CHECK_FALSE(back.numbers);
+    write_all(path, "{ \"symbols\": \"no\" }");   // the wrong type keeps the default
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK(back.symbols);
+    DeleteFileW(path.c_str());
 }
 
 TEST_CASE("default rules write the default censor list out and read back as TextRules{}") {

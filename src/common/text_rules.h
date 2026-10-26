@@ -19,6 +19,7 @@ struct TextRules {
     std::vector<std::wstring> censor_words;     // empty = use default_censor_words()
     LinkMode links = LinkMode::Site;
     bool numbers = true;
+    bool symbols = true;                        // trim_symbol_runs (1.1)
     bool operator==(const TextRules&) const = default;
 };
 
@@ -61,6 +62,17 @@ std::wstring rewrite_numbers(std::wstring_view text);
 // Site -> "link to <site>" ("link" when no host is found), Link -> "link", Skip -> removed with one adjacent
 // whitespace character (the one before it, else the one after), Full -> the text unchanged.
 std::wstring rewrite_links(std::wstring_view text, LinkMode mode);   // http(s)://, www., name.tld/path, e-mail
+// Spec §3.4a symbol runs: a run of more than `keep` consecutive characters that are neither letters, digits nor
+// whitespace keeps its first `keep` characters and loses the rest: "!@$@$!@!@%$" -> "!@$", "Wow!!!!!! Really???" ->
+// "Wow!!! Really???". A character is a code point (a surrogate pair is one) with what extends it: combining marks (no
+// C1_ALPHA, C1_DIGIT or C1_SPACE class, C3_NONSPACING or C3_VOWELMARK: diacritics, vowel signs, VS1-VS16, the keycap
+// U+20E3), ZWNJ, ZWJ (after a symbol it also takes the symbol that follows: an emoji ZWJ sequence), emoji skin tones
+// U+1F3FB-U+1F3FF, tags U+E0020-U+E007F and VS17-VS256 U+E0100-U+E01EF; a regional indicator and the one after it are
+// one flag. So an emoji sequence counts once and stacked diacritics stay with their letter. Its first code point says
+// what a character is: whitespace (is_text_space), a letter or digit (C1_ALPHA or C1_DIGIT; beyond U+FFFF, where
+// GetStringTypeW classes nothing, every code point outside the emoji and pictograph blocks U+1F000-U+1FAFF: CJK
+// extensions, mathematical letters and digits, other scripts) or a symbol (anything else).
+std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3);
 // One left-to-right pass over the text: at each position the first rule (longest `from` first, equal lengths in list
 // order) whose `from` matches there, compared on CharUpperBuffW copies, is replaced by its `to` as written, and the
 // pass goes on after the matched text (each source span once; the output is not searched again). A whole-word rule
@@ -69,7 +81,8 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode);   // http(s):
 std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules);  // longest `from` first, case-insensitive
 // The same pass with every (non-empty) word as a whole-word rule whose replacement is `replacement`.
 std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement);  // whole word, case-insensitive
-// links -> replacements -> censor -> numbers (numbers only when english_voice && rules.numbers; censor only when rules.censor_enabled)
+// links -> symbols -> replacements -> censor -> numbers (symbols only when rules.symbols; censor only when
+// rules.censor_enabled; numbers only when english_voice && rules.numbers)
 // The censor uses default_censor_words() when rules.censor_words is empty, and "bleep" when rules.censor_replacement is.
 std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice);
 

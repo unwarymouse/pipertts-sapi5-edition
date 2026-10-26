@@ -1,5 +1,5 @@
-// Speech text rules (spec 3.4a): links, replacements, the swear filter and numbers. Each rule is described in
-// text_rules.h; everything here is a single left-to-right scan that copies the text it does not rewrite.
+// Speech text rules (spec 3.4a): links, symbol runs, replacements, the swear filter and numbers. Each rule is
+// described in text_rules.h; everything here is a single left-to-right scan that copies the text it does not rewrite.
 #include "text_rules.h"
 #include <windows.h>
 #include <algorithm>
@@ -313,6 +313,66 @@ std::wstring replace_patterns(std::wstring_view text, std::vector<Pattern>& patt
     return out;
 }
 
+// ---- symbol runs ----
+
+bool is_high_surrogate(wchar_t c) { return c >= 0xD800 && c <= 0xDBFF; }
+bool is_low_surrogate(wchar_t c) { return c >= 0xDC00 && c <= 0xDFFF; }
+
+// The code point at t[i] and its length in UTF-16 units: 2 for a surrogate pair, else 1 (a lone surrogate is one).
+char32_t code_point_at(std::wstring_view t, size_t i, size_t& length) {
+    if (is_high_surrogate(t[i]) && i + 1 < t.size() && is_low_surrogate(t[i + 1])) {
+        length = 2;
+        return 0x10000 + ((static_cast<char32_t>(t[i]) - 0xD800) << 10) + (static_cast<char32_t>(t[i + 1]) - 0xDC00);
+    }
+    length = 1;
+    return t[i];
+}
+
+// Neither whitespace nor a letter or digit. GetStringTypeW classes UTF-16 units, so beyond U+FFFF (every surrogate is
+// just C1_DEFINED) only the emoji and pictograph blocks count as symbols.
+bool is_symbol(char32_t cp) {
+    if (cp > 0xFFFF) return cp >= 0x1F000 && cp <= 0x1FAFF;
+    const auto c = static_cast<wchar_t>(cp);
+    return !is_text_space(c) && !is_alnum(c);
+}
+
+// What belongs to the character before it: a combining mark (no letter, digit or space class; nonspacing or a vowel
+// sign: diacritics, VS1-VS16, the keycap U+20E3), ZWNJ, ZWJ, an emoji skin tone, a tag or VS17-VS256.
+bool extends_character(char32_t cp) {
+    if (cp > 0xFFFF) return (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0020 && cp <= 0xE007F) || (cp >= 0xE0100 && cp <= 0xE01EF);
+    if (cp == 0x200C || cp == 0x200D) return true;
+    if (cp < 0x0300) return false;   // the combining marks start at U+0300
+    const auto c = static_cast<wchar_t>(cp);
+    WORD type1 = 0, type3 = 0;
+    return GetStringTypeW(CT_CTYPE1, &c, 1, &type1) && (type1 & (C1_ALPHA | C1_DIGIT | C1_SPACE)) == 0 &&
+           GetStringTypeW(CT_CTYPE3, &c, 1, &type3) && (type3 & (C3_NONSPACING | C3_VOWELMARK)) != 0;
+}
+
+bool is_regional_indicator(char32_t cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; }
+
+// The character that starts at t[i] (text_rules.h, trim_symbol_runs): one past its end, and whether it is a symbol.
+struct Character { size_t end = 0; bool symbol = false; };
+
+Character character_at(std::wstring_view t, size_t i) {
+    size_t length = 0;
+    const char32_t first = code_point_at(t, i, length);
+    Character c{i + length, is_symbol(first)};
+    if (is_regional_indicator(first) && c.end < t.size()) {   // two regional indicators are one flag
+        const char32_t second = code_point_at(t, c.end, length);
+        if (is_regional_indicator(second)) c.end += length;
+    }
+    while (c.end < t.size()) {
+        const char32_t next = code_point_at(t, c.end, length);
+        if (!extends_character(next)) break;
+        c.end += length;
+        if (next == 0x200D && c.symbol && c.end < t.size()) {   // an emoji ZWJ sequence goes on with the symbol after the ZWJ
+            const char32_t joined = code_point_at(t, c.end, length);
+            if (is_symbol(joined) && !extends_character(joined)) c.end += length;
+        }
+    }
+    return c;
+}
+
 } // namespace
 
 const std::vector<std::wstring>& default_censor_words() {
@@ -407,6 +467,19 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode) {
     return out;
 }
 
+std::wstring trim_symbol_runs(std::wstring_view text, size_t keep) {
+    std::wstring out;
+    out.reserve(text.size());
+    size_t run = 0;   // the symbols of the run so far, this one included
+    for (size_t i = 0; i < text.size();) {
+        const Character c = character_at(text, i);
+        run = c.symbol ? run + 1 : 0;
+        if (run <= keep) out.append(text.substr(i, c.end - i));
+        i = c.end;
+    }
+    return out;
+}
+
 std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules) {
     std::vector<Pattern> patterns;
     for (const Replacement& r : rules)
@@ -423,6 +496,7 @@ std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring
 
 std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice) {
     std::wstring said = rewrite_links(text, rules.links);
+    if (rules.symbols) said = trim_symbol_runs(said);
     said = apply_replacements(said, rules.replacements);
     if (rules.censor_enabled) {
         const std::vector<std::wstring>& words = rules.censor_words.empty() ? default_censor_words() : rules.censor_words;

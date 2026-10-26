@@ -56,6 +56,30 @@ TEST_CASE("apply_text_rules order and the English gate") {
     rules.numbers = false; CHECK(apply_text_rules(L"count 4435", rules, true) == L"count 4435");
     rules.censor_enabled = false; CHECK(apply_text_rules(L"oh shit", rules, true) == L"oh shit");
 }
+TEST_CASE("symbol runs longer than three are cut to their first three") {
+    CHECK(trim_symbol_runs(L"!@$@$!@!@%$") == L"!@$");
+    CHECK(trim_symbol_runs(L"Wow!!!!!! Really???") == L"Wow!!! Really???");
+    CHECK(trim_symbol_runs(L"........") == L"...");
+    CHECK(trim_symbol_runs(L"<<<<>>>>") == L"<<<");
+    CHECK(trim_symbol_runs(L"a - b, c... d!!!") == L"a - b, c... d!!!");          // nothing longer than three
+    CHECK(trim_symbol_runs(L"!! !! !!") == L"!! !! !!");                         // whitespace ends a run
+    CHECK(trim_symbol_runs(L"\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600") == L"\U0001F600\U0001F600\U0001F600");   // pairs count once
+    CHECK(trim_symbol_runs(L"x86 #1 $5") == L"x86 #1 $5");
+    CHECK(trim_symbol_runs(L"").empty());
+}
+TEST_CASE("apply_text_rules applies the symbol rule after links and before replacements, and the flag turns it off") {
+    CHECK(TextRules{}.symbols);                                                                   // on by default
+    CHECK(apply_text_rules(L"Wow!!!!!! Really???", TextRules{}, true) == L"Wow!!! Really???");
+    TextRules rules; rules.replacements = {{L"!!!", L"bang", false}};   // a substring rule: a whole-word one never fires after "Go"
+    CHECK(apply_text_rules(L"Go!!!!!! now", rules, true) == L"Gobang now");                     // the replacement sees the cut run
+    rules.links = LinkMode::Skip;
+    CHECK(apply_text_rules(L"See ??https://a.b/c?? now", rules, true) == L"See ??? now");       // the runs a skipped link joins are cut
+    rules.symbols = false;
+    CHECK(apply_text_rules(L"Go!!!!!! now", rules, true) == L"Gobangbang now");                 // off: the replacement sees the whole run
+    CHECK(apply_text_rules(L"See ??https://a.b/c?? now", rules, true) == L"See ???? now");
+    TextRules plain; plain.symbols = false;
+    CHECK(apply_text_rules(L"Go!!!!!! now", plain, true) == L"Go!!!!!! now");
+}
 
 // The cases below pin the decisions taken where the brief left the rule open (Task 11 answers).
 
@@ -157,4 +181,41 @@ TEST_CASE("whole words and case beyond ASCII") {
     const std::vector<Replacement> cafe = {{L"caf\u00e9", L"coffee", true}};
     CHECK(apply_replacements(L"CAF\u00c9 au lait", cafe) == L"coffee au lait");   // CharUpperBuffW: E acute matches its capital
     CHECK(apply_replacements(L"caf\u00e9s", cafe) == L"caf\u00e9s");               // "s" after it: not the whole word
+}
+
+// What one character of a symbol run is (Task 13). GetStringTypeW classes UTF-16 units: it gives every surrogate and
+// every combining mark neither C1_ALPHA nor C1_DIGIT, so by itself it would cut single emoji, stacked diacritics and
+// words written beyond U+FFFF.
+TEST_CASE("a symbol run counts characters: an emoji sequence is one, marks go with their letter, letters beyond U+FFFF are no symbols") {
+    const std::wstring heart = L"\u2764\ufe0f";                                                    // red heart: VS16
+    CHECK(trim_symbol_runs(heart + heart + heart + heart + heart) == heart + heart + heart);
+    const std::wstring thumbs = L"\U0001F44D\U0001F3FD";                                           // thumbs up: a skin tone
+    CHECK(trim_symbol_runs(thumbs + thumbs + thumbs + thumbs) == thumbs + thumbs + thumbs);
+    const std::wstring family = L"\U0001F468\u200d\U0001F469\u200d\U0001F467\u200d\U0001F466";   // one emoji, seven code points
+    CHECK(trim_symbol_runs(family) == family);
+    CHECK(trim_symbol_runs(L"Hi " + family + family + family + family + L"!") == L"Hi " + family + family + family);
+    const std::wstring shrug = L"\U0001F937\U0001F3FD\u200d\u2640\ufe0f";                         // woman shrugging: medium skin tone
+    const std::wstring rainbow = L"\U0001F3F3\ufe0f\u200d\U0001F308";                              // rainbow flag
+    CHECK(trim_symbol_runs(shrug + L" " + rainbow) == shrug + L" " + rainbow);
+    const std::wstring flags = L"\U0001F1EC\U0001F1E7\U0001F1FA\U0001F1F8\U0001F1EB\U0001F1F7\U0001F1E9\U0001F1EA";   // GB US FR DE
+    CHECK(trim_symbol_runs(flags) == flags.substr(0, 12));                                         // three flags, none split
+    const std::wstring scotland = L"\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F";   // a tag sequence
+    CHECK(trim_symbol_runs(scotland) == scotland);
+    const std::wstring keycap = L"#\ufe0f\u20e3";
+    CHECK(trim_symbol_runs(keycap + keycap + keycap + keycap) == keycap + keycap + keycap);
+    CHECK(trim_symbol_runs(L"Ha!!!\U0001F602\U0001F602") == L"Ha!!!");                              // emoji glued to punctuation: one run
+    // Combining marks belong to the letter before them: stacked diacritics (Hebrew points and accents, Devanagari signs) are no run.
+    CHECK(trim_symbol_runs(L"a\u0301\u0302\u0303\u0304b") == L"a\u0301\u0302\u0303\u0304b");
+    CHECK(trim_symbol_runs(L"\u05e9\u05bc\u05c1\u05b8\u0591") == L"\u05e9\u05bc\u05c1\u05b8\u0591");
+    CHECK(trim_symbol_runs(L"\u0915\u093e\u0901\u0951\u0952") == L"\u0915\u093e\u0901\u0951\u0952");
+    // Letters and digits of other scripts, also beyond U+FFFF (mathematical bold "Hello", CJK Extension B).
+    CHECK(trim_symbol_runs(L"\u4e2d\u6587\u6587\u672c\u3002\u3002\u3002\u3002") == L"\u4e2d\u6587\u6587\u672c\u3002\u3002\u3002");
+    CHECK(trim_symbol_runs(L"\u0661\u0662\u0663\u0664\u0665") == L"\u0661\u0662\u0663\u0664\u0665");
+    CHECK(trim_symbol_runs(L"\U0001D407\U0001D41E\U0001D425\U0001D425\U0001D428") == L"\U0001D407\U0001D41E\U0001D425\U0001D425\U0001D428");
+    CHECK(trim_symbol_runs(L"\U00020000\U00020001\U00020002\U00020003") == L"\U00020000\U00020001\U00020002\U00020003");
+    // Whitespace beyond ASCII ends a run; a lone surrogate is a character of its own; `keep` sets the length.
+    CHECK(trim_symbol_runs(L"!!\u00a0!!\u3000!!") == L"!!\u00a0!!\u3000!!");
+    CHECK(trim_symbol_runs(std::wstring(L"!!") + L'\xD83D' + L"!!") == std::wstring(L"!!") + L'\xD83D');
+    CHECK(trim_symbol_runs(std::wstring(L"ok") + L'\xD83D') == std::wstring(L"ok") + L'\xD83D');
+    CHECK(trim_symbol_runs(L"a!!!!b", 1) == L"a!b");
 }

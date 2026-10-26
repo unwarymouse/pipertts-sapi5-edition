@@ -7,8 +7,8 @@
 
 namespace piper_sapi::settings {
 
-// The Speech text tab (spec 3.4a): replacements, the swear filter, web links and numbers, stored in the lexicon file.
-// A child dialog (IDD_PAGE_TEXT) of the main dialog; it also runs the Replacement and Swear words dialogs.
+// The Speech text tab (spec 3.4a): replacements, the swear filter, web links, numbers and symbol runs, stored in the
+// lexicon file. A child dialog (IDD_PAGE_TEXT) of the main dialog; it also runs the Replacement and Swear words dialogs.
 class TextPage {
 public:
     struct Events {

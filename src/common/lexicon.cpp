@@ -112,6 +112,7 @@ TextRules rules_from(const json& j) {
             if (links->get_ref<const std::string&>() == l.name) r.links = l.mode;
     }
     read_bool(member(j, "numbers"), r.numbers);
+    read_bool(member(j, "symbols"), r.symbols);   // absent in 1.0 files: on
     return r;
 }
 
@@ -137,6 +138,7 @@ ordered_json json_from(const TextRules& rules) {
     for (const LinkName& l : kLinkNames)
         if (l.mode == rules.links) j["links"] = l.name;
     j["numbers"] = rules.numbers;
+    j["symbols"] = rules.symbols;
     return j;
 }
 } // namespace

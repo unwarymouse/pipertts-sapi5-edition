@@ -643,6 +643,71 @@ std::pair<UINT, COLORREF> background_of(HWND dialog) {
     return {info.lbStyle, info.lbStyle == BS_SOLID ? info.lbColor : CLR_INVALID};
 }
 
+// The access key a control's text gives it ("Appl&y": Y), upper case; 0 when it has none ("&&" is an ampersand).
+wchar_t access_key(HWND control) {
+    const std::wstring text = window_text(control);
+    for (size_t i = 0; i + 1 < text.size(); ++i) {
+        if (text[i] != L'&') continue;
+        const wchar_t key = text[++i];
+        if (key != L'&') return key >= L'a' && key <= L'z' ? static_cast<wchar_t>(key - L'a' + L'A') : key;
+    }
+    return 0;
+}
+
+// The Speech text page's symbol-run box (spec 3.4a), in a window opened on a lexicon file that says "symbols": false
+// and on no stored settings (check_missing_voice stored a missing voice, which would leave Apply enabled): the box lies
+// inside the page, is named for screen readers, has an access key that no other control of the page or of the window
+// around the tabs has, shows the file's value, and a click on it enables Apply, which writes it back.
+void check_symbols_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
+    delete_user_settings(ctx.settings_key.c_str());
+    TextRules off;
+    off.symbols = false;
+    std::string error;
+    const bool saved = save_lexicon(ctx.lexicon_path, off, error);
+    DialogContext window_ctx = ctx;
+    window_ctx.check_voice = false;
+    const HWND dlg = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&window_ctx));
+    const auto* d = dlg ? reinterpret_cast<const MainDialog*>(GetWindowLongPtrW(dlg, DWLP_USER)) : nullptr;
+    const HWND page = d ? d->text.hwnd() : nullptr;
+    const HWND box = page ? GetDlgItem(page, IDC_SYMBOLS) : nullptr;
+    if (!saved || !box) {
+        t.check(false, L"the symbol-run box: a window on a lexicon file with \"symbols\": false shows it (" + to_utf16(error) + L")");
+        if (dlg) DestroyWindow(dlg);
+        return;
+    }
+    RECT area{}, rect{};
+    GetClientRect(page, &area);
+    GetWindowRect(box, &rect);
+    MapWindowPoints(HWND_DESKTOP, page, reinterpret_cast<POINT*>(&rect), 2);
+    const bool inside = rect.left >= area.left && rect.top >= area.top && rect.right <= area.right && rect.bottom <= area.bottom;
+    const std::wstring name = msaa_name(box, CHILDID_SELF);
+    const wchar_t key = access_key(box);
+    int same_key = 0;
+    for (const HWND parent : {dlg, page})
+        for (HWND child = GetWindow(parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
+            if (access_key(child) == key) ++same_key;
+    const HWND apply = GetDlgItem(dlg, IDC_APPLY);
+    const bool shows_off = IsDlgButtonChecked(page, IDC_SYMBOLS) == BST_UNCHECKED && !IsWindowEnabled(apply);
+    CheckDlgButton(page, IDC_SYMBOLS, BST_CHECKED);   // what a click does: the box checks itself and tells its page
+    click(page, IDC_SYMBOLS);
+    const bool enables_apply = IsWindowEnabled(apply) != FALSE;
+    click(dlg, IDC_APPLY);
+    TextRules back;
+    const bool written = load_lexicon(ctx.lexicon_path, back, error) && back.symbols;
+    DestroyWindow(dlg);
+    const std::pair<bool, const wchar_t*> parts[] = {
+        {inside, L"inside"}, {name == L"Shorten runs of symbols to three characters (!!!!!! becomes !!!)", L"name"},
+        {key != 0 && same_key == 1, L"access key"}, {shows_off, L"shows off"}, {enables_apply, L"enables Apply"}, {written, L"written"}};
+    std::wstring failed;
+    for (const auto& [ok, what] : parts)
+        if (!ok) failed += std::wstring(failed.empty() ? L" (failed: " : L", ") + what;
+    const std::wstring alt = key ? std::wstring(1, key) : std::wstring(L"none");
+    t.check(failed.empty(), L"the symbol-run box: inside the Speech text page (bottom " + std::to_wstring(rect.bottom) + L" of " +
+                                std::to_wstring(area.bottom) + L" px), named for screen readers (" + name + L"), its own access key (Alt+" +
+                                alt + L"), shows \"symbols\": false from the lexicon file, a click enables Apply, Apply writes true" +
+                                (failed.empty() ? std::wstring() : failed + L")"));
+}
+
 // The theme (spec 3.3a), forced dark and then light, whatever the Windows app mode: the dark window paints with the
 // palette and keeps every name a screen reader reads; the light one is the 1.0 window, and a dark one switched back to
 // light gets the light window's defaults again, and back to dark the dark ones. Under High Contrast neither paints
@@ -811,7 +876,8 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
             L"Ctrl+Tab shows the Speech text page");
     const std::vector<HWND> text_order = enabled_controls(dlg, text_page, {
         IDC_TABS, IDC_REPL_LIST, IDC_REPL_ADD, IDC_REPL_EDIT, IDC_REPL_REMOVE, IDC_CENSOR_ENABLE, IDC_CENSOR_WORD,
-        IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_NUMBERS, IDC_TEST_TEXT, IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL, IDC_APPLY});
+        IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_NUMBERS, IDC_SYMBOLS, IDC_TEST_TEXT, IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL,
+        IDC_APPLY});
     const std::vector<HWND> text_cycle = tab_cycle(dlg);
     t.check(text_cycle == text_order, L"Tab visits the tab strip, the Speech text page, then the rest:" + control_ids(text_cycle));
     press_with_ctrl(GetDlgItem(text_page, IDC_REPL_LIST), VK_TAB, true);
@@ -859,6 +925,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
 
     if (IsWindow(dlg)) DestroyWindow(dlg);
     check_missing_voice(instance, ctx, t);
+    check_symbols_box(instance, ctx, t);
     check_theme(instance, ctx, t);
     delete_user_settings(ctx.settings_key.c_str());
     DeleteFileW(ctx.lexicon_path.c_str());

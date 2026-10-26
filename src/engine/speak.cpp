@@ -306,9 +306,9 @@ SpeakSession::Outcome SpeakSession::prepare() {
     return FAILED(hr) ? fail(hr) : Outcome::Done;
 }
 
-// What each piece says (spec 3.4a), worked out once per Speak with one look at the lexicon file: links, the user's
-// replacements, the swear filter and, for an English voice, numbers. A piece left with nothing but whitespace is
-// silent; the last piece that is heard ends the utterance (no sentence pause after it).
+// What each piece says (spec 3.4a), worked out once per Speak with one look at the lexicon file: links, symbol runs,
+// the user's replacements, the swear filter and, for an English voice, numbers. A piece left with nothing but
+// whitespace is silent; the last piece that is heard ends the utterance (no sentence pause after it).
 void SpeakSession::rewrite_pieces() {
     const TextRules& rules = engine_.lexicon().current();
     const bool english = config_.language_family.empty() ? voice_id_.starts_with(L"en_") : config_.language_family == "en";
