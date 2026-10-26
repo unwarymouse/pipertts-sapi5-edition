@@ -16,8 +16,8 @@ extern HMODULE g_module;                        // set in DllMain
 
 struct TokenPaths { std::wstring install_dir, voices_dir, default_voice; };
 // InstallDir / VoicesDir / DefaultVoice from the token (NULL allowed). Each value the token lacks (or holds empty)
-// falls back on its own: the DLL's grandparent folder (bin\x64\PiperSapi.dll -> install dir),
-// C:\ProgramData\Piper TTS\voices, and kDefaultVoiceId.
+// falls back on its own: the DLL's grandparent folder (bin\x64\PiperSapi.dll -> install dir), Piper TTS\voices in the
+// ProgramData known folder (program_data_dir()), and kDefaultVoiceId.
 TokenPaths read_token_paths(ISpObjectToken* token);
 std::wstring dll_directory();
 

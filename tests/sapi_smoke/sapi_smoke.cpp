@@ -465,11 +465,12 @@ int part2() {
         CHECK(done == S_OK, "the utterance still ends (WaitUntilDone within 30 s)");
         // Three more sentences are about ten seconds of speech; an engine that gave up would stop within a couple.
         CHECK(rest_ms >= 5000, "the rest of the utterance was spoken through a new host (at least 5 s more)");
+        // Read before the next speak: only the interrupted utterance's own reconnect counts.
+        const std::string added = read_from(log, log_before);
+        CHECK(added.find("reconnect") != std::string::npos, "sapi.log has a new line about reconnecting");
         WavInfo after{};
         CHECK(speak_to_wav(voice, text, base + L"_after_kill.wav", after) && after.seconds >= 1.0, "the next speak has at least 1 s of audio");
         std::printf("  %.2f s after the kill\n", after.seconds);
-        const std::string added = read_from(log, log_before);
-        CHECK(added.find("reconnect") != std::string::npos, "sapi.log has a new line about reconnecting");
     }
 
     std::printf("  two voices in one process\n");

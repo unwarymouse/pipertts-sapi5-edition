@@ -14,12 +14,14 @@ bool directory_exists(const std::wstring& path);
 // What libpiper can open: its paths go through the ANSI code page. Returns the path encoded in CP_ACP when
 // every character survives, else the 8.3 short form (needs the file to exist), else the lossy CP_ACP form.
 std::string path_for_libpiper(const std::wstring& path);
-// The string form of this process's user SID (its token's TokenUser, "S-1-5-21-..."), read once; "S-0" when it
+// The string form of this process's user SID (its token's TokenUser, "S-1-5-21-..."), read once; empty when it
 // cannot be read.
 std::wstring current_user_sid();
 // Named-pipe name for a voice: \\.\pipe\PiperTTS.SAPI.<session-id>.<user-sid>.<slug>, slug = voice id with every
 // character outside [A-Za-z0-9._-] replaced by '_'. Each account has its own hosts: the host that SYSTEM starts (NVDA on
-// the secure desktop) or another user's never answers for this one (research 01, section 4.9).
+// the secure desktop) or another user's never answers for this one (research 01, section 4.9). Empty when this
+// process's user SID cannot be read: no name is shared by every account whose SID is unreadable (the host then exits
+// 3, a client fails with "cannot determine the current user").
 std::wstring pipe_name_for_voice(const std::wstring& voice_id);
 std::wstring sanitize_voice_id(const std::wstring& voice_id);
 }

@@ -1,5 +1,6 @@
 // PiperSapiHost.exe: loads one Piper voice and serves it over a named pipe (server.h), or stops running hosts.
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cwchar>
@@ -8,6 +9,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "host_client.h"
 #include "logger.h"
 #include "paths.h"
 #include "pipe_io.h"
@@ -22,6 +24,12 @@ namespace {
 constexpr int kExitOk = 0;
 constexpr int kExitLoadFailed = 2;
 constexpr int kExitBadArguments = 3;
+
+// --shutdown and --shutdown-all bound every step: Setup and the uninstaller wait for this process, elevated, and must
+// never hang on whatever holds a pipe name.
+constexpr DWORD kOpenMs = 3000;       // a busy pipe is tried again until then (one budget for all the pipes)
+constexpr DWORD kExchangeMs = 3000;   // per host: its SHUTDOWN written and its DONE read
+constexpr DWORD kExitWaitMs = 5000;   // then the hosts that said DONE get this long, all together, to exit
 
 const wchar_t kUsage[] =
     L"usage:\n"
@@ -58,33 +66,94 @@ bool parse_args(int argc, wchar_t** argv, Args& a) {
     return true;
 }
 
-// SHUTDOWN to the host on `pipe_name`, if one listens, a short wait for its DONE, then up to 5 s for the host process
-// to exit, so that the files it held (its exe, piper.dll, the model) can be replaced or deleted once this returns
-// (Setup, the uninstaller and the Settings window rely on that). Never starts a host.
-void send_shutdown_to(const std::wstring& pipe_name) {
-    HANDLE h = INVALID_HANDLE_VALUE;
-    for (int attempt = 0; attempt < 10; ++attempt) {   // busy: the host is between two pipe instances
-        // Identification only: whatever holds the name cannot act as Setup, which runs this elevated.
-        h = CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
-        if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) break;
-        WaitNamedPipeW(pipe_name.c_str(), 100);
+// This exe's own path: only a server that runs this same file is told to exit.
+std::wstring own_exe_path() {
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (n == 0) return {};
+        if (n < path.size()) { path.resize(n); return path; }
+        if (path.size() >= 32768) return {};
+        path.resize(path.size() * 2);
     }
-    if (h == INVALID_HANDLE_VALUE) return;
-    // The host's process, opened before the SHUTDOWN so that its id cannot name another process by the time it is
-    // waited on. Without it (no rights, say) this only waits for the DONE, as before.
-    ULONG server_pid = 0;
-    const HANDLE server = GetNamedPipeServerProcessId(h, &server_pid) ? OpenProcess(SYNCHRONIZE, FALSE, server_pid) : nullptr;
+}
+
+// Opens `pipe_name` for identification only: whatever holds the name cannot act as Setup, which runs this elevated.
+// A busy pipe (a host between two pipe instances) is tried again until `deadline`; every pipe gets one try.
+HANDLE open_pipe(const std::wstring& pipe_name, ULONGLONG deadline) {
+    for (;;) {
+        const HANDLE h = CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+        if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) return h;
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return INVALID_HANDLE_VALUE;
+        // At least 1 ms: 0 would be NMPWAIT_USE_DEFAULT_WAIT, the time-out the pipe's creator chose.
+        WaitNamedPipeW(pipe_name.c_str(), static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, 100)));
+    }
+}
+
+// SHUTDOWN on `pipe`, the write given up at `deadline`.
+bool write_shutdown(HANDLE pipe, ULONGLONG deadline) {
+    uint8_t frame[proto::kHeaderSize];
+    proto::put_header(frame, proto::MsgType::Shutdown, 0);
+    OVERLAPPED ov{};
+    ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ov.hEvent) return false;
+    bool ok = WriteFile(pipe, frame, static_cast<DWORD>(sizeof frame), nullptr, &ov) || GetLastError() == ERROR_IO_PENDING;
+    if (ok) {
+        const ULONGLONG now = GetTickCount64();
+        if (WaitForSingleObject(ov.hEvent, now >= deadline ? 0 : static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0)
+            CancelIoEx(pipe, &ov);
+        DWORD written = 0;
+        ok = GetOverlappedResult(pipe, &ov, &written, TRUE) && written == sizeof frame;   // returns once cancelled
+    }
+    CloseHandle(ov.hEvent);
+    return ok;
+}
+
+// SHUTDOWN to the host on `pipe_name`, if one listens and its process runs `own_exe`: anything else that holds the name
+// gets no byte. Returns that host's process (SYNCHRONIZE) when it answered DONE, for the caller to wait on and close.
+// Each step is bounded: the open by `open_deadline`, SHUTDOWN and DONE by kExchangeMs. Never starts a host.
+HANDLE stop_host_on(const std::wstring& pipe_name, const std::wstring& own_exe, ULONGLONG open_deadline) {
+    const HANDLE h = open_pipe(pipe_name, open_deadline);
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    // The server's process, opened once before anything is sent: the image checked is the process waited on, and its id
+    // cannot name another process meanwhile. Without query rights the image stays unknown and nothing is sent.
+    ULONG pid = 0;
+    HANDLE process = GetNamedPipeServerProcessId(h, &pid)
+                         ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid) : nullptr;
+    const std::wstring image = process ? process_image(process) : std::wstring();
+    if (!is_image_of(image, own_exe)) {
+        CloseHandle(h);
+        if (process) CloseHandle(process);
+        std::fwprintf(stderr, L"left alone: %ls (process %lu, %ls, is not this PiperSapiHost.exe)\n", pipe_name.c_str(), pid,
+                      image.empty() ? L"image unknown" : image.c_str());
+        return nullptr;
+    }
     bool done = false;
     {
         PipeStream s(h);
+        const ULONGLONG deadline = GetTickCount64() + kExchangeMs;
         proto::Frame f;
-        done = s.write_frame(proto::MsgType::Shutdown, {}) && s.read_frame(f, 3000) == PipeStream::ReadStatus::Ok &&
+        done = write_shutdown(s.handle(), deadline) &&
+               s.read_frame(f, kExchangeMs, [deadline] { return GetTickCount64() >= deadline; }) == PipeStream::ReadStatus::Ok &&
                f.type == proto::MsgType::Done;
     }   // this end of the pipe is closed before the wait
-    if (server) {
-        if (done) WaitForSingleObject(server, 5000);
-        CloseHandle(server);
+    if (!done) {
+        CloseHandle(process);
+        return nullptr;
+    }
+    return process;
+}
+
+// Up to kExitWaitMs, all together, for the hosts told to exit, so that the files they held (their exe, piper.dll, the
+// models) can be replaced or deleted once this returns (Setup, the uninstaller and the Settings window rely on that).
+void wait_for_exits(const std::vector<HANDLE>& processes) {
+    const ULONGLONG deadline = GetTickCount64() + kExitWaitMs;
+    for (const HANDLE process : processes) {
+        const ULONGLONG now = GetTickCount64();
+        WaitForSingleObject(process, now >= deadline ? 0 : static_cast<DWORD>(deadline - now));
+        CloseHandle(process);
     }
 }
 
@@ -103,8 +172,9 @@ std::wstring slug_of_pipe(const std::wstring& name) {
 }
 
 // Every running host of a voice in `voices_dir`, whichever account started it and in whichever session: the pipes
-// whose slug is a model's in that folder. Setup and the uninstaller run elevated and the pipes admit the
-// Administrators, so the hosts of other accounts (SYSTEM's, for NVDA on the secure desktop) stop as well.
+// whose slug is a model's in that folder and whose server runs this exe. Setup and the uninstaller run elevated and the
+// pipes admit the Administrators, so the hosts of other accounts (SYSTEM's, for NVDA on the secure desktop) stop as
+// well. However many pipes match, the opens share one kOpenMs budget and the exits one kExitWaitMs wait.
 void shutdown_all(const std::wstring& voices_dir) {
     std::vector<std::wstring> slugs;
     WIN32_FIND_DATAW found{};
@@ -130,13 +200,30 @@ void shutdown_all(const std::wstring& voices_dir) {
         }
     } while (FindNextFileW(find, &found));
     FindClose(find);
-    for (const std::wstring& pipe : pipes) send_shutdown_to(pipe);
+    const std::wstring own_exe = own_exe_path();
+    const ULONGLONG open_deadline = GetTickCount64() + kOpenMs;
+    std::vector<HANDLE> stopping;
+    for (const std::wstring& pipe : pipes) {
+        if (const HANDLE process = stop_host_on(pipe, own_exe, open_deadline)) stopping.push_back(process);
+    }
+    wait_for_exits(stopping);
+}
+
+// --shutdown: the one host on `pipe_name`, as above.
+void shutdown_one(const std::wstring& pipe_name) {
+    std::vector<HANDLE> stopping;
+    if (const HANDLE process = stop_host_on(pipe_name, own_exe_path(), GetTickCount64() + kOpenMs)) stopping.push_back(process);
+    wait_for_exits(stopping);
 }
 
 int serve_voice(const Args& a) {
     Logger& log = global_log();
     log.open(join_path(join_path(local_app_data_dir(), L"Piper TTS\\logs"), L"host-" + sanitize_voice_id(a.voice) + L".log"));
     host::ServerOptions opts{a.pipe.empty() ? pipe_name_for_voice(a.voice) : a.pipe, a.idle_seconds};
+    if (opts.pipe_name.empty()) {   // pipe_name_for_voice: the process token's user SID could not be read
+        log.log("not serving voice %ls: cannot determine the current user (its SID is part of the pipe name)", a.voice.c_str());
+        return kExitBadArguments;
+    }
     opts.voice_id = a.voice;
     host::PiperSynth synth;
     host::Server server(opts, synth, log);
@@ -190,7 +277,12 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (a.shutdown) {
         if (a.pipe.empty() && a.voice.empty()) return usage();
-        send_shutdown_to(a.pipe.empty() ? pipe_name_for_voice(a.voice) : a.pipe);
+        const std::wstring pipe = a.pipe.empty() ? pipe_name_for_voice(a.voice) : a.pipe;
+        if (pipe.empty()) {
+            std::fputws(L"cannot determine the current user (its SID is part of the pipe name)\n", stderr);
+            return kExitBadArguments;
+        }
+        shutdown_one(pipe);
         return kExitOk;
     }
     if (a.voice.empty() || a.voices_dir.empty() || a.espeak_data.empty()) return usage();

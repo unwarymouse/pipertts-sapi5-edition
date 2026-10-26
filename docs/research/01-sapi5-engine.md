@@ -447,8 +447,9 @@ Any local process could also create the guessable name first (pipe squatting) an
 client (the default client QoS is `SecurityImpersonation`).
 
 The model since:
-- Name `\\.\pipe\PiperTTS.SAPI.<session>.<user SID>.<slug>`: the string SID of the process token's `TokenUser`
-  (`S-0` if unreadable). The host is started by the client and inherits its token, so both compute the same name.
+- Name `\\.\pipe\PiperTTS.SAPI.<session>.<user SID>.<slug>`: the string SID of the process token's `TokenUser`; when it
+  cannot be read there is no name (the host exits 3, the client fails with "cannot determine the current user"). The
+  host is started by the client and inherits its token, so both compute the same name.
   Elevated and non-elevated programs of one user share one host; SYSTEM and other users get their own.
 - Explicit DACL `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;<user SID>)`, passed to every `CreateNamedPipeW` of the host. No
   integrity label is set: an object created by a High-IL process gets no label and counts as Medium, so non-elevated
@@ -456,10 +457,14 @@ The model since:
 - The client opens the pipe with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` and, before HELLO, checks the
   server: `GetNamedPipeServerProcessId` -> `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` ->
   `QueryFullProcessImageNameW` equals the expected `bin\PiperSapiHost.exe` (case-insensitive after
-  `GetFullPathNameW`, or the same file by volume serial and file index). Anything else ends the connect with "another
-  program answered on the voice pipe"; a server end that closed meanwhile (an idle exit) is retried as before.
+  `GetFullPathNameW`, or the expected exe's own `GetFinalPathNameByHandleW`). The reported path is never opened (a
+  server-chosen `\\server\share` path would make the client log on there), and one that starts with `\\` never
+  matches. Anything else ends the connect with "another program answered on the voice pipe (process <id>, <image>)";
+  a server end that closed meanwhile (an idle exit) is retried as before.
 - `PiperSapiHost.exe --shutdown-all` (Setup, the uninstaller) enumerates `\\.\pipe\` and stops every host of a voice in
-  the voices folder, whichever account owns it: the DACL admits Administrators.
+  the voices folder, whichever account owns it: the DACL admits Administrators. SHUTDOWN goes only to a server whose
+  image is that same exe (the check above), and every step is bounded (busy pipes 3 s in all, SHUTDOWN and DONE 3 s
+  per host, the exits 5 s together), so a squatter cannot hold up the elevated Setup or uninstaller.
 
 ---
 

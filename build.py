@@ -56,7 +56,8 @@ ENGINE_CLSID = "{D845E8A9-1AB1-43D1-911B-81B81F7BCD0F}"
 TOKEN_SUBKEY = r"SOFTWARE\Microsoft\Speech\Voices\Tokens\PiperTTS"
 BUNDLED_VOICE = "en_GB-northern_english_male-medium"
 VOICES = ROOT / "voices"
-VOICE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/northern_english_male/medium/"
+VOICE_REVISION = "5041a7a49ae5b3a0f30e6837769eb03fdbb231bd"   # rhasspy/piper-voices commit, not the moving `main`
+VOICE_URL = f"https://huggingface.co/rhasspy/piper-voices/resolve/{VOICE_REVISION}/en/en_GB/northern_english_male/medium/"
 VOICE_FILES = (   # (name on Hugging Face, name in voices/, sha256); git holds the last two, never the 63 MB model
     (f"{BUNDLED_VOICE}.onnx", f"{BUNDLED_VOICE}.onnx", "57a219ae8e638873db7d18893304be5069c42868f392bb95c3ff17f0690d0689"),
     (f"{BUNDLED_VOICE}.onnx.json", f"{BUNDLED_VOICE}.onnx.json", "69557ed3d974463453e9b0c09dd99a7ed0e52b8b87b64b357dbeeb2540a97d47"),
@@ -88,7 +89,9 @@ def download(url: str, dest: Path, sha: str | None = None):
     if dest.exists() and (sha is None or sha256(dest) == sha):
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".part")
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    # The partial file waits in downloads/ (git-ignored), never beside dest: voices/ is committed and staged by name.
+    tmp = DOWNLOADS / (dest.name + ".part")
     print(f"downloading {url}", flush=True)
     req = urllib.request.Request(url, headers={"User-Agent": "piper-sapi-build"})
     with urllib.request.urlopen(req) as r, open(tmp, "wb") as f:

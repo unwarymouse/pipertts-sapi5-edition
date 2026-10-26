@@ -214,8 +214,15 @@ int wmain(int argc, wchar_t** argv) {
       if (sd) LocalFree(sd);
       if (probe != INVALID_HANDLE_VALUE) CloseHandle(probe); }
 
-    std::printf("12. a program that took the voice's pipe name first gets no HELLO\n");
+    std::printf("12. a program that took the voice's pipe name first gets no HELLO, and no SHUTDOWN from --shutdown\n");
     { HostLocation fake = loc; fake.pipe_override = loc.pipe_override + L".fake";
+      // True when the client that came to this server instance closed its end without writing a byte.
+      const auto received_nothing = [](HANDLE instance) {
+          DWORD waiting = 0;
+          const BOOL peeked = instance != INVALID_HANDLE_VALUE && PeekNamedPipe(instance, nullptr, 0, nullptr, &waiting, nullptr);
+          const DWORD peek_error = peeked ? ERROR_SUCCESS : GetLastError();
+          return peeked ? waiting == 0 : peek_error == ERROR_BROKEN_PIPE || peek_error == ERROR_PIPE_NOT_CONNECTED;
+      };
       DWORD create_error = 0;
       const HANDLE server = create_pipe_instance(fake.pipe_override, true, &create_error);   // this test process, not PiperSapiHost.exe
       CHECK(server != INVALID_HANDLE_VALUE, "fake server pipe created");
@@ -225,11 +232,26 @@ int wmain(int argc, wchar_t** argv) {
       std::printf("  result %d after %llu ms: %ls\n", static_cast<int>(r), GetTickCount64() - tf, e.c_str());
       CHECK(r == HostClient::ConnectResult::HostFailed && e.find(L"another program answered") != std::wstring::npos,
             "connect fails: another program answered on the voice pipe");
-      DWORD waiting = 0;   // nothing was written to it: the client closed its end without a byte
-      const BOOL peeked = server != INVALID_HANDLE_VALUE && PeekNamedPipe(server, nullptr, 0, nullptr, &waiting, nullptr);
-      const DWORD peek_error = peeked ? ERROR_SUCCESS : GetLastError();
-      CHECK(peeked ? waiting == 0 : peek_error == ERROR_BROKEN_PIPE || peek_error == ERROR_PIPE_NOT_CONNECTED,
-            "the fake server received nothing");
+      CHECK(e.find(L"(process " + std::to_wstring(GetCurrentProcessId()) + L", ") != std::wstring::npos &&
+                e.find(L"host_test.exe)") != std::wstring::npos,
+            "the message names the process that answered: its id and image");
+      CHECK(received_nothing(server), "the fake server received nothing");
+      // A second, listening instance for PiperSapiHost.exe --shutdown, which checks the server's image before it writes.
+      const HANDLE second = create_pipe_instance(fake.pipe_override, false, &create_error);
+      std::wstring command = L"\"" + loc.host_exe + L"\" --shutdown --pipe " + fake.pipe_override;
+      STARTUPINFOW si{}; si.cb = sizeof si;
+      PROCESS_INFORMATION pi{};
+      const ULONGLONG ts = GetTickCount64();
+      const bool started = second != INVALID_HANDLE_VALUE &&
+                           CreateProcessW(loc.host_exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+      DWORD code = 99;
+      const bool exited = started && wait_exit(pi.hProcess, 15000, &code);
+      const ULONGLONG shutdown_ms = GetTickCount64() - ts;
+      std::printf("  --shutdown on it: exit %lu after %llu ms\n", static_cast<unsigned long>(code), shutdown_ms);
+      CHECK(exited && code == 0 && shutdown_ms < 3000, "--shutdown on a server that is not PiperSapiHost.exe returns at once (exit 0)");
+      CHECK(received_nothing(second), "and sent it nothing (no SHUTDOWN)");
+      if (started) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+      if (second != INVALID_HANDLE_VALUE) CloseHandle(second);
       if (server != INVALID_HANDLE_VALUE) CloseHandle(server); }
 
     std::printf("13. shutdown\n");

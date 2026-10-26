@@ -25,7 +25,7 @@ std::string to_acp(const std::wstring& text, bool& lossy) {
 }
 
 std::wstring read_user_sid() {
-    std::wstring sid = L"S-0";
+    std::wstring sid;   // empty when unreadable: no stand-in SID (Windows rejects "S-0" in a DACL's SDDL)
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return sid;
     DWORD size = 0;
@@ -125,9 +125,11 @@ std::wstring current_user_sid() {
 }
 
 std::wstring pipe_name_for_voice(const std::wstring& voice_id) {
+    const std::wstring sid = current_user_sid();
+    if (sid.empty()) return {};
     DWORD session = 0;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) session = 0;
-    return L"\\\\.\\pipe\\PiperTTS.SAPI." + std::to_wstring(session) + L"." + current_user_sid() + L"." + sanitize_voice_id(voice_id);
+    return L"\\\\.\\pipe\\PiperTTS.SAPI." + std::to_wstring(session) + L"." + sid + L"." + sanitize_voice_id(voice_id);
 }
 
 std::wstring sanitize_voice_id(const std::wstring& voice_id) {

@@ -38,51 +38,52 @@ struct OwnedProcess {   // the host this connect() started last, watched until i
     ~OwnedProcess() { if (handle) CloseHandle(handle); }
 };
 
-// The same file under two names (an 8.3 name, a junction, another mount point of the volume).
-bool same_file(const std::wstring& a, const std::wstring& b) {
-    const auto identify = [](const std::wstring& path, BY_HANDLE_FILE_INFORMATION& info) {
-        const HANDLE h = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                     OPEN_EXISTING, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return false;
-        const bool ok = GetFileInformationByHandle(h, &info) != FALSE;
-        CloseHandle(h);
-        return ok;
-    };
-    BY_HANDLE_FILE_INFORMATION x{}, y{};
-    return identify(a, x) && identify(b, y) && x.dwVolumeSerialNumber == y.dwVolumeSerialNumber &&
-           x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+bool same_text(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
-// True when the process at the server end of `pipe` runs `host_exe`.
-bool served_by_host(HANDLE pipe, const std::wstring& host_exe) {
-    ULONG pid = 0;
-    if (!GetNamedPipeServerProcessId(pipe, &pid)) return false;
-    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process) return false;
-    std::wstring image(MAX_PATH, L'\0');
-    bool named = false;
+// The path Windows resolves `path` to, without the \\?\ prefix; empty when it cannot be opened. Called on our own
+// expected host exe only.
+std::wstring final_path(const std::wstring& path) {
+    const HANDLE h = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    std::wstring out(MAX_PATH, L'\0');
     for (;;) {
-        DWORD size = static_cast<DWORD>(image.size());
-        if (QueryFullProcessImageNameW(process, 0, image.data(), &size)) {
-            image.resize(size);
-            named = true;
-            break;
-        }
-        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || image.size() >= 32768) break;
-        image.resize(image.size() * 2);
+        const DWORD n = GetFinalPathNameByHandleW(h, out.data(), static_cast<DWORD>(out.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (n == 0) { out.clear(); break; }
+        if (n < out.size()) { out.resize(n); break; }
+        out.resize(n);   // n counts the terminator when the buffer was too small
     }
+    CloseHandle(h);
+    if (out.rfind(L"\\\\?\\UNC\\", 0) == 0) return L"\\\\" + out.substr(8);
+    if (out.rfind(L"\\\\?\\", 0) == 0) return out.substr(4);
+    return out;
+}
+
+// The process at the server end of a pipe: its id, and its image path (empty when it cannot be opened or named).
+struct PipeServer {
+    ULONG pid = 0;
+    std::wstring image;
+};
+
+PipeServer pipe_server(HANDLE pipe) {
+    PipeServer who;
+    if (!GetNamedPipeServerProcessId(pipe, &who.pid)) return who;
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, who.pid);
+    if (!process) return who;
+    who.image = process_image(process);
     CloseHandle(process);
-    if (!named) return false;
-    const std::wstring wanted = absolute(host_exe);
-    return CompareStringOrdinal(image.c_str(), -1, wanted.c_str(), -1, TRUE) == CSTR_EQUAL || same_file(image, wanted);
+    return who;
 }
 
 // Who answered on the voice's pipe, checked before anything is sent: the host, a host that left meanwhile (an idle exit
 // racing this connect: its end of the pipe is closed), or another program that took the name first. That one gets no
 // HELLO and no text, and cannot act as this client either (the pipe is opened for identification only).
 enum class Answer { Host, Gone, Other };
-Answer who_answered(HANDLE pipe, const std::wstring& host_exe) {
-    if (served_by_host(pipe, host_exe)) return Answer::Host;
+Answer who_answered(HANDLE pipe, const std::wstring& host_exe, PipeServer& server) {
+    server = pipe_server(pipe);
+    if (is_image_of(server.image, host_exe)) return Answer::Host;
     DWORD available = 0;
     if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
         const DWORD err = GetLastError();
@@ -95,6 +96,29 @@ Answer who_answered(HANDLE pipe, const std::wstring& host_exe) {
 // too (an idle exit racing this connect) and connect() starts one more host.
 constexpr ULONGLONG kRespawnAfterMs = 500;
 } // namespace
+
+std::wstring process_image(HANDLE process) {
+    std::wstring image(MAX_PATH, L'\0');
+    for (;;) {
+        DWORD size = static_cast<DWORD>(image.size());
+        if (QueryFullProcessImageNameW(process, 0, image.data(), &size)) {
+            image.resize(size);
+            return image;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || image.size() >= 32768) return {};
+        image.resize(image.size() * 2);
+    }
+}
+
+bool is_image_of(const std::wstring& image, const std::wstring& expected_exe) {
+    if (image.empty() || expected_exe.empty() || image.rfind(L"\\\\", 0) == 0) return false;
+    const std::wstring reported = absolute(image);   // GetFullPathNameW: a string operation, no file system access
+    if (reported.rfind(L"\\\\", 0) == 0) return false;   // "//server/share/..." comes out as \\server\share\...
+    const std::wstring wanted = absolute(expected_exe);
+    if (same_text(reported, wanted)) return true;
+    const std::wstring resolved = final_path(wanted);   // our file, never the reported one
+    return !resolved.empty() && same_text(resolved, reported);
+}
 
 std::wstring HostClient::pipe_name(const HostLocation& where) {
     return where.pipe_override.empty() ? pipe_name_for_voice(where.voice_id) : where.pipe_override;
@@ -134,6 +158,10 @@ HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD t
                                               const std::function<bool()>& should_abort, std::wstring& error) {
     close();
     const std::wstring name = pipe_name(where);
+    if (name.empty()) {   // pipe_name_for_voice: this process's user SID could not be read
+        error = L"cannot determine the current user";
+        return ConnectResult::HostFailed;
+    }
     const std::string wanted_voice = to_utf8(where.voice_id);
     const ULONGLONG deadline = GetTickCount64() + timeout_ms;
     OwnedProcess spawned;
@@ -144,10 +172,13 @@ HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD t
         HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
-            const Answer answer = who_answered(h, where.host_exe);
+            PipeServer server;
+            const Answer answer = who_answered(h, where.host_exe, server);
             if (answer == Answer::Other) {
                 CloseHandle(h);
-                error = L"another program answered on the voice pipe";
+                // The engine logs this message (sapi.log); the settings window shows it.
+                error = L"another program answered on the voice pipe (process " + std::to_wstring(server.pid) + L", " +
+                        (server.image.empty() ? std::wstring(L"image unknown") : server.image) + L")";
                 return ConnectResult::HostFailed;
             }
             pipe_ = PipeStream(h);

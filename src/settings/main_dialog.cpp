@@ -32,7 +32,6 @@ constexpr wchar_t kTitle[] = L"Piper TTS";
 constexpr wchar_t kTestSentence[] = L"Hello, I am Piper TTS, a free neural voice for Windows.";
 constexpr UINT kRelayout = WM_APP + 1;   // posted after a DPI change: places the pages once the dialog has rescaled
 constexpr UINT kCheckDone = WM_APP + 2;  // posted by the voice check's thread as its last act
-constexpr DWORD kCheckTimeoutMs = 20000; // the voice check waits this long for the host's HELLO_OK (a first model load)
 
 std::wstring join(const std::vector<std::wstring>& lines) {
     std::wstring text;
@@ -344,7 +343,7 @@ void MainDialog::start_check() {
             try {
                 HostClient client;
                 std::wstring error;
-                const auto result = client.connect(where, kCheckTimeoutMs, [this] { return check_abort_.load(); }, error);
+                const auto result = client.connect(where, kHostConnectTimeoutMs, [this] { return check_abort_.load(); }, error);
                 check_ok_ = result == HostClient::ConnectResult::Ok;
                 if (!check_ok_) check_error_ = error.empty() ? std::wstring(L"the voice host did not answer") : error;
             } catch (...) {   // nothing may leave the thread
@@ -367,14 +366,18 @@ void MainDialog::check_done() {
     check_running_ = false;
     const bool speak_now = speak_after_check_;
     speak_after_check_ = false;
+    // Another voice became the active one meanwhile: this result, good or bad, is not about it and is dropped. A Speak
+    // that waits gets a check of the active voice instead.
+    if (checking_voice_ != voice.active_id()) {
+        if (speak_now) {
+            speak_after_check_ = true;
+            start_check();
+        }
+        return;
+    }
     if (!check_ok_) {
         ready_said_ = false;
         report(L"The voice could not start: " + check_error_ + L". Check the logs in %LOCALAPPDATA%\\Piper TTS\\logs.");
-        return;
-    }
-    if (speak_now && checking_voice_ != voice.active_id()) {   // another voice became the active one meanwhile
-        speak_after_check_ = true;
-        start_check();
         return;
     }
     if (!ready_said_) {

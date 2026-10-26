@@ -7,6 +7,21 @@
 
 namespace piper_sapi {
 
+// How long a connect waits for the voice host's HELLO_OK: a host's first start includes its model load (slow disks,
+// antivirus scans). The engine's Speak and the settings window's voice check wait the same.
+constexpr DWORD kHostConnectTimeoutMs = 30000;
+
+// The image path Windows reports for `process` (QueryFullProcessImageNameW; the handle needs
+// PROCESS_QUERY_LIMITED_INFORMATION); empty when it cannot be read.
+std::wstring process_image(HANDLE process);
+// True when `image`, a path Windows reported for a process, names `expected_exe`: the same path, case-insensitively,
+// once both went through GetFullPathNameW (a string operation), or the final path of `expected_exe` (8.3 names,
+// junctions and subst drives resolved; GetFinalPathNameByHandleW). Only `expected_exe` is ever opened, never `image`:
+// the process at the other end of a pipe chooses its own image, and opening a path on another machine would make this
+// process log on there with its user's credentials. An `image` that starts with \\ never matches (Piper TTS installs
+// on a local drive).
+bool is_image_of(const std::wstring& image, const std::wstring& expected_exe);
+
 struct HostLocation {
     std::wstring host_exe;        // ...\bin\PiperSapiHost.exe
     std::wstring voices_dir;      // folder holding <voice_id>.onnx and .onnx.json
@@ -22,8 +37,10 @@ public:
     enum class ConnectResult { Ok, Aborted, Timeout, HostFailed };
     // Connects to the voice's pipe, starting PiperSapiHost.exe when nothing listens, then performs the
     // HELLO handshake. should_abort is polled every 50 ms. HostFailed carries the host's message in `error`. The
-    // process at the other end must run where.host_exe; anything else gets no HELLO and the connect fails with
-    // "another program answered on the voice pipe". The pipe is opened for identification only (SECURITY_SQOS_PRESENT).
+    // process at the other end must run where.host_exe (is_image_of); anything else gets no HELLO and the connect fails
+    // with "another program answered on the voice pipe (process <id>, <image>)". The pipe is opened for identification
+    // only (SECURITY_SQOS_PRESENT). Without this process's user SID there is no pipe name: HostFailed, "cannot determine
+    // the current user".
     ConnectResult connect(const HostLocation& where, DWORD timeout_ms, const std::function<bool()>& should_abort, std::wstring& error);
     bool connected() const { return pipe_.valid(); }
     const proto::HelloOk& info() const { return info_; }

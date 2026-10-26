@@ -30,7 +30,6 @@ namespace {
 constexpr size_t kMaxPieceWeight = 200;      // no piece weighs more than 200 characters
 constexpr size_t kSliceSamples = 2205;       // 100 ms at 22050 Hz: the most one Write carries
 constexpr size_t kWindow = 2;                // SYNTH requests in flight
-constexpr DWORD kConnectTimeoutMs = 30000;   // a host's first start includes its model load (slow disks, antivirus scans)
 constexpr DWORD kDrainMs = 250;              // at the end: how long cancelled requests may take to answer
 constexpr DWORD kPieceTimeoutMs = 90000;     // a host that is alive but has not finished a piece by then counts as lost
 
@@ -339,7 +338,7 @@ HRESULT SpeakSession::connect() {
     where.espeak_data = join_path(paths_.install_dir, L"espeak-ng-data");
     where.voice_id = voice_id_;
     std::wstring error;
-    switch (client.connect(where, kConnectTimeoutMs, [this] { return aborted(); }, error)) {
+    switch (client.connect(where, kHostConnectTimeoutMs, [this] { return aborted(); }, error)) {
     case HostClient::ConnectResult::Ok:
         engine_.client_voice() = voice_id_;
         return S_OK;

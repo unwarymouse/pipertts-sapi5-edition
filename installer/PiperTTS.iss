@@ -130,6 +130,10 @@ Filename: "{app}\bin\PiperVoiceSettings.exe"; Description: "Open Piper TTS Voice
 [UninstallRun]
 Filename: "{app}\bin\PiperSapiHost.exe"; Parameters: "--shutdown-all --voices-dir ""{commonappdata}\Piper TTS\voices"""; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "StopPiperHosts"
 
+[InstallDelete]
+; An upgrade drops the older versions' source zips; [Files] then installs this version's.
+Type: files; Name: "{app}\source\PiperTTS-Source-*.zip"
+
 [UninstallDelete]
 Type: dirifempty; Name: "{commonappdata}\Piper TTS\voices"
 Type: dirifempty; Name: "{commonappdata}\Piper TTS"
