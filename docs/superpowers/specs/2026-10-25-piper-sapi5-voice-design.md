@@ -407,8 +407,8 @@ offset into the fragment's text for the events.
 
 Between the sentence splitter and the host, the engine rewrites what each piece *says* without
 touching the original text that events refer to (word and sentence events keep their original-text
-offsets; the spoken text may be longer or shorter). Order: web links → symbol runs (1.1) → lexicon
-replacements → swear filter → numbers. Rules live in a per-user JSON file, `%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by
+offsets; the spoken text may be longer or shorter). Order: web links → symbol runs (1.1) → repeated
+letters (1.2) → lexicon replacements → swear filter → long words (1.2) → numbers. Rules live in a per-user JSON file, `%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by
 the settings window and re-read by the engine when its modification time changes:
 
 ```json
@@ -417,7 +417,10 @@ the settings window and re-read by the engine when its modification time changes
   "censor": { "enabled": true, "replacement": "bleep", "words": ["..."] },
   "links": "site",
   "numbers": true,
-  "symbols": true }
+  "symbols": true,
+  "repeated_letters": true,
+  "long_words": true,
+  "long_word_limit": 20 }
 ```
 
 - **Replacements**: case-insensitive; `whole_word` (default true) matches at word boundaries, else
@@ -458,6 +461,27 @@ the settings window and re-read by the engine when its modification time changes
   or swear-list entry written with four or more symbols in a row cannot match while the rule is on (write
   the shortened form, or untick the box); links read in full are shortened like any other text; some
   Indic spacing marks and invisible format characters still count as symbols of their own (ledger).
+- **Repeated letters** (1.2, user request 2026-10-26, approved design; on by default, `"repeated_letters": true`,
+  check box "Shorten runs of the same letter to three" on the Speech text tab): a run of more than three of
+  the same letter, compared case-insensitively, each letter with its extenders as in the symbol rule, is cut
+  to its first three: `wwww` → `www`, `aaaaaaaaaaaaaaaaaaaaaaaaa` → `aaa`, `soooooo` → `sooo`, `AAAAAaaaa` →
+  `AAA`, `Hellooooo!!!!!` → `Hellooo!!!` (the symbol rule cuts the `!`s). Runs of three or fewer are untouched
+  (`Schifffahrt`), as are digits (place value) and symbols (their own rule). Letters are what the symbol
+  rule calls letters. Language-neutral. Applied right after the symbol rule, before replacements.
+- **Long words** (1.2, user request 2026-10-26, approved design; on by default, `"long_words": true` with
+  `"long_word_limit": 20`, 10 to 100; check box "Skip long words" and the number box "longer than … characters"
+  on the Speech text tab, the number box enabled only while the box is ticked): a word, i.e. a maximal run
+  of letters and digits (each with its extenders; no whitespace or other character inside), of more
+  characters than the limit is removed together with one adjacent whitespace character (the one before it,
+  else the one after), as "Skip links" removes a link: `my key is laksjdhasd090a980sadasda ok` → `my key is
+  ok`. Exactly the limit stays; hyphens, apostrophes and underscores split words, so `state-of-the-art`
+  is untouched; `antidisestablishmentarianism` (28) is skipped at 20, so users of languages with long
+  compounds raise the limit or untick the box. Applied after the replacements and the swear filter, so a
+  replacement whose "Instead of" is a long word still rescues it (its "Say" text is spoken), and before
+  the number rule (a digit run longer than the limit is skipped, not read digit by digit). A piece left
+  empty is silent, as with skipped links. Both 1.2 rules continue across the splitter's hard cuts like the
+  symbol rule: the carried state holds the symbol run, the current letter with its run, and the current
+  word's length, so a 300-letter run gives three letters once and a token cut in two stays skipped.
 - **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
