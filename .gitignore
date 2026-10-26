@@ -7,6 +7,7 @@ downloads/
 build/
 out/
 dist/*.exe
+dist/*.zip
 *.user
 .vs/
 # Portable Inno Setup unpacked by build.py fetch

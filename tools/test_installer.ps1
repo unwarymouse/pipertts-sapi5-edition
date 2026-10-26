@@ -1,17 +1,21 @@
 #Requires -RunAsAdministrator
-# Silent install -> files, registry, ACL checks -> speech from 64-bit and 32-bit PowerShell -> silent uninstall ->
-# cleanup checks; then a second install/uninstall showing that a voice the user added survives the uninstall.
+# Silent install -> files, registry, ACL checks -> speech from 64-bit and 32-bit PowerShell -> the same setup again
+# (a repair) while a host from the install folder runs -> silent uninstall -> cleanup checks; then a second
+# install/uninstall showing that a voice the user added survives the uninstall.
 # Run from an elevated 64-bit PowerShell after `python build.py stage` and `python build.py installer`:
-#     powershell -ExecutionPolicy Bypass -File tools\test_installer.ps1 [-Setup <path to PiperTTS-Setup-x.y.z.exe>]
+#     powershell -ExecutionPolicy Bypass -File tools\test_installer.ps1 [-Setup <path to PiperTTS-Setup-x.y.z.exe>] [-Force]
 # A dev registration (python build.py register-dev) is removed for the test and put back at the end. Programs are
-# never closed: a file in use (by NVDA, say) stays where it is, and the checks below fail on it.
-param([string]$Setup = "")
+# never closed: a file in use (by NVDA, say) stays where it is, and the checks below fail on it. An installed
+# Piper TTS stops the test (exit code 3): it would be installed over and then uninstalled, unless -Force is given.
+param([string]$Setup = "", [switch]$Force)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $version = (Get-Content "$root\VERSION" -Raw).Trim()
 if (-not $Setup) { $Setup = "$root\dist\PiperTTS-Setup-$version.exe" }
 if (-not (Test-Path $Setup)) { throw "installer not found: $Setup" }
 if (-not [Environment]::Is64BitProcess) { throw "run this from 64-bit PowerShell" }
+$uninstKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{44A89756-09F7-42AD-8D7F-9EB08FBB32F2}_is1'
+if ((Test-Path $uninstKey) -and -not $Force) { Write-Host "Piper TTS is installed; uninstall it first or pass -Force"; exit 3 }
 $fail = 0
 function Check($ok, $what) { if ($ok) { Write-Host "  ok   $what" } else { Write-Host "  FAIL $what"; $script:fail++ } }
 function Reg([string]$path, [string]$name) { try { (Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction Stop).$name } catch { $null } }
@@ -29,6 +33,21 @@ function UsersMayModify([string]$dir) {   # BUILTIN\Users by SID, so the check h
     $false
 }
 function OurHosts { @(Get-Process PiperSapiHost -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" }) }
+function PendingForApp {   # entries under the install folder that Windows renames or deletes at the next restart
+    @(Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations' | Where-Object { $_ -and $_.IndexOf($app, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+}
+function CheckStage {   # the stage, file by file (voices\ goes to ProgramData), and nothing else
+    if (-not (Test-Path $stage)) { Write-Host "  (no ${stage}: the file-by-file comparison is skipped)"; return }
+    $staged = @(Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -notlike '*.old' })
+    $differ = @($staged | Where-Object {
+        $rel = $_.FullName.Substring($stage.Length + 1)
+        $dest = if ($rel -like 'voices\*') { Join-Path $voices $rel.Substring(7) } else { Join-Path $app $rel }
+        -not (Test-Path -LiteralPath $dest) -or (Get-Item -LiteralPath $dest).Length -ne $_.Length
+    } | ForEach-Object { $_.FullName.Substring($stage.Length + 1) })
+    Check ($differ.Count -eq 0) "all $($staged.Count) staged files installed, same sizes$(if ($differ) { ': not so for ' + ($differ -join ', ') })"
+    $extra = @(Get-ChildItem $app -Recurse -File | Where-Object { $_.Name -notlike 'unins*' -and -not (Test-Path -LiteralPath (Join-Path $stage $_.FullName.Substring($app.Length + 1))) } | ForEach-Object { $_.FullName.Substring($app.Length + 1) })
+    Check ($extra.Count -eq 0) "nothing installed that the stage lacks$(if ($extra) { ': ' + ($extra -join ', ') })"
+}
 function Install([string]$log) {
     # /NOCLOSEAPPLICATIONS: Setup must never close a program holding one of its files (NVDA holding PiperSapi.dll)
     $p = Start-Process -FilePath $Setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS', "/LOG=`"$log`"" -Wait -PassThru
@@ -51,7 +70,6 @@ $token32 = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Speech\Voices\Tokens\PiperTTS'
 $clsid = '{D845E8A9-1AB1-43D1-911B-81B81F7BCD0F}'
 $com64 = "Registry::HKEY_CLASSES_ROOT\CLSID\$clsid"
 $com32 = "Registry::HKEY_CLASSES_ROOT\WOW6432Node\CLSID\$clsid"
-$uninstKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{44A89756-09F7-42AD-8D7F-9EB08FBB32F2}_is1'
 $bundled = 'en_GB-northern_english_male-medium'
 $app = Join-Path $env:ProgramFiles 'Piper TTS'          # the default; the Apps & Features entry says where it went
 $data = Join-Path $env:ProgramData 'Piper TTS'
@@ -61,7 +79,7 @@ $stage = "$root\dist\stage"
 $userKey = 'HKCU:\Software\Piper TTS'
 $ps32 = "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe"
 $ps64 = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
-$logs = "$env:TEMP\piper-install.log", "$env:TEMP\piper-uninstall.log", "$env:TEMP\piper-install-2.log", "$env:TEMP\piper-uninstall-2.log"
+$logs = "$env:TEMP\piper-install.log", "$env:TEMP\piper-uninstall.log", "$env:TEMP\piper-install-2.log", "$env:TEMP\piper-uninstall-2.log", "$env:TEMP\piper-repair.log"
 $speak = { param($wav) Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $names = $s.GetInstalledVoices() | % { $_.VoiceInfo.Name }; if ($names -notcontains 'Piper TTS') { Write-Output 'MISSING'; exit 0 }; $s.SelectVoice('Piper TTS'); $s.SetOutputToWaveFile($wav); $s.Speak('The installer test is speaking through Piper TTS.'); $s.Dispose(); Write-Output 'SPOKE' }
 $speakSrc = $speak.ToString()
 $devRemoved = $false
@@ -95,17 +113,7 @@ try {
     if ($location) { $app = $location.TrimEnd('\') }
     foreach ($f in 'bin\x64\PiperSapi.dll','bin\x86\PiperSapi.dll','bin\PiperSapiHost.exe','bin\PiperVoiceSettings.exe','bin\piper.dll','bin\onnxruntime.dll','bin\msvcp140.dll','bin\vcruntime140_1.dll','espeak-ng-data\phontab','LICENSES\GPL-3.0.txt') { Check (Test-Path "$app\$f") "installed $f" }
     Check (Test-Path "$voices\$bundled.onnx") "bundled voice in ProgramData"
-    if (Test-Path $stage) {   # the stage, file by file (voices\ goes to ProgramData), and nothing else
-        $staged = @(Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -notlike '*.old' })
-        $differ = @($staged | Where-Object {
-            $rel = $_.FullName.Substring($stage.Length + 1)
-            $dest = if ($rel -like 'voices\*') { Join-Path $voices $rel.Substring(7) } else { Join-Path $app $rel }
-            -not (Test-Path -LiteralPath $dest) -or (Get-Item -LiteralPath $dest).Length -ne $_.Length
-        } | ForEach-Object { $_.FullName.Substring($stage.Length + 1) })
-        Check ($differ.Count -eq 0) "all $($staged.Count) staged files installed, same sizes$(if ($differ) { ': not so for ' + ($differ -join ', ') })"
-        $extra = @(Get-ChildItem $app -Recurse -File | Where-Object { $_.Name -notlike 'unins*' -and -not (Test-Path -LiteralPath (Join-Path $stage $_.FullName.Substring($app.Length + 1))) } | ForEach-Object { $_.FullName.Substring($app.Length + 1) })
-        Check ($extra.Count -eq 0) "nothing installed that the stage lacks$(if ($extra) { ': ' + ($extra -join ', ') })"
-    } else { Write-Host "  (no ${stage}: the file-by-file comparison is skipped)" }
+    CheckStage
     Check (@(Get-ChildItem $app -Recurse -File -Filter '*.old' -ErrorAction SilentlyContinue).Count -eq 0) "no retired *.old file installed"
     Check ((Reg $token64 'CLSID') -eq $clsid) "64-bit token"
     Check ((Reg $token32 'CLSID') -eq $clsid) "32-bit token"
@@ -130,7 +138,20 @@ try {
     $running = @(Get-Process PiperSapiHost -ErrorAction SilentlyContinue | ForEach-Object { $_.Path })
     Check ((OurHosts).Count -gt 0) "a host process from $app\bin is running (running: $(if ($running) { $running -join ', ' } else { 'none' }))"
 
-    Write-Host "3. silent uninstall"
+    Write-Host "3. repair: the same setup again while that host runs"
+    $pendingBefore = PendingForApp
+    $code = Install $logs[4]
+    Check ($code -eq 0) "setup exit code 0 (got $code)"
+    CheckStage
+    Check ((OurHosts).Count -eq 0) "Setup stopped the host before replacing its files"
+    $pendingNew = @(PendingForApp | Where-Object { $pendingBefore -notcontains $_ })
+    Check ($pendingNew.Count -eq 0) "nothing left to replace at the next restart$(if ($pendingNew) { ': ' + ($pendingNew -join ', ') })"
+    Remove-Item $w64 -ErrorAction SilentlyContinue   # speech again, which also leaves a host for the uninstall to stop
+    $r64 = & $ps64 -NoProfile -Command "& { $speakSrc } '$w64'"
+    Check (($r64 -join '') -match 'SPOKE' -and (Test-Path $w64) -and (Get-Item $w64).Length -gt 100000) "64-bit host spoke after the repair ($r64)"
+    Check ((OurHosts).Count -gt 0) "a host process from $app\bin is running again"
+
+    Write-Host "4. silent uninstall"
     $code = Uninstall $logs[1]
     Check ($code -eq 0) "uninstaller exit code 0 (got $code)"
     Check (-not (Test-Path $token64)) "64-bit token removed"
@@ -148,7 +169,7 @@ try {
     else { Check (@($userVoices | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0) "the $($userVoices.Count) voice files the user had are still there" }
     if (-not $dataExisted) { Check (-not (Test-Path $data)) "ProgramData\Piper TTS is gone" }
 
-    Write-Host "4. a voice the user added survives the uninstall"
+    Write-Host "5. a voice the user added survives the uninstall"
     $code = Install $logs[2]
     Check ($code -eq 0) "setup exit code 0 (got $code)"
     foreach ($f in $fake) { Set-Content -LiteralPath $f -Value 'installer test' }

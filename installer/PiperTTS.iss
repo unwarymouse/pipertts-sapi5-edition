@@ -43,8 +43,11 @@ InfoBeforeFile=info-before.txt
 SetupIconFile=piper.ico
 UninstallDisplayIcon={app}\bin\PiperVoiceSettings.exe
 UninstallDisplayName={#MyAppName}
+; Setup may close the host and the Settings window, never a SAPI program (a screen reader) because it holds
+; PiperSapi.dll: that DLL is replaced at the next restart instead (restartreplace).
 CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.dll
+CloseApplicationsFilterExcludes=PiperSapi.dll
 RestartApplications=no
 
 [Languages]
@@ -54,26 +57,30 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "defaultvoice"; Description: "Make Piper TTS my default Windows voice"; Flags: unchecked
 
 [Dirs]
-Name: "{commonappdata}\Piper TTS"; Permissions: users-modify
+; Users may add voices: Modify on the voices folder only (PrepareToInstall refuses links at either path).
+Name: "{commonappdata}\Piper TTS"
 Name: "{commonappdata}\Piper TTS\voices"; Permissions: users-modify
 
 [Files]
 Source: "{#StageDir}\bin\x64\PiperSapi.dll"; DestDir: "{app}\bin\x64"; Flags: ignoreversion regserver 64bit restartreplace uninsrestartdelete
 Source: "{#StageDir}\bin\x86\PiperSapi.dll"; DestDir: "{app}\bin\x86"; Flags: ignoreversion regserver 32bit restartreplace uninsrestartdelete
-Source: "{#StageDir}\bin\PiperSapiHost.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#StageDir}\bin\PiperVoiceSettings.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#StageDir}\bin\piper.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#StageDir}\bin\onnxruntime.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#StageDir}\bin\onnxruntime_providers_shared.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#StageDir}\bin\msvcp140.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#StageDir}\bin\msvcp140_1.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#StageDir}\bin\vcruntime140.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#StageDir}\bin\vcruntime140_1.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
+; The host's files: a host that a SAPI program starts again between the shutdown in CurStepChanged and the copy (or
+; the uninstaller's delete) holds them, so they too are replaced or deleted at the next restart instead of failing.
+Source: "{#StageDir}\bin\PiperSapiHost.exe"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\bin\PiperVoiceSettings.exe"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\bin\piper.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\bin\onnxruntime.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\bin\onnxruntime_providers_shared.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\bin\msvcp140.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\bin\msvcp140_1.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\bin\vcruntime140.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\bin\vcruntime140_1.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\espeak-ng-data\*"; Excludes: "*.old"; DestDir: "{app}\espeak-ng-data"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\LICENSES\*"; Excludes: "*.old"; DestDir: "{app}\LICENSES"; Flags: ignoreversion
-Source: "{#StageDir}\voices\{#BundledVoice}.onnx"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion
-Source: "{#StageDir}\voices\{#BundledVoice}.onnx.json"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion
-Source: "{#StageDir}\voices\{#BundledVoice}.MODEL_CARD"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion
+; comparetimestamp: a newer copy of the bundled voice that the user put there is kept.
+Source: "{#StageDir}\voices\{#BundledVoice}.onnx"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp
+Source: "{#StageDir}\voices\{#BundledVoice}.onnx.json"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp
+Source: "{#StageDir}\voices\{#BundledVoice}.MODEL_CARD"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp
 
 [Registry]
 Root: HKLM64; Subkey: "{#TokenKey}"; Flags: uninsdeletekey
@@ -114,21 +121,85 @@ Filename: "{app}\bin\PiperVoiceSettings.exe"; Parameters: "--set-default"; Flags
 Filename: "{app}\bin\PiperVoiceSettings.exe"; Description: "Open Piper TTS Voice Settings"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [UninstallRun]
-Filename: "{app}\bin\PiperSapiHost.exe"; Parameters: "--shutdown-all --voices-dir ""{commonappdata}\Piper TTS\voices"""; Flags: runhidden waituntilterminated; RunOnceId: "StopPiperHosts"
+Filename: "{app}\bin\PiperSapiHost.exe"; Parameters: "--shutdown-all --voices-dir ""{commonappdata}\Piper TTS\voices"""; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "StopPiperHosts"
 
 [UninstallDelete]
 Type: dirifempty; Name: "{commonappdata}\Piper TTS\voices"
 Type: dirifempty; Name: "{commonappdata}\Piper TTS"
 
 [Code]
+const
+  WM_CLOSE = $0010;   { FILE_ATTRIBUTE_REPARSE_POINT ($400) is predefined }
+  SettingsWindowTitle = 'Piper TTS Voice Settings';
+
 var
   ResultCode: Integer;
 
+function GetFileAttributesW(lpFileName: String): DWORD;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+{ True when Path exists and is a junction or a symbolic link (one whose target is gone included). }
+function IsLink(const Path: String): Boolean;
+var
+  Attributes: DWORD;
+begin
+  Attributes := GetFileAttributesW(Path);
+  Result := (Attributes <> $FFFFFFFF) and ((Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0);
+end;
+
+function LinkMessage(const Folder: String): String;
+begin
+  Result := 'The folder ' + Folder + ' is a link, which Piper TTS cannot use. Remove it and run Setup again.';
+end;
+
+{ Runs before [Dirs]. Any user may create folders in ProgramData: a link made at either path would carry the voices
+  folder's Users Modify (and the voice files) to wherever it points. A non-empty result stops Setup (exit code 7). }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Data: String;
+begin
+  Data := ExpandConstant('{commonappdata}\Piper TTS');
+  if IsLink(Data) then
+    Result := LinkMessage(Data)
+  else if IsLink(Data + '\voices') then
+    Result := LinkMessage(Data + '\voices')
+  else
+    Result := '';
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  { On an upgrade, stop the running hosts so piper.dll and the host exe can be replaced. }
+  { On an upgrade, stop the running hosts so piper.dll and the host exe can be replaced (it waits for them to exit). }
   if (CurStep = ssInstall) and FileExists(ExpandConstant('{app}\bin\PiperSapiHost.exe')) then
     Exec(ExpandConstant('{app}\bin\PiperSapiHost.exe'),
          '--shutdown-all --voices-dir "' + ExpandConstant('{commonappdata}\Piper TTS\voices') + '"',
          '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+{ The Settings window runs from bin: close it, as its Cancel button would (nothing is saved), so that its exe can be
+  deleted. A window still there after 3 s only keeps the exe until the next restart (uninsrestartdelete). }
+function InitializeUninstall(): Boolean;
+var
+  Wnd, Posted: HWND;
+  Waited: Integer;
+begin
+  Posted := 0;
+  Waited := 0;
+  Wnd := FindWindowByWindowName(SettingsWindowTitle);
+  while (Wnd <> 0) and (Waited < 3000) do begin
+    if Wnd <> Posted then begin   { once per window: a second one open is closed too }
+      PostMessage(Wnd, WM_CLOSE, 0, 0);
+      Posted := Wnd;
+    end;
+    Sleep(100);
+    Waited := Waited + 100;
+    Wnd := FindWindowByWindowName(SettingsWindowTitle);
+  end;
+  if Posted <> 0 then begin
+    if Wnd = 0 then
+      Log('The Piper TTS Voice Settings window was closed.')
+    else
+      Log('The Piper TTS Voice Settings window is still open: its exe is deleted at the next restart.');
+  end;
+  Result := True;
 end;

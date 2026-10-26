@@ -55,7 +55,9 @@ bool parse_args(int argc, wchar_t** argv, Args& a) {
     return true;
 }
 
-// SHUTDOWN to the host on `pipe_name`, if one listens, and a short wait for its DONE. Never starts a host.
+// SHUTDOWN to the host on `pipe_name`, if one listens, a short wait for its DONE, then up to 5 s for the host process
+// to exit, so that the files it held (its exe, piper.dll, the model) can be replaced or deleted once this returns
+// (Setup, the uninstaller and the Settings window rely on that). Never starts a host.
 void send_shutdown_to(const std::wstring& pipe_name) {
     HANDLE h = INVALID_HANDLE_VALUE;
     for (int attempt = 0; attempt < 10; ++attempt) {   // busy: the host is between two pipe instances
@@ -64,9 +66,21 @@ void send_shutdown_to(const std::wstring& pipe_name) {
         WaitNamedPipeW(pipe_name.c_str(), 100);
     }
     if (h == INVALID_HANDLE_VALUE) return;
-    PipeStream s(h);
-    proto::Frame f;
-    if (s.write_frame(proto::MsgType::Shutdown, {})) s.read_frame(f, 3000);
+    // The host's process, opened before the SHUTDOWN so that its id cannot name another process by the time it is
+    // waited on. Without it (no rights, say) this only waits for the DONE, as before.
+    ULONG server_pid = 0;
+    const HANDLE server = GetNamedPipeServerProcessId(h, &server_pid) ? OpenProcess(SYNCHRONIZE, FALSE, server_pid) : nullptr;
+    bool done = false;
+    {
+        PipeStream s(h);
+        proto::Frame f;
+        done = s.write_frame(proto::MsgType::Shutdown, {}) && s.read_frame(f, 3000) == PipeStream::ReadStatus::Ok &&
+               f.type == proto::MsgType::Done;
+    }   // this end of the pipe is closed before the wait
+    if (server) {
+        if (done) WaitForSingleObject(server, 5000);
+        CloseHandle(server);
+    }
 }
 
 void shutdown_all(const std::wstring& voices_dir) {

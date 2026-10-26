@@ -6,11 +6,12 @@
     python build.py build [--debug]        configure + build build/x64 and build/x86 (Ninja + MSVC from Visual Studio)
     python build.py test [--sapi]          unit tests (x64 + x86) and the host test; --sapi adds the SAPI smoke (after register-dev)
     python build.py stage                  dist/stage in the install layout
-    python build.py installer              dist/PiperTTS-Setup-<version>.exe
+    python build.py installer              dist/PiperTTS-Setup-<version>.exe, then source-zip
+    python build.py source-zip             dist/PiperTTS-Source-<version>.zip: the committed sources (git archive HEAD)
     python build.py register-dev           (elevated) COM-register the staged DLLs + a token pointing at dist/stage and voices/
                                            (refuses while the installed product owns the token)
     python build.py unregister-dev         (elevated) undo register-dev (only a token that points at dist/stage)
-    python build.py all                    libpiper (if missing), build, test, stage, installer
+    python build.py all                    libpiper (if missing), build, test, stage, installer, source-zip
 """
 from __future__ import annotations
 
@@ -290,12 +291,28 @@ def cmd_stage(args):
     print(f"staged into {STAGE}")
 
 
-def cmd_installer(args):
+def _compile_installer():
     if not ISCC.exists():
         sys.exit("tools/innosetup/ISCC.exe missing: run `python build.py fetch`")
     DIST.mkdir(exist_ok=True)
     run([ISCC, f"/DMyAppVersion={VERSION}", f"/DStageDir={STAGE}", f"/DOutputDir={DIST}", ROOT / "installer" / "PiperTTS.iss"])
     print(f"installer: {DIST / f'PiperTTS-Setup-{VERSION}.exe'}")
+
+
+def cmd_source_zip(args):
+    """dist/PiperTTS-Source-<version>.zip, the source that goes beside every binary release (LICENSES/README.txt says
+    so): the files git tracks, as committed at HEAD."""
+    DIST.mkdir(exist_ok=True)
+    out = DIST / f"PiperTTS-Source-{VERSION}.zip"
+    run(["git", "archive", "--format=zip", "-o", out, "HEAD"], cwd=ROOT)
+    if subprocess.call(["git", "diff", "--quiet", "HEAD"], cwd=str(ROOT), stderr=subprocess.DEVNULL) != 0:
+        print("  note: the working tree has uncommitted changes, which are not in the source zip")
+    print(f"source zip: {out} ({out.stat().st_size:,} bytes)")
+
+
+def cmd_installer(args):
+    _compile_installer()
+    cmd_source_zip(args)
 
 
 def _write_token(view_flag: int, install_dir: str, voices_dir: str):
@@ -398,7 +415,8 @@ def cmd_all(args):
     cmd_build(args)
     cmd_test(args)
     cmd_stage(args)
-    cmd_installer(args)
+    _compile_installer()
+    cmd_source_zip(args)
 
 
 def main():
@@ -416,6 +434,7 @@ def main():
     t.set_defaults(fn=cmd_test)
     sub.add_parser("stage").set_defaults(fn=cmd_stage)
     sub.add_parser("installer").set_defaults(fn=cmd_installer)
+    sub.add_parser("source-zip").set_defaults(fn=cmd_source_zip)
     sub.add_parser("register-dev").set_defaults(fn=cmd_register_dev)
     sub.add_parser("unregister-dev").set_defaults(fn=cmd_unregister_dev)
     a = sub.add_parser("all")

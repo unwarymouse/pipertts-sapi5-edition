@@ -1,10 +1,16 @@
 Piper TTS, SAPI 5 edition - third-party components
 
 This product is distributed under the GNU General Public License v3 (GPL-3.0.txt) because it links
-libpiper from OHF-Voice/piper1-gpl (piper1-gpl-LICENSE.txt), which embeds eSpeak NG (espeak-ng-COPYING.txt).
+libpiper from OHF-Voice/piper1-gpl (piper1-gpl-LICENSE.txt), which embeds eSpeak NG (espeak-ng-COPYING.txt;
+the Unicode data tables built into eSpeak NG come under espeak-ng-COPYING.UCD.txt, and its licence files
+for other parts of its source are espeak-ng-COPYING.APACHE.txt and espeak-ng-COPYING.BSD2.txt).
 It ships Microsoft's ONNX Runtime (onnxruntime-LICENSE.txt, MIT; the third-party components built into
 onnxruntime.dll are listed in onnxruntime-ThirdPartyNotices.txt) and uses nlohmann/json
-(nlohmann-json-LICENSE.txt, MIT). Source code: see README.md in the repository.
+(nlohmann-json-LICENSE.txt, MIT).
+
+Source code: the Piper TTS SAPI 5 edition repository (folder pipertts-sapi5-edition), distributed with every
+binary release as PiperTTS-Source-<version>.zip beside the installer; a public repository address will be
+added here when one exists.
 
 The bundled voice "Northern English Male" (en_GB-northern_english_male-medium) is distributed with its
 model card (voice-en_GB-northern_english_male-medium-MODEL_CARD.txt); its training data is licensed
