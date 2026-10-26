@@ -298,6 +298,39 @@ removing a voice sends `SHUTDOWN` to that voice's host first.
 Command line: `--parent <hwnd>` (owner window; modal behaviour for `DisplayUI`), `--voices-dir`,
 `--install-dir` (dev overrides; otherwise read from the token through SAPI).
 
+### 3.3a Dark theme for the settings window (1.1, user request 2026-10-26)
+
+The settings window (every dialog of `PiperVoiceSettings.exe`: main, both pages, Get more voices,
+Replacement, Swear words) follows the Windows app mode with no setting of its own:
+
+- **Decision**: dark when `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+  `AppsUseLightTheme` is 0; light otherwise; **never** when a High Contrast theme is active
+  (`SystemParametersInfo(SPI_GETHIGHCONTRAST)`), because the user's high-contrast colours must win.
+  Live switching: `WM_SETTINGCHANGE` with `ImmersiveColorSet` re-evaluates and repaints. A command-line
+  override `--theme light|dark|auto` (default auto) exists for tests and for users who want to force one.
+- **Title bar**: `DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)` (attribute 20, falling back to 19
+  on builds before 19041).
+- **Dark mode plumbing**: the uxtheme functions Windows uses for its own apps, resolved by ordinal at run
+  time and guarded by a build check (≥ 18362) and null checks: `SetPreferredAppMode(AllowDark)` (135),
+  `AllowDarkModeForWindow` (133), `RefreshImmersiveColorPolicyState` (104), `FlushMenuThemes` (136). When
+  any is missing the window still paints dark through the messages below but some control chrome stays
+  light; nothing fails.
+- **Painting** (one module, `theme.*`, used by every dialog procedure): `WM_CTLCOLORDLG`, `WM_CTLCOLORSTATIC`,
+  `WM_CTLCOLORBTN`, `WM_CTLCOLOREDIT`, `WM_CTLCOLORLISTBOX` return the palette's brushes and set text
+  colours; `SetWindowTheme` per control class: buttons and check boxes `DarkMode_Explorer`, edit boxes and
+  scroll bars `DarkMode_Explorer`, drop-down combo boxes `DarkMode_CFD`, list views `DarkMode_Explorer` with
+  `LVM_SETBKCOLOR`/`LVM_SETTEXTCOLOR`/`LVM_SETTEXTBKCOLOR` and their header `DarkMode_ItemsView` plus
+  `NM_CUSTOMDRAW` for the header text; group boxes get theming switched off (`SetWindowTheme(h, L"", L"")`)
+  so their caption takes the `WM_CTLCOLORSTATIC` text colour; progress bars switch theming off and use
+  `PBM_SETBKCOLOR`/`PBM_SETBARCOLOR`; trackbars are painted through `NM_CUSTOMDRAW` (channel and thumb in
+  palette colours, focus rectangle kept); the tab control uses `TCS_OWNERDRAWFIXED` items drawn by
+  `WM_DRAWITEM` (the item text stays in the control, so screen readers read it unchanged) over a dark
+  pane. Message boxes keep the system look.
+- **Palette** (fixed): window `#202020`, controls `#2B2B2B`, borders `#3C3C3C`, text `#F0F0F0`, disabled
+  text `#9A9A9A`, selection `#0A5BBF` on white text, slider channel `#3C3C3C`, thumb `#C8C8C8`.
+- **Accessibility unchanged**: every control stays a standard control with the same names, roles, values
+  and keyboard behaviour; contrast of text on backgrounds ≥ 7:1.
+
 ### 3.4 Speak: from SAPI fragments to audio
 
 ```
