@@ -426,6 +426,13 @@ the settings window and re-read by the engine when its modification time changes
   `1,000` → "one zero zero zero"); a decimal part is always digit by digit after "point" (`3.14` → "three
   point one four"). Digit runs glued to letters (`x86`, `MP3`), times (`10:30`), ordinals (`1st`) and
   dates with slashes are left to espeak-ng.
+- **Symbol runs** (1.1, user request 2026-10-26; on by default, `"symbols": true` in `lexicon.json`,
+  check box "Shorten runs of symbols to three characters" on the Speech text tab): a run of consecutive
+  characters that are neither letters, digits nor whitespace and that is longer than three characters is
+  cut to its first three: `!@$@$!@!@%$` → `!@$`, `Wow!!!!!! Really???` → `Wow!!! Really???`, `........` →
+  `...`, `<<<<>>>>` → `<<<`; runs of three or fewer are untouched; whitespace ends a run; a surrogate pair
+  (emoji) counts as one character. Applied right after the web-link step, before replacements, so a
+  replacement can still target the shortened text. Language-neutral.
 - **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
