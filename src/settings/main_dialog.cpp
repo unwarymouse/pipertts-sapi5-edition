@@ -9,6 +9,7 @@
 #include <UIAutomation.h>
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <initializer_list>
 #include <iterator>
 #include <string>
@@ -643,6 +644,117 @@ std::pair<UINT, COLORREF> background_of(HWND dialog) {
     return {info.lbStyle, info.lbStyle == BS_SOLID ? info.lbColor : CLR_INVALID};
 }
 
+// A window's client area and its children as WM_PRINT draws them, the window hidden or not, into a top-down 32-bit
+// bitmap the size of the window (WM_PRINT puts the client area where it lies in the window, also without the frame):
+// how the self-test sees what the theme's painters paint. Coordinates are the window's, from its top left corner.
+class Capture {
+public:
+    explicit Capture(HWND window) {
+        GetWindowRect(window, &frame_);
+        width_ = frame_.right - frame_.left;
+        height_ = frame_.bottom - frame_.top;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof info.bmiHeader;
+        info.bmiHeader.biWidth = width_;
+        info.bmiHeader.biHeight = -height_;   // top-down: row 0 first
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        const HDC screen = GetDC(nullptr);
+        dc_ = CreateCompatibleDC(screen);
+        void* bits = nullptr;
+        bitmap_ = width_ > 0 && height_ > 0 ? CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+        ReleaseDC(nullptr, screen);
+        if (!dc_ || !bitmap_) return;
+        old_ = SelectObject(dc_, bitmap_);
+        SendMessageW(window, WM_PRINT, reinterpret_cast<WPARAM>(dc_), PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND);
+        GdiFlush();
+        bits_ = static_cast<const DWORD*>(bits);
+    }
+    Capture(const Capture&) = delete;
+    Capture& operator=(const Capture&) = delete;
+    ~Capture() {
+        if (old_) SelectObject(dc_, old_);
+        if (bitmap_) DeleteObject(bitmap_);
+        if (dc_) DeleteDC(dc_);
+    }
+    // The colour at (x, y); CLR_INVALID outside the bitmap.
+    COLORREF at(int x, int y) const {
+        if (!bits_ || x < 0 || y < 0 || x >= width_ || y >= height_) return CLR_INVALID;
+        const DWORD pixel = bits_[static_cast<size_t>(y) * static_cast<size_t>(width_) + static_cast<size_t>(x)];
+        return RGB((pixel >> 16) & 0xFF, (pixel >> 8) & 0xFF, pixel & 0xFF);
+    }
+    // Where a control of the window lies in the bitmap.
+    RECT rect_of(HWND control) const {
+        RECT rect{};
+        GetWindowRect(control, &rect);
+        OffsetRect(&rect, -frame_.left, -frame_.top);
+        return rect;
+    }
+    // How many pixels of `area` have exactly `color`.
+    int count(const RECT& area, COLORREF color) const {
+        int n = 0;
+        for (int y = area.top; y < area.bottom; ++y)
+            for (int x = area.left; x < area.right; ++x) n += at(x, y) == color ? 1 : 0;
+        return n;
+    }
+    // The first column of `area` holding a pixel that `ink` accepts, counted from area.left; -1 when there is none.
+    template <typename Ink>
+    int first_ink(const RECT& area, Ink ink) const {
+        for (int x = area.left; x < area.right; ++x)
+            for (int y = area.top; y < area.bottom; ++y)
+                if (const COLORREF c = at(x, y); c != CLR_INVALID && ink(c)) return x - area.left;
+        return -1;
+    }
+
+private:
+    RECT frame_{};   // the window's rectangle on the screen
+    HDC dc_ = nullptr;
+    HBITMAP bitmap_ = nullptr;
+    HGDIOBJ old_ = nullptr;
+    const DWORD* bits_ = nullptr;
+    int width_ = 0, height_ = 0;
+};
+
+int brightest(COLORREF c) { return std::max({GetRValue(c), GetGValue(c), GetBValue(c)}); }
+int darkest(COLORREF c) { return std::min({GetRValue(c), GetGValue(c), GetBValue(c)}); }
+
+// Where a group box's caption starts, in pixels from the box's left edge: the first column of the caption's rows that
+// holds text, light text on the dark window (dark = true), dark text on the light one. The frame lines are not text
+// (#3C3C3C in the dark window, light grey in the light one) and the left one is skipped.
+int caption_offset(const Capture& shot, HWND box, bool dark) {
+    RECT area = shot.rect_of(box);
+    const HDC dc = GetDC(box);
+    const HGDIOBJ old = SelectObject(dc, reinterpret_cast<HGDIOBJ>(SendMessageW(box, WM_GETFONT, 0, 0)));
+    TEXTMETRICW metrics{};
+    GetTextMetricsW(dc, &metrics);
+    SelectObject(dc, old);
+    ReleaseDC(box, dc);
+    area.bottom = area.top + metrics.tmHeight;
+    const int offset = shot.first_ink({area.left + 1, area.top, area.right, area.bottom},
+                                      [dark](COLORREF c) { return dark ? brightest(c) >= 0x90 : darkest(c) <= 0x70; });
+    return offset < 0 ? -1 : offset + 1;
+}
+
+// A DC that WM_PRINTCLIENT hands a control comes back as it went in: the painters leave its text colour, background
+// colour and mode alone.
+bool keeps_dc(HWND control) {
+    const HDC screen = GetDC(nullptr);
+    const HDC dc = CreateCompatibleDC(screen);
+    const HBITMAP bitmap = CreateCompatibleBitmap(screen, 400, 100);
+    ReleaseDC(nullptr, screen);
+    const HGDIOBJ old = SelectObject(dc, bitmap);
+    SetTextColor(dc, RGB(1, 2, 3));
+    SetBkColor(dc, RGB(4, 5, 6));
+    SetBkMode(dc, OPAQUE);
+    SendMessageW(control, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+    const bool same = GetTextColor(dc) == RGB(1, 2, 3) && GetBkColor(dc) == RGB(4, 5, 6) && GetBkMode(dc) == OPAQUE;
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    return same;
+}
+
 // The access key a control's text gives it ("Appl&y": Y), upper case; 0 when it has none ("&&" is an ampersand).
 wchar_t access_key(HWND control) {
     const std::wstring text = window_text(control);
@@ -708,10 +820,70 @@ void check_symbols_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog
                                 (failed.empty() ? std::wstring() : failed + L")"));
 }
 
+// The dark window as WM_PRINT paints it, hidden as it is: a check box's label in the palette's text colour (the visual
+// style would draw it black), the tab strip on the palette's window colour with the selected tab drawn last, over its
+// neighbour, and a disabled label in the palette's disabled colour; the painters hand a DC they were given back as it
+// came. Returns where the Advanced box's caption starts (caption_offset), for the comparison with the light window.
+int check_dark_painting(HWND dark, HWND voice_page, SelfTestLog& t) {
+    const theme::Palette& p = theme::palette();
+    const Capture shot(dark);
+    const int dpi = static_cast<int>(GetDpiForWindow(dark));
+    RECT label = shot.rect_of(GetDlgItem(dark, IDC_DEFAULT_VOICE));
+    label.left += MulDiv(13 + 4, dpi, 96);   // the box and the gap before its text (draw_check_box)
+    const int bright = shot.count(label, p.text), black = shot.count(label, RGB(0, 0, 0));
+    t.check(bright > 0 && black == 0, L"WM_PRINT of the hidden dark window: a check box's label in the palette's text colour (" +
+                                          std::to_wstring(bright) + L" px), none of it black");
+    const HWND tabs = GetDlgItem(dark, IDC_TABS);
+    const RECT strip = shot.rect_of(tabs);
+    RECT voice{};
+    TabCtrl_GetItemRect(tabs, 0, &voice);
+    const int row = strip.top + (voice.top + voice.bottom) / 2;
+    const int edge = strip.left + voice.right + MulDiv(2, dpi, 96) - 1;   // the selected tab's right edge: paint_tabs raises it
+    t.check(TabCtrl_GetCurSel(tabs) == 0 && shot.at(strip.right - 3, row) == p.window, L"WM_PRINT: the tab strip's background is the palette's window colour");
+    t.check(shot.at(edge, row) == p.border && shot.at(edge - 1, row) == p.control,
+            L"WM_PRINT: the selected tab (Voice) is drawn last, its right edge and face over its neighbour (Speech text)");
+    const HWND disabled = GetDlgItem(voice_page, IDC_NOISE_SCALE_LABEL);
+    const int grey = shot.count(shot.rect_of(disabled), p.disabled_text);
+    t.check(!IsWindowEnabled(disabled) && grey > 0, L"WM_PRINT: a disabled label (Expressiveness, the voice's own settings ticked) in the palette's disabled colour (" +
+                                                        std::to_wstring(grey) + L" px)");
+    t.check(keeps_dc(GetDlgItem(voice_page, IDC_ADV_GROUP)) && keeps_dc(disabled) && keeps_dc(GetDlgItem(voice_page, IDC_PAUSE_SPIN)),
+            L"the group box, disabled label and spin button painters give a DC handed to them with WM_PRINTCLIENT back as it came");
+    return caption_offset(shot, GetDlgItem(voice_page, IDC_ADV_GROUP), true);
+}
+
+// A custom draw's answer left in a page's DWLP_MSGRESULT (the voices list's and a check box's, painted through
+// WM_PRINTCLIENT) is no answer to the next notification: the voices list's selection still changes both ways.
+void check_stale_result(HWND voice_page, SelfTestLog& t) {
+    const HWND list = GetDlgItem(voice_page, IDC_VOICE_LIST), box = GetDlgItem(voice_page, IDC_NOISE_DEFAULT);
+    const HDC screen = GetDC(nullptr);
+    const HDC dc = CreateCompatibleDC(screen);
+    const HBITMAP bitmap = CreateCompatibleBitmap(screen, 400, 200);
+    ReleaseDC(nullptr, screen);
+    const HGDIOBJ old = SelectObject(dc, bitmap);
+    const auto paint = [&] {
+        SendMessageW(list, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+        SendMessageW(box, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+        return GetWindowLongPtrW(voice_page, DWLP_MSGRESULT);
+    };
+    const LONG_PTR left = paint();
+    ListView_SetItemState(list, 0, 0, LVIS_SELECTED);
+    const bool deselected = (ListView_GetItemState(list, 0, LVIS_SELECTED) & LVIS_SELECTED) == 0;
+    paint();
+    ListView_SetItemState(list, 0, LVIS_SELECTED, LVIS_SELECTED);
+    const bool selected = (ListView_GetItemState(list, 0, LVIS_SELECTED) & LVIS_SELECTED) != 0;
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    t.check(left != 0 && deselected && selected, L"a custom draw's answer left in the Voice page's DWLP_MSGRESULT (" + std::to_wstring(left) +
+                                                      L") vetoes no selection change in the voices list");
+}
+
 // The theme (spec 3.3a), forced dark and then light, whatever the Windows app mode: the dark window paints with the
-// palette and keeps every name a screen reader reads; the light one is the 1.0 window, and a dark one switched back to
-// light gets the light window's defaults again, and back to dark the dark ones. Under High Contrast neither paints
-// dark. Runs last: it changes the process's theme mode.
+// palette, keeps every name a screen reader reads and stays dark through a setting or system colour change that leaves
+// the decision as it was, which repaints nothing; the light one is the 1.0 window, which a system colour change only
+// passes on to its controls; a dark one switched to light gets the light window's defaults again, its lists the system
+// colours (again after a system colour change, as for High Contrast), and back to dark the dark ones. Under High
+// Contrast neither paints dark. Runs last: it changes the process's theme mode.
 void check_theme(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
     DialogContext window_ctx = ctx;
     window_ctx.check_voice = false;
@@ -746,8 +918,23 @@ void check_theme(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
     t.check(msaa_name(GetDlgItem(dark, IDC_DEFAULT_VOICE), CHILDID_SELF) == L"Use Piper TTS as the default Windows voice" &&
                 msaa_name(GetDlgItem(page_of(dark, 1), IDC_NUMBERS), CHILDID_SELF).starts_with(L"Speak numbers the Piper TTS way"),
             L"the custom-drawn check boxes keep their names for screen readers (MSAA)");
-    t.check(theme::on_setting_change(dark, reinterpret_cast<LPARAM>(L"ImmersiveColorSet")),
-            L"WM_SETTINGCHANGE \"ImmersiveColorSet\" re-applies the theme");
+    int dark_caption = -1;
+    if (!high_contrast) {
+        dark_caption = check_dark_painting(dark, page_of(dark, 0), t);
+        check_stale_result(page_of(dark, 0), t);
+    }
+    const auto lists_of = [&page_of](HWND dialog) {
+        return std::pair<HWND, HWND>{GetDlgItem(page_of(dialog, 0), IDC_VOICE_LIST), GetDlgItem(page_of(dialog, 1), IDC_REPL_LIST)};
+    };
+    SendMessageW(dark, WM_SYSCOLORCHANGE, 0, 0);   // High Contrast switched on or off: the window passes it on
+    bool readable = IsWindow(dark) != FALSE;
+    for (const HWND l : {lists_of(dark).first, lists_of(dark).second})
+        readable = readable && ListView_GetTextColor(l) != ListView_GetBkColor(l) &&
+                   (high_contrast || (ListView_GetBkColor(l) == theme::palette().control && ListView_GetTextColor(l) == theme::palette().text));
+    t.check(readable, L"WM_SYSCOLORCHANGE in the dark window leaves its lists readable: the palette's text on its control colour");
+    const unsigned painted_before = theme::apply_count();
+    t.check(!theme::on_setting_change(dark, reinterpret_cast<LPARAM>(L"ImmersiveColorSet")) && theme::apply_count() == painted_before,
+            L"WM_SETTINGCHANGE \"ImmersiveColorSet\" that leaves the decision as it was (an accent colour change) repaints nothing");
 
     theme::init(theme::Mode::Light);
     t.check(!theme::dark_active(), L"--theme light: the window is light");
@@ -760,12 +947,41 @@ void check_theme(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
         t.check(!has_style(GetDlgItem(light, IDC_TABS), TCS_OWNERDRAWFIXED) && background_of(light).first == BS_SOLID &&
                     (high_contrast || background_of(page_of(light, 0)).first != BS_SOLID),
                 L"light: the 1.0 window (tabs drawn by the visual style, a plain dialog background, the pages' tab texture)");
-        theme::apply(dark);   // the dark window switched to light, as on_setting_change does
+        if (!high_contrast) {
+            const int light_caption = caption_offset(Capture(light), GetDlgItem(page_of(light, 0), IDC_ADV_GROUP), false);
+            t.check(dark_caption >= 0 && std::abs(dark_caption - light_caption) <= 1,
+                    L"a group box's caption starts where the light window's does (Advanced: " + std::to_wstring(dark_caption) + L" px dark, " +
+                        std::to_wstring(light_caption) + L" px light)");
+        }
+        const unsigned light_before = theme::apply_count();
+        SendMessageW(light, WM_SYSCOLORCHANGE, 0, 0);
+        t.check(theme::apply_count() == light_before && !has_style(GetDlgItem(light, IDC_TABS), TCS_OWNERDRAWFIXED) &&
+                    ListView_GetBkColor(light_list) == GetSysColor(COLOR_WINDOW) && ListView_GetTextColor(light_list) == CLR_DEFAULT,
+                L"light: WM_SYSCOLORCHANGE is passed on to the controls and paints nothing (the 1.0 window)");
+        const unsigned switch_before = theme::apply_count();
+        const bool switched = theme::on_setting_change(dark, reinterpret_cast<LPARAM>(L"ImmersiveColorSet"));   // the dark window follows
+        t.check(high_contrast ? !switched : switched && theme::apply_count() == switch_before + 1,
+                L"WM_SETTINGCHANGE \"ImmersiveColorSet\" that switches the decision repaints the dark window, light" + unless_hc);
         bool same = !has_style(tabs, TCS_OWNERDRAWFIXED) && background_of(dark) == background_of(light);
         for (int i = 0; i < 2; ++i) same = same && background_of(page_of(dark, i)) == background_of(page_of(light, i));
         same = same && ListView_GetBkColor(list) == ListView_GetBkColor(light_list) && ListView_GetTextColor(list) == ListView_GetTextColor(light_list) &&
                ListView_GetTextBkColor(list) == ListView_GetTextBkColor(light_list);
         t.check(same, L"a dark window switched to light gets the light window's tab strip, backgrounds and list colours back");
+        // A list view keeps a background colour it was given, through system colour changes too; a window switched back to
+        // light sets the system's again on WM_SYSCOLORCHANGE (High Contrast switched on while it was dark). Its text
+        // colours are the defaults, which follow the system colours by themselves.
+        bool system_colours = true;
+        for (const HWND l : {lists_of(dark).first, lists_of(dark).second}) {
+            system_colours = system_colours && ListView_GetBkColor(l) == GetSysColor(COLOR_WINDOW) && ListView_GetTextColor(l) == CLR_DEFAULT &&
+                             ListView_GetTextBkColor(l) == CLR_DEFAULT;
+            if (!high_contrast) ListView_SetBkColor(l, RGB(1, 2, 3));   // a colour read before the system colours changed
+        }
+        if (!high_contrast) {
+            SendMessageW(dark, WM_SYSCOLORCHANGE, 0, 0);
+            for (const HWND l : {lists_of(dark).first, lists_of(dark).second})
+                system_colours = system_colours && ListView_GetBkColor(l) == GetSysColor(COLOR_WINDOW);
+        }
+        t.check(system_colours, L"switched to light, its lists have the system colours, set again on WM_SYSCOLORCHANGE (a High Contrast switch)");
         DestroyWindow(light);
         // Back to dark once the pages have painted their light tab texture: what a push button's edges are drawn from
         // is the palette again, not the texture.
@@ -812,6 +1028,9 @@ INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
             case WM_DRAWITEM: return theme::on_drawitem(hwnd, lparam) ? TRUE : FALSE;   // the tab strip's items
             case WM_SETTINGCHANGE:   // Windows switched between light and dark apps, or High Contrast: the pages follow
                 theme::on_setting_change(hwnd, lparam);
+                return FALSE;
+            case WM_SYSCOLORCHANGE:   // to the controls too (top-level windows pass it on), and the theme follows
+                theme::on_syscolor_change(hwnd);
                 return FALSE;
             case WM_DPICHANGED: PostMessageW(hwnd, kRelayout, 0, 0); return FALSE;   // the dialog manager rescales first
             case kRelayout:

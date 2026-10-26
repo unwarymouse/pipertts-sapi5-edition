@@ -3,9 +3,13 @@
 #include <optional>
 
 // The settings window's dark theme (spec 3.3a): every dialog of PiperVoiceSettings.exe follows the Windows app mode,
-// dark when "Choose your app mode" is Dark, light otherwise, and never dark while a High Contrast theme is on. The
-// controls stay standard controls; only their colours change (WM_CTLCOLOR*, SetWindowTheme, custom draw), so names,
-// roles, values and keyboard behaviour are those of the light window.
+// dark when "Choose your app mode" is Dark, light otherwise, and never dark while a High Contrast theme is on or on a
+// Windows 10 older than 1809. The controls stay the standard controls they are (same window class, text, state and
+// keyboard handling), so names, roles, values and keys are those of the light window. What Windows 10 draws dark itself
+// gets its dark class (SetWindowTheme: push buttons, scroll bars, edit borders, combo boxes, list headers) and the
+// colour messages (WM_CTLCOLOR*, the list views' and progress bars' colours); what it has no dark look for is painted
+// here: check boxes, trackbars and list rows through NM_CUSTOMDRAW, and group boxes, the tab strip, spin buttons,
+// disabled labels, multi-line edit borders and the pages' backgrounds through a window subclass (theme.cpp says why).
 namespace piper_sapi::settings::theme {
 
 enum class Mode { Auto, Light, Dark };
@@ -26,25 +30,35 @@ struct Palette {
 // high_contrast = SPI_GETHIGHCONTRAST flag. Dark only when mode is Dark, or Auto with the value 0 and no high contrast;
 // high contrast always wins (light).
 bool should_use_dark(Mode mode, std::optional<unsigned long> apps_use_light_theme, bool high_contrast);
+// Whether a Windows build has the DarkMode_Explorer, DarkMode_CFD and DarkMode_ItemsView classes the dark theme paints
+// with: Windows 10 1809 (build 17763) and later; 0, an unknown build, has not. Without them the window stays light.
+bool dark_classes_available(unsigned long build);
 bool read_apps_use_light_theme(std::optional<unsigned long>& value);   // HKCU\...\Themes\Personalize; false when absent
 bool high_contrast_active();
 
 void init(Mode mode);                 // once per process before the first dialog: stores the mode, calls SetPreferredAppMode when available
 bool dark_active();                   // the current decision (re-evaluated by refresh())
-void refresh();                       // re-evaluate after WM_SETTINGCHANGE; callers then re-apply
+void refresh();                       // re-evaluates the decision (on_setting_change and on_syscolor_change do, then apply what changed)
 const Palette& palette();
 
-// Applies the theme to a dialog and all its children (idempotent; call after creation and after refresh()):
-// title bar attribute, AllowDarkModeForWindow, SetWindowTheme per class, list-view colours, progress colours,
-// tab control owner-draw items, and subclassing of trackbars/list-view headers for NM_CUSTOMDRAW if needed.
-// In light mode it restores the defaults for everything it touched.
+// Paints a dialog and all its descendants with the decision (idempotent; called once a dialog's controls exist): the
+// title bar, AllowDarkModeForWindow, the dark classes, the colours of list views and progress bars, the tab strip's
+// owner-drawn items (TCS_OWNERDRAWFIXED, dark mode only) and the painting subclass. A dialog never painted dark is left
+// alone in light mode; one that was gets the light defaults back. What it painted is recorded on the dialog.
 void apply(HWND dialog);
+unsigned apply_count();   // how many times apply() has painted a dialog (the self-test checks nothing is repainted needlessly)
 
 // Message helpers for dialog procedures. Each returns true and sets *result when it handled the message
 // (dark mode only); otherwise returns false and the dialog proceeds as before.
 bool on_ctlcolor(HWND dialog, UINT msg, WPARAM wparam, LPARAM lparam, INT_PTR* result);     // WM_CTLCOLORDLG/STATIC/BTN/EDIT/LISTBOX
-bool on_notify(HWND dialog, LPARAM lparam, INT_PTR* result);                                 // NM_CUSTOMDRAW: trackbars, list-view headers
-bool on_drawitem(HWND dialog, LPARAM lparam);                                                // tab control items
-bool on_setting_change(HWND dialog, LPARAM lparam);                                          // "ImmersiveColorSet" -> refresh + apply + redraw; true when it did
+bool on_notify(HWND dialog, LPARAM lparam, INT_PTR* result);                                 // NM_CUSTOMDRAW: trackbars, check boxes, list rows
+bool on_drawitem(HWND dialog, LPARAM lparam);                                                // the tab strip's items
+// For top-level dialogs. WM_SETTINGCHANGE ("ImmersiveColorSet": the app mode or the accent colour; High Contrast
+// comes with another area): the decision again, applied when it differs from what the dialog was painted with; true
+// when it applied. WM_SYSCOLORCHANGE (High Contrast switched on or off): passed on to every descendant control, as
+// top-level windows owe the common controls, in every mode; then the same; a dialog that went light again also gives
+// its list views the system window colour again.
+bool on_setting_change(HWND dialog, LPARAM lparam);
+void on_syscolor_change(HWND dialog);
 
 } // namespace piper_sapi::settings::theme

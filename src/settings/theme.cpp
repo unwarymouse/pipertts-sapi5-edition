@@ -1,6 +1,7 @@
 // The settings window's dark theme (spec 3.3a): the decision (the Windows app mode, High Contrast, --theme), the
 // palette, the uxtheme and DWM plumbing, and the painting every dialog procedure forwards its messages to. Light mode
-// leaves a window as 1.0 drew it: a dialog never painted dark is not touched, and one that was gets its defaults back.
+// leaves a window as 1.0 drew it: a dialog never painted dark is not touched (WM_SYSCOLORCHANGE is only passed on to
+// its controls, as every top-level window owes them), and one that was gets its defaults back.
 //
 // What Windows 10 offers in dark (checked on build 19045): DarkMode_Explorer push buttons, scroll bars and tooltips,
 // DarkMode_CFD edit borders and drop-down combo boxes, DarkMode_ItemsView list headers (whose text colour still comes
@@ -14,9 +15,8 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
-#include <vssym32.h>
 #include <algorithm>
-#include <cwchar>
+#include <cstdint>
 #include <iterator>
 #include <string>
 
@@ -32,13 +32,47 @@ using AllowDarkModeForWindowFn = bool(WINAPI*)(HWND, bool);                  // 
 using RefreshImmersiveColorPolicyStateFn = void(WINAPI*)();                   // 104
 using FlushMenuThemesFn = void(WINAPI*)();                                    // 136
 constexpr DWORD kDarkModeBuild = 18362;
-constexpr DWORD kDarkTitleBar = 20;      // DWMWA_USE_IMMERSIVE_DARK_MODE, build 19041 and later
-constexpr DWORD kDarkTitleBarOld = 19;   // the same attribute before build 19041
+constexpr DWORD kDarkClassesBuild = 17763;   // Windows 10 1809: DarkMode_Explorer, DarkMode_CFD, DarkMode_ItemsView
+constexpr DWORD kDarkTitleBar = 20;          // DWMWA_USE_IMMERSIVE_DARK_MODE, build 19041 and later
+constexpr DWORD kDarkTitleBarOld = 19;       // the same attribute before build 19041
 
 constexpr wchar_t kPersonalizeKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-// What apply() changed, kept as window properties so that light mode can put it back.
-constexpr wchar_t kDarkProp[] = L"PiperTTS.Theme.Dark";   // on a dialog given to apply(): it is painted dark
-constexpr UINT_PTR kSubclassId = 0x50495045;               // the painting subclass (subclass_proc)
+constexpr UINT_PTR kSubclassId = 0x50495045;   // the painting subclass (subclass_proc)
+
+// What apply() last painted a dialog with, kept as a window property on it: dark, or light again after dark (its list
+// views then hold a background colour apply() gave them, which on_syscolor_change sets again). No property: never
+// painted dark, the 1.0 window. The property is named by a global atom added once, so setting it adds no reference to
+// the atom each time and leaves nothing behind when the dialog is destroyed.
+enum class Painted : uintptr_t { Never = 0, Dark = 1, Restored = 2 };
+constexpr wchar_t kPaintedProp[] = L"PiperTTS.Theme.Painted";
+
+// The atom, added on first use and deleted at exit; 0 when the atom table refused it (the name is used then).
+class PropertyAtom {
+public:
+    PropertyAtom() = default;
+    PropertyAtom(const PropertyAtom&) = delete;
+    PropertyAtom& operator=(const PropertyAtom&) = delete;
+    ~PropertyAtom() {
+        if (atom_) GlobalDeleteAtom(atom_);
+    }
+    const wchar_t* name() {
+        if (!tried_) {
+            tried_ = true;
+            atom_ = GlobalAddAtomW(kPaintedProp);
+        }
+        return atom_ ? MAKEINTATOM(atom_) : kPaintedProp;
+    }
+
+private:
+    ATOM atom_ = 0;
+    bool tried_ = false;
+};
+PropertyAtom g_painted_prop;
+
+Painted painted(HWND dialog) { return static_cast<Painted>(reinterpret_cast<uintptr_t>(GetPropW(dialog, g_painted_prop.name()))); }
+void set_painted(HWND dialog, Painted state) {
+    SetPropW(dialog, g_painted_prop.name(), reinterpret_cast<HANDLE>(static_cast<uintptr_t>(state)));
+}
 
 struct State {
     Mode mode = Mode::Auto;
@@ -79,11 +113,14 @@ HBRUSH control_brush() {
 // The Windows build number, from RtlGetVersion (GetVersionEx answers what the manifest declares); 0 when unknown.
 DWORD windows_build() {
     using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
-    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    const auto rtl_get_version = ntdll ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
-    OSVERSIONINFOW info{};
-    info.dwOSVersionInfoSize = sizeof info;
-    return rtl_get_version && rtl_get_version(&info) == 0 && info.dwMajorVersion >= 10 ? info.dwBuildNumber : 0;
+    static const DWORD build = [] {
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto rtl_get_version = ntdll ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
+        OSVERSIONINFOW info{};
+        info.dwOSVersionInfoSize = sizeof info;
+        return rtl_get_version && rtl_get_version(&info) == 0 && info.dwMajorVersion >= 10 ? info.dwBuildNumber : DWORD{0};
+    }();
+    return build;
 }
 
 void resolve() {
@@ -99,7 +136,10 @@ void resolve() {
     g_state.flush_menu_themes = reinterpret_cast<FlushMenuThemesFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(136)));
 }
 
+// The decision. Windows 10 before 1809 stays light: the app mode setting is there (1607 and later), but not the DarkMode
+// classes, so the list headers and the combo boxes would fall back to light classes under the palette's light text.
 bool evaluate() {
+    if (!dark_classes_available(windows_build())) return false;
     std::optional<unsigned long> apps_use_light_theme;
     read_apps_use_light_theme(apps_use_light_theme);
     return should_use_dark(g_state.mode, apps_use_light_theme, high_contrast_active());
@@ -264,7 +304,9 @@ LRESULT draw_list(NMLVCUSTOMDRAW& draw) {
 }
 
 // A check box (or radio button) drawn whole: the box in the palette and the label in the palette's text colour (the
-// visual style would draw the label black). The focus rectangle and the accelerator underline follow the UI state.
+// visual style would draw the label black). Under the mouse the box's edge is lighter (and an unchecked box's face);
+// held down, an unchecked box's face is darker and a checked one's grey under its mark. The focus rectangle and the
+// accelerator underline follow the UI state.
 LRESULT draw_check_box(const NMCUSTOMDRAW& draw) {
     if (draw.dwDrawStage != CDDS_PREPAINT) return CDRF_DODEFAULT;
     const HWND button = draw.hdr.hwndFrom;
@@ -275,6 +317,7 @@ LRESULT draw_check_box(const NMCUSTOMDRAW& draw) {
     const bool radio = type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON;
     const bool enabled = IsWindowEnabled(button) && !(draw.uItemState & CDIS_DISABLED);
     const bool pressed = (draw.uItemState & CDIS_SELECTED) != 0;
+    const bool hot = (draw.uItemState & CDIS_HOT) != 0;
     const LRESULT check = SendMessageW(button, BM_GETCHECK, 0, 0);
     fill(dc, client, g_palette.window);
 
@@ -284,8 +327,14 @@ LRESULT draw_check_box(const NMCUSTOMDRAW& draw) {
     box.bottom = box.top + size;
     const COLORREF ink = enabled ? g_palette.text : g_palette.disabled_text;
     const bool on = check != BST_UNCHECKED;
-    const COLORREF face = !enabled ? g_palette.window : on ? g_palette.selection : pressed ? g_palette.border : g_palette.control;
-    const COLORREF edge = enabled && on ? g_palette.selection : ink;
+    COLORREF face = g_palette.window, edge = ink;   // disabled
+    if (enabled && pressed) {
+        face = on ? g_palette.border : g_palette.window;
+        edge = on ? g_palette.selection : ink;
+    } else if (enabled) {
+        face = on ? g_palette.selection : hot ? g_palette.border : g_palette.control;
+        edge = hot ? g_palette.selection_text : on ? g_palette.selection : ink;
+    }
     if (radio) {
         with_pen_and_brush(dc, edge, 1, [&] { Ellipse(dc, box.left, box.top, box.right, box.bottom); });
         RECT inside = box;
@@ -345,7 +394,12 @@ LRESULT draw_header(const NMCUSTOMDRAW& draw) {
 
 // ---- painting subclass: group boxes, the tab strip, spin buttons and disabled labels ----
 
-// A group box's frame in the border colour and its caption in the text colour; the inside is left to what lies under it.
+// Where the visual style puts a group box's caption in the light window: 9 px from the box's left edge, at 96 and at
+// 144 DPI alike (measured: the style does not scale it).
+constexpr int kCaptionX = 9;
+
+// A group box's frame in the border colour and its caption in the text colour, where the light window has it; the
+// inside is left to what lies under it.
 void paint_group_box(HWND box, HDC dc) {
     RECT client{};
     GetClientRect(box, &client);
@@ -358,13 +412,11 @@ void paint_group_box(HWND box, HDC dc) {
     const int line = client.top + (measured.bottom - measured.top) / 2;
     frame(dc, {client.left, line, client.right, client.bottom}, g_palette.border);
     if (caption.empty()) return;
-    const int indent = scaled(box, 6), gap = scaled(box, 2);
-    RECT area{client.left + indent, client.top, client.left + indent + gap * 2 + (measured.right - measured.left),
+    const int gap = scaled(box, 2);   // the frame line stops this far either side of the caption
+    RECT text{client.left + kCaptionX, client.top, client.left + kCaptionX + (measured.right - measured.left),
               client.top + (measured.bottom - measured.top)};
-    area.right = std::min(area.right, client.right - indent);
-    fill(dc, area, g_palette.window);
-    RECT text = area;
-    InflateRect(&text, -gap, 0);
+    text.right = std::min<LONG>(text.right, client.right - kCaptionX - gap);
+    fill(dc, {text.left - gap, text.top, text.right + gap, text.bottom}, g_palette.window);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, IsWindowEnabled(box) ? g_palette.text : g_palette.disabled_text);
     DrawTextW(dc, caption.c_str(), -1, &text, format | DT_END_ELLIPSIS);
@@ -431,7 +483,8 @@ void paint_up_down(HWND spin, HDC dc) {
 }
 
 // The tab strip and the frame of the pane under it, in the palette; the tabs themselves are TCS_OWNERDRAWFIXED items,
-// drawn by the parent's WM_DRAWITEM (on_drawitem). The pages, which lie over the pane, are never painted over.
+// drawn by the parent's WM_DRAWITEM (on_drawitem), the selected one last: it is raised over its neighbours. The pages,
+// which lie over the pane, are never painted over.
 void paint_tabs(HWND tabs, HDC dc) {
     RECT client{};
     GetClientRect(tabs, &client);
@@ -448,9 +501,9 @@ void paint_tabs(HWND tabs, HDC dc) {
     const int lift = scaled(tabs, 2);
     const bool focused = GetFocus() == tabs;
     const HWND parent = GetParent(tabs);
-    for (int i = 0; i < count; ++i) {
+    const auto paint_item = [&](int i) {
         RECT item{};
-        if (!TabCtrl_GetItemRect(tabs, i, &item)) continue;
+        if (!TabCtrl_GetItemRect(tabs, i, &item)) return;
         if (i == selected) {   // raised, and open towards the pane
             item.left -= lift;
             item.right += lift;
@@ -478,7 +531,10 @@ void paint_tabs(HWND tabs, HDC dc) {
             SetBkColor(dc, g_palette.control);
             DrawFocusRect(dc, &focus);
         }
-    }
+    };
+    for (int i = 0; i < count; ++i)
+        if (i != selected) paint_item(i);
+    if (selected >= 0 && selected < count) paint_item(selected);   // last: over the edges of its neighbours
     RestoreDC(dc, saved);
 }
 
@@ -489,6 +545,7 @@ bool scrolling_edit(HWND edit) {
     return (style & ES_MULTILINE) && (style & (WS_VSCROLL | WS_HSCROLL));
 }
 
+// The client edge is SM_CXEDGE wide at the window's DPI: its outer line in the outer colour, the rest in the border colour.
 void paint_edit_border(HWND edit) {
     if (!(GetWindowLongPtrW(edit, GWL_EXSTYLE) & WS_EX_CLIENTEDGE)) return;
     const HDC dc = GetWindowDC(edit);
@@ -497,16 +554,22 @@ void paint_edit_border(HWND edit) {
     GetWindowRect(edit, &rect);
     OffsetRect(&rect, -rect.left, -rect.top);
     const COLORREF outer = !IsWindowEnabled(edit) ? g_palette.border : GetFocus() == edit ? g_palette.selection_text : g_palette.disabled_text;
+    const int edge = std::max(1, GetSystemMetricsForDpi(SM_CXEDGE, GetDpiForWindow(edit)));
     frame(dc, rect, outer);
-    InflateRect(&rect, -1, -1);
-    frame(dc, rect, g_palette.border);
+    for (int ring = 1; ring < edge; ++ring) {
+        InflateRect(&rect, -1, -1);
+        frame(dc, rect, g_palette.border);
+    }
     ReleaseDC(edit, dc);
 }
 
 template <typename Paint>
 LRESULT paint_message(HWND window, UINT message, WPARAM wparam, Paint paint) {
-    if (message == WM_PRINTCLIENT || (message == WM_PAINT && wparam)) {   // into a DC the caller gives
-        paint(window, reinterpret_cast<HDC>(wparam));
+    if (message == WM_PRINTCLIENT || (message == WM_PAINT && wparam)) {   // into a DC the caller gives, which it gets back as it was
+        const auto dc = reinterpret_cast<HDC>(wparam);
+        const int saved = SaveDC(dc);
+        paint(window, dc);
+        RestoreDC(dc, saved);
         return 0;
     }
     PAINTSTRUCT ps{};
@@ -640,8 +703,11 @@ void apply_to_control(HWND control, bool dark) {
             break;
         }
         case Kind::ListView:
+            // Light: a new list view's values. The text colours CLR_DEFAULT follow the system colours by themselves; the
+            // background cannot go back to following them (LVM_SETBKCOLOR takes CLR_DEFAULT for black), so it is the
+            // system window colour of the moment, set again on every WM_SYSCOLORCHANGE (on_syscolor_change).
             set_theme(control, dark, L"DarkMode_Explorer");   // scroll bars
-            ListView_SetBkColor(control, dark ? g_palette.control : GetSysColor(COLOR_WINDOW));   // a new list view's values
+            ListView_SetBkColor(control, dark ? g_palette.control : GetSysColor(COLOR_WINDOW));
             ListView_SetTextColor(control, dark ? g_palette.text : CLR_DEFAULT);
             ListView_SetTextBkColor(control, dark ? g_palette.control : CLR_DEFAULT);
             if (const HWND tips = ListView_GetToolTips(control)) set_theme(tips, dark, L"DarkMode_Explorer");
@@ -662,9 +728,48 @@ void apply_to_control(HWND control, bool dark) {
     }
 }
 
+// A descendant this thread made (a window of another thread or process is never touched, nor sent to and waited for).
+bool own(HWND window) { return GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId(); }
+
 BOOL CALLBACK apply_to_child(HWND child, LPARAM dark) {
-    apply_to_control(child, dark != 0);
+    if (own(child)) apply_to_control(child, dark != 0);
     return TRUE;
+}
+
+// What a top-level window owes its common controls on WM_SYSCOLORCHANGE: the message itself (they re-read the system
+// colours they draw with).
+BOOL CALLBACK forward_syscolor_change(HWND child, LPARAM) {
+    if (own(child)) SendMessageW(child, WM_SYSCOLORCHANGE, 0, 0);
+    return TRUE;
+}
+
+// A list view of a dialog switched back to light: the system window colour as it is now (apply_to_control says why).
+BOOL CALLBACK reset_list_background(HWND child, LPARAM) {
+    if (own(child) && kind_of(child) == Kind::ListView && ListView_GetBkColor(child) != GetSysColor(COLOR_WINDOW)) {
+        ListView_SetBkColor(child, GetSysColor(COLOR_WINDOW));
+        InvalidateRect(child, nullptr, TRUE);
+    }
+    return TRUE;
+}
+
+unsigned g_apply_count = 0;
+
+// The decision again; the process's app mode follows a switch. color_set ("ImmersiveColorSet": the app mode or the
+// accent colour changed): uxtheme re-reads its colour policy while the process stays dark (a switch does it in
+// set_app_mode).
+void reevaluate(bool color_set) {
+    const bool was_dark = g_state.dark;
+    g_state.dark = evaluate();
+    if (g_state.dark != was_dark) set_app_mode();
+    else if (color_set && g_state.dark && g_state.refresh_immersive_color_policy_state) g_state.refresh_immersive_color_policy_state();
+}
+
+// Applies the decision to a dialog painted otherwise: true when it did. A dialog that already shows the decision is left
+// as it is (an accent colour change, a wallpaper slideshow's every few minutes, repaints nothing).
+bool follow(HWND dialog) {
+    if ((painted(dialog) == Painted::Dark) == g_state.dark) return false;
+    apply(dialog);
+    return true;
 }
 
 } // namespace
@@ -678,6 +783,8 @@ bool should_use_dark(Mode mode, std::optional<unsigned long> apps_use_light_them
     }
     return apps_use_light_theme.has_value() && *apps_use_light_theme == 0;
 }
+
+bool dark_classes_available(unsigned long build) { return build >= kDarkClassesBuild; }
 
 bool read_apps_use_light_theme(std::optional<unsigned long>& value) {
     value.reset();
@@ -703,22 +810,20 @@ void init(Mode mode) {
 
 bool dark_active() { return g_state.dark; }
 
-void refresh() {
-    const bool was_dark = g_state.dark;
-    g_state.dark = evaluate();
-    if (g_state.dark != was_dark) set_app_mode();
-    else if (g_state.dark && g_state.refresh_immersive_color_policy_state) g_state.refresh_immersive_color_policy_state();
-}
+void refresh() { reevaluate(true); }
 
 const Palette& palette() { return g_palette; }
+
+unsigned apply_count() { return g_apply_count; }
 
 void apply(HWND dialog) {
     if (!dialog || !IsWindow(dialog)) return;
     const bool dark = g_state.dark;
-    const bool was_dark = GetPropW(dialog, kDarkProp) != nullptr;
-    if (!dark && !was_dark) return;   // never painted dark: the window stays exactly as 1.0 drew it
-    if (dark) SetPropW(dialog, kDarkProp, reinterpret_cast<HANDLE>(1));
-    else RemovePropW(dialog, kDarkProp);
+    const Painted before = painted(dialog);
+    if (!dark && before == Painted::Never) return;   // never painted dark: the window stays exactly as 1.0 drew it
+    const bool was_dark = before == Painted::Dark;
+    ++g_apply_count;
+    set_painted(dialog, dark ? Painted::Dark : Painted::Restored);
     const bool top_level = (GetWindowLongPtrW(dialog, GWL_STYLE) & WS_CHILD) == 0;
     if (top_level) set_title_bar(dialog, dark);
     allow_dark(dialog, dark);
@@ -758,16 +863,14 @@ bool on_notify(HWND, LPARAM lparam, INT_PTR* result) {
         case Kind::Trackbar: *result = draw_trackbar(*reinterpret_cast<const NMCUSTOMDRAW*>(lparam)); return true;
         case Kind::CheckBox: *result = draw_check_box(*reinterpret_cast<const NMCUSTOMDRAW*>(lparam)); return true;
         case Kind::ListView: *result = draw_list(*reinterpret_cast<NMLVCUSTOMDRAW*>(lparam)); return true;
-        case Kind::Header: *result = draw_header(*reinterpret_cast<const NMCUSTOMDRAW*>(lparam)); return true;
-        default: return false;
+        default: return false;   // a list view's header: its custom draw goes to the list view, whose subclass answers it
     }
 }
 
-// Tab items (TCS_OWNERDRAWFIXED, set in dark mode): filled from the palette, the selected one lighter, and their text.
-// Without the dark theme (the style set some other way) they take the system colours.
+// Tab items (TCS_OWNERDRAWFIXED, set in dark mode only): filled from the palette, the selected one lighter, and their text.
 bool on_drawitem(HWND, LPARAM lparam) {
     const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
-    if (!item || item->CtlType != ODT_TAB) return false;
+    if (!g_state.dark || !item || item->CtlType != ODT_TAB) return false;
     wchar_t buffer[128] = {};
     TCITEMW tab{};
     tab.mask = TCIF_TEXT;
@@ -778,13 +881,8 @@ bool on_drawitem(HWND, LPARAM lparam) {
     RECT rect = item->rcItem;
     const bool selected = (item->itemState & ODS_SELECTED) != 0;
     const int saved = SaveDC(dc);
-    if (g_state.dark) {
-        FillRect(dc, &rect, selected ? control_brush() : window_brush());
-        SetTextColor(dc, g_palette.text);
-    } else {
-        FillRect(dc, &rect, GetSysColorBrush(selected ? COLOR_WINDOW : COLOR_BTNFACE));
-        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-    }
+    FillRect(dc, &rect, selected ? control_brush() : window_brush());
+    SetTextColor(dc, g_palette.text);
     SetBkMode(dc, TRANSPARENT);
     if (const auto font = reinterpret_cast<HFONT>(SendMessageW(item->hwndItem, WM_GETFONT, 0, 0))) SelectObject(dc, font);
     UINT format = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
@@ -795,13 +893,21 @@ bool on_drawitem(HWND, LPARAM lparam) {
 }
 
 bool on_setting_change(HWND dialog, LPARAM lparam) {
+    if (!dialog || !IsWindow(dialog)) return false;
+    // Every setting change is looked at: High Contrast switched on or off comes with another area, and the decision
+    // itself says what changed.
     const auto* area = reinterpret_cast<const wchar_t*>(lparam);
-    const bool color_set = area && std::wcscmp(area, L"ImmersiveColorSet") == 0;
-    refresh();   // High Contrast switched on or off comes with another area: the decision itself says so
-    const bool painted_dark = GetPropW(dialog, kDarkProp) != nullptr;
-    if (!color_set && painted_dark == g_state.dark) return false;
-    apply(dialog);
-    return true;
+    reevaluate(area && CompareStringOrdinal(area, -1, L"ImmersiveColorSet", -1, TRUE) == CSTR_EQUAL);
+    return follow(dialog);
+}
+
+void on_syscolor_change(HWND dialog) {
+    if (!dialog || !IsWindow(dialog)) return;
+    EnumChildWindows(dialog, forward_syscolor_change, 0);   // in every mode: a 1.0 window's lists follow the colours then
+    refresh();
+    // A dialog switched back to light while the old colours were still in place (the setting change can come first)
+    // gets its list views' background from the new ones.
+    if (!follow(dialog) && painted(dialog) == Painted::Restored) EnumChildWindows(dialog, reset_list_background, 0);
 }
 
 } // namespace piper_sapi::settings::theme

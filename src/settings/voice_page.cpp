@@ -130,16 +130,18 @@ INT_PTR CALLBACK VoicePage::proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
                     SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, themed);
                     return TRUE;
                 }
-                SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, 0);   // the page's own answers below are 0, as before the theme
                 break;
-            case WM_DRAWITEM: return theme::on_drawitem(hwnd, lparam) ? TRUE : FALSE;
             default: break;
         }
         auto* page = reinterpret_cast<VoicePage*>(GetWindowLongPtrW(hwnd, DWLP_USER));
         if (!page) return FALSE;
         switch (message) {
             case WM_COMMAND: return page->on_command(LOWORD(wparam), HIWORD(wparam));
-            case WM_NOTIFY: return page->on_notify(reinterpret_cast<const NMHDR*>(lparam));
+            case WM_NOTIFY:   // one the page does not answer is left to DefDlgProc (0), whatever a custom draw left in
+                              // DWLP_MSGRESULT; the ones it handles answer 0, set after the handler, which may paint
+                if (!page->on_notify(reinterpret_cast<const NMHDR*>(lparam))) return FALSE;
+                SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, 0);
+                return TRUE;
             case WM_HSCROLL: page->on_scroll(reinterpret_cast<HWND>(lparam)); return TRUE;
             default: break;
         }
@@ -267,14 +269,18 @@ INT_PTR VoicePage::on_command(int id, int code) {
     return TRUE;
 }
 
+// TRUE for the notifications handled here (their answer is ignored); any other is not answered.
 INT_PTR VoicePage::on_notify(const NMHDR* header) {
     if (header->idFrom != IDC_VOICE_LIST) return FALSE;
     if (header->code == LVN_ITEMCHANGED) {
         if (reinterpret_cast<const NMLISTVIEW*>(header)->uChanged & LVIF_STATE) update_buttons();
-    } else if (header->code == NM_DBLCLK) {
-        if (reinterpret_cast<const NMITEMACTIVATE*>(header)->iItem >= 0) use_selected();
+        return TRUE;
     }
-    return TRUE;
+    if (header->code == NM_DBLCLK) {
+        if (reinterpret_cast<const NMITEMACTIVATE*>(header)->iItem >= 0) use_selected();
+        return TRUE;
+    }
+    return FALSE;
 }
 
 void VoicePage::on_scroll(HWND control) {

@@ -16,6 +16,15 @@ TEST_CASE("dark only when Windows apps are dark, never under high contrast") {
     CHECK_FALSE(should_use_dark(Mode::Light, 0ul, false));
 }
 
+TEST_CASE("dark needs the DarkMode classes of Windows 10 1809 (build 17763) and later") {
+    CHECK(dark_classes_available(17763));
+    CHECK(dark_classes_available(19045));
+    CHECK(dark_classes_available(26100));
+    CHECK_FALSE(dark_classes_available(17134));   // 1803
+    CHECK_FALSE(dark_classes_available(14393));   // 1607: the app mode setting is there, the classes are not
+    CHECK_FALSE(dark_classes_available(0));       // the build is unknown
+}
+
 TEST_CASE("palette contrast: text on window and control backgrounds is at least 7:1") {
     auto luminance = [](COLORREF c) {
         auto lin = [](int v) { double s = v / 255.0; return s <= 0.03928 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4); };

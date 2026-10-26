@@ -5,7 +5,8 @@
                                            the included voice (voices/, from Hugging Face)
     python build.py libpiper [--from DIR]  build libpiper x64 into third_party/libpiper (or copy an existing libpiper install)
     python build.py build [--debug]        configure + build build/x64 and build/x86 (Ninja + MSVC from Visual Studio)
-    python build.py test [--sapi]          unit tests (x64 + x86) and the host test; --sapi adds the SAPI smoke (after register-dev)
+    python build.py test [--sapi]          unit tests (x64 + x86), the host test and the settings self-test (dark, then light);
+                                           --sapi adds the SAPI smoke (after register-dev)
     python build.py stage                  dist/stage in the install layout
     python build.py installer              source-zip, then dist/PiperTTS-Setup-<version>.exe (which installs that zip too)
     python build.py source-zip             dist/PiperTTS-Source-<version>.zip: the committed sources (git archive HEAD)
@@ -251,11 +252,14 @@ def cmd_test(args):
              "--voice", BUNDLED_VOICE], cwd=ROOT)
     settings_exe = BUILD / "x64" / "src" / "settings" / "PiperVoiceSettings.exe"
     if settings_exe.exists():
-        rc = subprocess.call([str(settings_exe), "--selftest", "--voices-dir", str(ROOT / "voices"), "--install-dir", str(STAGE),
-                              "--settings-key", r"Software\Piper TTS Test\SAPI"], timeout=120)
-        if rc != 0:
-            sys.exit(f"PiperVoiceSettings --selftest failed with {rc}")
-        print("settings self-test passed")
+        # Twice: driven through the dark painting (the self-test's default), and light, the default Windows look.
+        for theme in ([], ["--theme", "light"]):
+            rc = subprocess.call([str(settings_exe), "--selftest", "--voices-dir", str(ROOT / "voices"), "--install-dir", str(STAGE),
+                                  "--settings-key", r"Software\Piper TTS Test\SAPI", *theme], timeout=120)
+            run_name = "light" if theme else "dark"
+            if rc != 0:
+                sys.exit(f"PiperVoiceSettings --selftest ({run_name}) failed with {rc}")
+            print(f"settings self-test passed ({run_name})")
     if args.sapi:
         for arch in ARCHES:
             run([BUILD / arch / "tests" / "sapi_smoke.exe"], cwd=ROOT)

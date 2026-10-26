@@ -370,6 +370,7 @@ INT_PTR DownloadDialog::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             SetWindowLongPtrW(hwnd_, DWLP_MSGRESULT, themed);
             return TRUE;
         case WM_SETTINGCHANGE: theme::on_setting_change(hwnd_, lparam); return FALSE;
+        case WM_SYSCOLORCHANGE: theme::on_syscolor_change(hwnd_); return FALSE;   // passed on to the controls
         default: break;
     }
     switch (message) {

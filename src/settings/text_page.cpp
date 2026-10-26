@@ -66,7 +66,8 @@ void update_replacement_ok(HWND dialog) {
     EnableWindow(GetDlgItem(dialog, IDOK), complete);
 }
 
-// The dark theme's messages for the Replacement and Swear words dialogs (theme.h): true with *result when handled.
+// The dark theme's messages for the page and the Replacement and Swear words dialogs (theme.h): true with *result when
+// handled.
 bool theme_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, INT_PTR* result) {
     switch (message) {
         case WM_CTLCOLORDLG:
@@ -79,9 +80,15 @@ bool theme_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, INT_PT
             SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, *result);
             *result = TRUE;
             return true;
-        case WM_SETTINGCHANGE: theme::on_setting_change(hwnd, lparam); return false;   // the dialog proceeds as before
         default: return false;
     }
+}
+
+// What only a top-level window receives, for the Replacement and Swear words dialogs: Windows switched between light and
+// dark apps, High Contrast or the system colours changed. The dialog proceeds as before.
+void theme_broadcast(HWND hwnd, UINT message, LPARAM lparam) {
+    if (message == WM_SETTINGCHANGE) theme::on_setting_change(hwnd, lparam);
+    else if (message == WM_SYSCOLORCHANGE) theme::on_syscolor_change(hwnd);   // passed on to the controls
 }
 
 INT_PTR CALLBACK replacement_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -97,6 +104,7 @@ INT_PTR CALLBACK replacement_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM
             return TRUE;   // the focus goes to "Instead of"
         }
         if (INT_PTR themed = 0; theme_message(hwnd, message, wparam, lparam, &themed)) return themed;
+        theme_broadcast(hwnd, message, lparam);
         if (message != WM_COMMAND) return FALSE;
         switch (LOWORD(wparam)) {
             case IDC_REPL_FROM:
@@ -134,6 +142,7 @@ INT_PTR CALLBACK word_list_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
             return FALSE;
         }
         if (INT_PTR themed = 0; theme_message(hwnd, message, wparam, lparam, &themed)) return themed;
+        theme_broadcast(hwnd, message, lparam);
         if (message != WM_COMMAND) return FALSE;
         switch (LOWORD(wparam)) {
             case IDC_WORDS_RESTORE: SetDlgItemTextW(hwnd, IDC_WORDS, join_lines(default_censor_words()).c_str()); return TRUE;
@@ -167,12 +176,15 @@ INT_PTR CALLBACK TextPage::proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
             return FALSE;   // the main dialog decides where the focus goes (and applies the theme to the page)
         }
         if (INT_PTR themed = 0; theme_message(hwnd, message, wparam, lparam, &themed)) return themed;
-        if (message == WM_DRAWITEM) return theme::on_drawitem(hwnd, lparam) ? TRUE : FALSE;
-        if (message == WM_NOTIFY) SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, 0);   // the page's own answers are 0, as before
         auto* page = reinterpret_cast<TextPage*>(GetWindowLongPtrW(hwnd, DWLP_USER));
         if (!page) return FALSE;
         if (message == WM_COMMAND) return page->on_command(LOWORD(wparam), HIWORD(wparam));
-        if (message == WM_NOTIFY) return page->on_notify(reinterpret_cast<const NMHDR*>(lparam));
+        // A notification the page does not answer is left to DefDlgProc (0), whatever a custom draw left in
+        // DWLP_MSGRESULT; the ones it handles answer 0, set after the handler, which may paint (a message box).
+        if (message == WM_NOTIFY && page->on_notify(reinterpret_cast<const NMHDR*>(lparam))) {
+            SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, 0);
+            return TRUE;
+        }
     } catch (...) {   // nothing may unwind into the dialog manager
     }
     return FALSE;
@@ -270,14 +282,18 @@ INT_PTR TextPage::on_command(int id, int code) {
     return TRUE;
 }
 
+// TRUE for the notifications handled here (their answer is ignored); any other is not answered.
 INT_PTR TextPage::on_notify(const NMHDR* header) {
     if (header->idFrom != IDC_REPL_LIST) return FALSE;
     if (header->code == LVN_ITEMCHANGED) {
         if (reinterpret_cast<const NMLISTVIEW*>(header)->uChanged & LVIF_STATE) update_buttons();
-    } else if (header->code == NM_DBLCLK) {
-        if (reinterpret_cast<const NMITEMACTIVATE*>(header)->iItem >= 0) edit_selected();
+        return TRUE;
     }
-    return TRUE;
+    if (header->code == NM_DBLCLK) {
+        if (reinterpret_cast<const NMITEMACTIVATE*>(header)->iItem >= 0) edit_selected();
+        return TRUE;
+    }
+    return FALSE;
 }
 
 void TextPage::fill_list(int select) {
