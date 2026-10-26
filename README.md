@@ -1,0 +1,304 @@
+# Piper TTS for Windows (SAPI 5 edition)
+
+## What it is
+
+Piper TTS adds a voice called "Piper TTS" to every Windows program that uses SAPI 5 voices: the Speech
+control panel, screen readers such as NVDA, reading programs such as Balabolka, and many games. The voice
+is spoken by Piper, a neural text-to-speech system that runs on your own computer and needs no internet
+connection, and Piper TTS is free software under the GNU GPL v3.
+
+## Install
+
+You need 64-bit Windows 10 or Windows 11 and about 100 MB of disk space, plus 20 to 140 MB for each voice
+you add later (most voices are about 63 MB). Nothing else has to be installed first, and the first voice
+needs no internet connection.
+
+1. Download `PiperTTS-Setup-1.0.0.exe`.
+2. Run it. When Windows asks whether the app may make changes to your device, answer Yes: the voice is
+   installed for everyone who uses the computer.
+3. Click Next on each page. On the licence page, choose "I accept the agreement" first. The suggested
+   folder, `C:\Program Files\Piper TTS`, is fine. The page "Select Additional Tasks" offers "Make Piper
+   TTS my default Windows voice"; it is off unless you tick it.
+4. On the last page, leave "Open Piper TTS Voice Settings" ticked and click Finish. In the window that
+   opens, press Speak to hear the voice.
+
+The installer includes one voice, the British English "Northern English Male". More voices can be
+downloaded from the settings window (see "Get more voices" below).
+
+**"Windows protected your PC".** The installer is not code-signed, so Microsoft Defender SmartScreen may
+show this message instead of starting it. Click "More info", then "Run anyway". The message comes back
+for every new version.
+
+**Smart App Control (Windows 11).** When Smart App Control is on, Windows may block the installer, and
+the voice's own programs, without offering "Run anyway". It cannot make an exception for one program:
+the only ways around it are to turn Smart App Control off (Windows Security → App & browser control →
+Smart App Control settings; read Windows' own warning there first) or to wait for a signed release.
+
+**Running the installer again** repairs or updates Piper TTS and keeps your settings and voices. It never
+closes a program that is using the voice (a screen reader, for example); if one is, Setup may ask you to
+restart Windows to finish replacing the files.
+
+## Use it
+
+Programs list the voice as **Piper TTS**. Which of your Piper voices it speaks with is chosen in Piper TTS
+Voice Settings (next section).
+
+**Speech control panel.** Press Windows+R, type `control /name Microsoft.TextToSpeech` and press Enter
+(or, in Control Panel: Ease of Access → Speech Recognition → Text to Speech). Choose Piper TTS under
+"Voice selection" and press "Preview Voice". The Settings... button beside the voice opens Piper TTS Voice
+Settings. Pressing OK while Piper TTS is chosen also makes it the default voice for programs that use the
+Windows default.
+
+**NVDA.** Open the NVDA menu (NVDA+N) → Preferences → Settings → Speech. Under Synthesizer press
+Change... (NVDA+Ctrl+S opens this directly), choose "Microsoft Speech API version 5" and press OK. Then
+choose Piper TTS under Voice. NVDA 2026.1 and later (64-bit) and older versions (32-bit) both work: the
+installer puts in both halves of the voice. NVDA's rate and volume settings work; its pitch setting has no
+effect.
+
+**Balabolka and other programs.** Choose Piper TTS in the program's voice list (in Balabolka, on the
+SAPI 5 tab). Programs built on `System.Speech` or the `SAPI.SpVoice` object find it the same way.
+
+**Narrator** may list Piper TTS among its voices too (Settings → Accessibility → Narrator; on Windows 10,
+Settings → Ease of Access → Narrator). This is not guaranteed.
+
+## Piper TTS Voice Settings
+
+This window chooses the voice, its speed, speaker and volume, and holds the rules that change what the
+voice says. Open it from:
+
+- the Start menu: Piper TTS → Piper TTS Voice Settings;
+- the Settings... button in the Speech control panel, while Piper TTS is chosen there;
+- the installer's last page.
+
+Changes take effect from the next thing a program says; nothing needs restarting. Your settings
+belong to your Windows user account; the voices are shared by everyone on the computer. OK saves and
+closes, Apply saves, Cancel closes without saving. Ctrl+Tab switches between the two tabs, Voice and
+Speech text.
+
+### Voice tab
+
+- **Installed voices**: your voices, with language, quality, number of speakers and size. "(active)"
+  marks the voice Piper TTS speaks with.
+- **Use selected voice**: makes the selected voice the active one.
+- **Get more voices...**: downloads voices from the internet (see below).
+- **Add voice files...**: adds a voice you downloaded yourself, for example from
+  https://huggingface.co/rhasspy/piper-voices. Choose its `.onnx` file; the matching `.onnx.json` file
+  must be in the same folder under the same name plus `.json` (`en_US-amy-medium.onnx` and
+  `en_US-amy-medium.onnx.json`). Both are copied into the voices folder, together with the voice's
+  `MODEL_CARD` when it is there.
+- **Remove voice**: deletes the selected voice's files. The active voice cannot be removed; make another
+  voice active first.
+- **Open folder**: opens the voices folder, `C:\ProgramData\Piper TTS\voices`.
+- **Speaker**: for voices with several speakers (some have more than a hundred), chooses who speaks.
+- **Speed**: from -10 to +10; the label beside it shows the result, for example "1.6× faster". +10 is
+  about three times the voice's normal pace, -10 about a third of it. A program's own speed setting adds
+  to this one. Reset returns to Normal.
+- **Volume boost**: 0 to 200 %, where 100 % is the voice's normal level. Above 100 % a limiter keeps loud
+  passages from distorting; at 0 % (Off) the voice is silent. Reset returns to 100 %.
+- **Advanced**: "Use the voice's own expressiveness settings" (ticked at first) keeps the values each
+  voice comes with. Untick it to set **Expressiveness (noise scale)**, how much the voice's tone varies,
+  and **Timing variation (noise w)**, how much the length of its sounds varies. **Pause between
+  sentences** is in milliseconds (200 at first).
+
+### Speech text tab
+
+These rules change what Piper TTS says, never the text a program shows. They are saved in
+`%LOCALAPPDATA%\Piper TTS\lexicon.json`.
+
+- **Replacements**: words or phrases to say differently. Add... asks for "Instead of" and "Say", for
+  example instead of `NVDA` say `N V D A`. Capital letters do not matter. "Whole word only" (ticked at
+  first) matches whole words; untick it to match inside longer words too. Edit... and Remove change the
+  selected entry.
+- **Replace swear words with**: on at first; words on the list are spoken as "bleep", or as the word you
+  type in the box. Edit word list... shows the list, one word per line, with a Restore default list
+  button.
+- **Web links** (web and e-mail addresses): "Say the site name" (the default; `https://github.com/rhasspy`
+  is spoken "link to github dot com"), "Say 'link'", "Skip links" or "Read in full".
+- **Speak numbers the Piper TTS way** (on at first; English voices only): 0 to 99 as words; three digits
+  split in two, so 934 is "nine thirty four" and 105 "one oh five"; four or more digits one by one, so 2026
+  is "two zero two six"; decimals digit by digit after "point". Untick it to let the voice read numbers
+  its own way. Numbers joined to letters (MP3), times (10:30), ordinals (1st) and dates with slashes are
+  always read the voice's own way.
+
+### Below the tabs
+
+- **Text to speak**, **Speak**, **Stop**: speaks the text through Windows speech, as programs will hear
+  it. Speak saves the changes on both tabs first.
+- **Use Piper TTS as the default Windows voice**: programs that speak with the Windows default voice use
+  Piper TTS. It applies to your Windows user account.
+
+### Get more voices
+
+This needs an internet connection. The window lists the voices of the Piper voice catalogue
+(https://huggingface.co/rhasspy/piper-voices) that Piper TTS can speak, about 170 voices in nearly 50
+languages. It starts with your Windows language; choose another one, or "All languages", under Language.
+
+- Select a voice to see its details. They include its licence: some voices may be used for
+  non-commercial purposes only, so read the licence before using a voice in anything you sell or publish.
+- Download saves the voice in `C:\ProgramData\Piper TTS\voices` and checks that it arrived intact.
+  Cancel download stops a download. When you close the window, Piper TTS offers to make the new voice the
+  active one.
+- Quality: Medium and High voices sound best; Low and Very low voices sound thinner. Most voices are
+  about 63 MB, High ones up to about 140 MB.
+- "(installed)" marks voices you already have. The list is fetched once a day; without a connection the
+  last list is shown.
+
+Some English voices worth trying (under Language, choose English):
+
+| Voice | Accent | Quality | Size |
+|---|---|---|---|
+| Northern English Male | British | Medium | 63.2 MB (included) |
+| Alan | British | Medium | 63.2 MB |
+| Alba | Scottish | Medium | 63.2 MB |
+| Cori | British | High | 114.2 MB |
+| Lessac | American | Medium | 63.2 MB |
+| Amy | American | Medium | 63.2 MB |
+| Kristin | American | Medium | 63.5 MB |
+| Joe | American | Medium | 63.2 MB |
+| Ljspeech | American | High | 114.2 MB |
+| Ryan | American | High | 120.8 MB |
+
+## Uninstall
+
+If a screen reader or another program speaks with Piper TTS, switch it to another voice first: a program
+left on Piper TTS goes silent once the voice is removed.
+
+Open Settings → Apps → Apps & features (on Windows 11: Installed apps), choose Piper TTS, then Uninstall.
+"Uninstall Piper TTS" in the Start menu's Piper TTS folder does the same.
+
+This removes the programs, the voice entry and the included voice. It keeps:
+
+- the voices you downloaded or added, in `C:\ProgramData\Piper TTS\voices`, so that a later install
+  finds them again. Delete that folder to remove them.
+- your settings and rules (`HKEY_CURRENT_USER\Software\Piper TTS` and the folder
+  `%LOCALAPPDATA%\Piper TTS`). Delete them yourself for a completely clean removal.
+
+If a program still had the voice loaded, Windows removes the last files at the next restart.
+
+## Troubleshooting
+
+**Piper TTS is missing from a program's voice list.**
+
+- Close the program and open it again: many programs read the voice list only when they start.
+- Windows Settings' own speech page, Microsoft Edge's Read aloud and other programs that list only
+  Microsoft's newer voices do not show SAPI 5 voices such as Piper TTS.
+- 32-bit programs (NVDA before 2026.1, many games) use the 32-bit half of the voice, which is always
+  installed. If such a program still does not list it, run the installer again to repair the
+  installation.
+
+**No sound, or the program reports an error.**
+
+- Open Piper TTS Voice Settings: it checks the active voice when it opens and says what is wrong
+  (missing voice files, for example), and its Speak button tests the voice.
+- Look in the logs folder: paste `%LOCALAPPDATA%\Piper TTS\logs` into File Explorer's address bar.
+  `host-<voice>.log` comes from the voice host, the background program that runs the Piper voice (one
+  line per request). `sapi.log` comes from the voice inside the program that speaks and is written when
+  something fails. For a line on every request in `sapi.log`, set the DWORD value `Debug` to 1 under
+  `HKEY_CURRENT_USER\Software\Piper TTS\SAPI`, for example from a command prompt:
+
+  ```
+  reg add "HKCU\Software\Piper TTS\SAPI" /v Debug /t REG_DWORD /d 1 /f
+  ```
+
+  and set it back to 0 afterwards. Each log is kept under about 1 MB (the previous part is kept as
+  `.1`).
+
+**The first sentence after a break is slow.** The voice host starts when a program first speaks and
+closes after 10 minutes without use, to free memory. The first sentence after that takes about a second
+longer while the voice loads.
+
+**The voice reads numbers digit by digit, says "bleep" or says "link to ...".** These are the rules on
+the Speech text tab of Piper TTS Voice Settings; change or switch them off there.
+
+**An antivirus program warns about Piper TTS.** The programs are not code-signed, so some antivirus
+products may flag the installer or `PiperSapiHost.exe`. If you trust where the installer came from,
+restore the file and allow it, and report the false alarm to the antivirus maker.
+
+## Limitations
+
+- Programs see one voice, "Piper TTS". Which Piper voice speaks is chosen in Piper TTS Voice Settings and
+  applies to all programs at once.
+- No pitch control: Piper cannot change pitch, so pitch settings in programs have no effect.
+- In SSML or SAPI XML, only changes of speed (rate) and volume are followed; pitch, emphasis and other
+  prosody changes are ignored.
+- Programs that highlight the word being spoken get estimated word positions (Piper voices carry no word
+  timing), so the highlight can run slightly ahead or behind the voice.
+- Voices that need Japanese, Thai, Hebrew, Lithuanian or Chinese phonemizers are not offered: the Piper
+  library this version is built on (libpiper 1.8.0) cannot speak them.
+- The number rules work for English voices only.
+- 64-bit Windows 10 or 11 only, and the programs are not code-signed (see Install).
+
+## Build from source
+
+This part is for developers.
+
+Requirements: 64-bit Windows 10 or 11; Visual Studio 2026 with "Desktop development with C++" (the MSVC
+x64 and x86 tools, a Windows 10/11 SDK and "C++ CMake tools for Windows", which supply CMake and Ninja);
+Python 3.10 or later; Git; an internet connection for the first fetch.
+
+Git does not hold the included voice model. Download
+`en_GB-northern_english_male-medium.onnx` (63,201,294 bytes, MD5 `4c9a9735bfb76ad67c8b31b23d6840a0`) from
+https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/northern_english_male/medium/en_GB-northern_english_male-medium.onnx
+into `voices\` before running the tests or building the installer.
+
+From the repository root, in this order (the elevated steps need a command prompt run as administrator):
+
+1. `python build.py fetch`: the pinned inputs (ONNX Runtime 1.22.0, piper1-gpl v1.8.0, doctest, Inno
+   Setup 6.7.3 unpacked portably into `tools\innosetup`), checked against their SHA-256.
+2. `python build.py libpiper`: builds libpiper from piper1-gpl v1.8.0 and ONNX Runtime 1.22.0 into
+   `third_party\libpiper`. It also clones eSpeak NG, so it needs the network. `--from <dir>` copies an
+   existing libpiper install instead.
+3. `python build.py build`: `build\x64` and `build\x86` with Ninja and MSVC.
+4. `python build.py test`: unit tests (x64 and x86), the host test and the settings window's self-test.
+5. `python build.py stage`: `dist\stage` in the install layout.
+6. `python build.py register-dev` (elevated): registers `dist\stage` as the Piper TTS voice, for testing
+   without the installer. Then `python build.py test --sapi` runs the tests above plus the end-to-end
+   SAPI smoke test for x64 and x86 (it speaks aloud on the default audio device).
+   `python build.py unregister-dev` (elevated) removes the registration again.
+7. `python build.py installer`: `dist\PiperTTS-Setup-<version>.exe` and the source archive
+   `dist\PiperTTS-Source-<version>.zip` (the committed files at `HEAD`).
+8. `powershell -ExecutionPolicy Bypass -File tools\test_installer.ps1` (elevated): silent install, file and
+   registry checks, speech from 64-bit and 32-bit programs, a repair install, uninstall, and a check that
+   voices the user added survive it. It removes a dev registration first and puts it back at the end.
+
+`python build.py all` runs libpiper (when missing), build, test, stage and installer in one go.
+`register-dev` refuses to run while the installed product owns the voice entry, and `test_installer.ps1`
+stops when Piper TTS is installed (pass `-Force` to install over it and remove it). The version number
+lives in `VERSION`.
+
+Repository layout:
+
+| Folder | Contents |
+|---|---|
+| `src/common/` | code shared by the engine, the host and the settings window: pipe protocol, settings, sentence splitting, speech text rules, resampling |
+| `src/engine/` | `PiperSapi.dll`, the SAPI 5 engine (x64 and x86) and the Settings... button |
+| `src/host/` | `PiperSapiHost.exe`, the synthesis host (libpiper and ONNX Runtime behind a named pipe) |
+| `src/settings/` | `PiperVoiceSettings.exe`, the settings window and the voice downloader |
+| `tests/` | unit tests (doctest), the host test, the SAPI smoke test, test data |
+| `installer/` | Inno Setup script, the installer's information page, the icon |
+| `tools/` | the installer test, the icon generator; `fetch` unpacks Inno Setup here |
+| `LICENSES/` | licence texts installed with the product |
+| `vendor/` | single-header libraries: doctest and nlohmann/json (versions and hashes in `vendor/README.md`) |
+| `voices/` | the included voice's config and model card (the model itself is downloaded, see above) |
+| `docs/` | design spec, implementation plans, research notes |
+| `research/` | the SAPI probe used during research |
+| `downloads/`, `third_party/`, `build/`, `dist/` | made by the build, not in git |
+
+## Licence and credits
+
+Piper TTS for Windows is free software under the GNU General Public License v3 (`LICENSE`). Its source
+code is distributed beside every installer as `PiperTTS-Source-<version>.zip`. The `LICENSES` folder in
+the install folder holds the licences of everything it includes.
+
+It is built on:
+
+- **Piper** (libpiper from OHF-Voice/piper1-gpl, v1.8.0), GPL v3: https://github.com/OHF-Voice/piper1-gpl
+- **eSpeak NG** (pronunciation; built into libpiper), GPL v3: https://github.com/espeak-ng/espeak-ng
+- **ONNX Runtime** by Microsoft, MIT licence: https://github.com/microsoft/onnxruntime
+- **nlohmann/json**, MIT licence: https://github.com/nlohmann/json
+- **doctest** (tests only, not installed), MIT licence: https://github.com/doctest/doctest
+- **Inno Setup** builds the installer: https://jrsoftware.org/isinfo.php
+
+The voices are trained on datasets by their respective authors; each voice's `MODEL_CARD` names its
+dataset and licence. The included "Northern English Male" voice is trained on OpenSLR 83
+(http://www.openslr.org/83/), licensed CC BY-SA 4.0.
