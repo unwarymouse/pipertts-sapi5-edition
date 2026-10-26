@@ -22,4 +22,47 @@ struct PlanItem {
 std::vector<PlanItem> plan_fragments(const SPVTEXTFRAG* frags);
 bool plan_has_speech(const std::vector<PlanItem>& plan);   // any Text with a non-whitespace character, or any Silence
 
+// A bookmark inside a step. Piece: char_offset is a position in text (0..length), and the event goes at the matching
+// point of the piece's audio. Silence: 0 puts it before the silence, silence_ms after it.
+struct BookmarkAt { std::wstring name; size_t char_offset; };
+
+// Where a stretch of a piece's text comes from: text[char_offset...] is the application's text from src_offset on, for
+// at most src_length characters. A piece has one per fragment it draws on, in text order.
+struct SourceSpan { size_t char_offset = 0; ULONG src_offset = 0; ULONG src_length = 0; };
+
+struct SpeakStep {
+    enum class Kind { Piece, Silence } kind = Kind::Piece;
+    std::wstring text;            // Piece: the text to synthesize
+    ULONG src_offset = 0;         // Piece: original-text offset of text[0] (for events)
+    ULONG src_length = 0;         // Piece: original-text length covered by this piece
+    int rate_adj = 0; ULONG volume = 100; bool spell_out = false;
+    bool sentence_end = true;     // Piece: ended at a sentence terminator / line break / end of text (pause allowed after it)
+    bool last_in_plan = false;    // Piece: nothing speakable follows in this Speak (no later Piece)
+    std::vector<BookmarkAt> bookmarks;   // Piece: bookmarks that fall inside or at the end of this piece; Silence: before or after it
+    ULONG silence_ms = 0;         // Silence
+    std::vector<SourceSpan> sources;     // Piece: where its characters come from (source_range reads them)
+};
+
+// The plan as steps. Consecutive Text items that are not spell_out and share rate_adj and volume form one run, cut
+// with split_sentences(run, max_weight) into Pieces (sentence_end from the split). Their texts are joined as they are,
+// except that a space goes between two that meet without whitespace (SAPI drops the whitespace after a tag, so
+// "<emph>very</emph> big" arrives as "very", "big"), unless the second starts with , . ; : ! ? ) ] } or an ellipsis or
+// a CJK comma, full stop, exclamation or question mark. A Bookmark does not break a run; a Silence (a Silence step), a
+// spell_out Text (a Piece of its own, sentence_end true) and a change of rate_adj or volume do. The last piece of a
+// run that is broken that way keeps sentence_end only when the run ended a sentence there (a terminator or a line
+// break). last_in_plan: no Piece follows. Offsets: a piece's src_offset is where its first character came from, and
+// src_length reaches to the end of its last one (markup between two fragments included).
+// Bookmarks keep their order. One in a run goes to the piece whose [offset, offset + length] holds it (char_offset
+// relative to the piece), one in the whitespace before a piece to that piece at 0, one after the run's last piece to
+// that piece at its length. One in a run without pieces goes to the start of the next step (a piece at 0, a silence
+// before it), or with no step after it to the end of the last step (a piece at its length, a silence after it); a
+// plan without steps drops them (Speak queues the bookmarks of a plan without speech itself).
+std::vector<SpeakStep> build_steps(const std::vector<PlanItem>& plan, size_t max_weight = 200);
+
+// The stretch of the application's text that piece.text[char_offset, char_offset + length) came from: from where its
+// first character came from to the end of its last one's, so a stretch across two fragments covers the markup between
+// them. A space build_steps put between fragments maps to the end of the fragment before it.
+struct SourceRange { ULONG offset = 0; ULONG length = 0; };
+SourceRange source_range(const SpeakStep& piece, size_t char_offset, size_t length);
+
 } // namespace piper_sapi

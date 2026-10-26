@@ -87,14 +87,15 @@ size_t part_end(std::wstring_view text, size_t from, size_t to, size_t max_weigh
 }
 
 // Adds the piece text[from, to) (from at a non-space) without its trailing whitespace, cut into parts
-// of at most max_weight (0: uncut); each part starts at its first non-space character.
+// of at most max_weight (0: uncut); each part starts at its first non-space character. Only the last part
+// ends the piece's sentence.
 void add_piece(std::wstring_view text, size_t from, size_t to, size_t max_weight, std::vector<TextSpan>& pieces) {
     while (to > from && is_space(text[to - 1])) --to;
     while (from < to) {
         const size_t end = max_weight > 0 ? part_end(text, from, to, max_weight) : to;
         size_t last = end;
         while (is_space(text[last - 1])) --last;    // the spaces before a cut at a space
-        pieces.push_back({from, last - from});
+        pieces.push_back({from, last - from, end == to});
         from = skip_spaces(text, end);
     }
 }

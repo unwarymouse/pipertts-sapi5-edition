@@ -6,7 +6,9 @@
 
 namespace piper_sapi {
 
-struct TextSpan { size_t offset; size_t length; };   // UTF-16 code units, relative to the string passed in
+// UTF-16 code units, relative to the string passed in. sentence_end (split_sentences): false for each part cut
+// from a longer piece but its last, true for a span that ends at a terminator, a line break or the end of the text.
+struct TextSpan { size_t offset; size_t length; bool sentence_end = true; };
 
 // Per-character cost in "letters", from the Godot Piper project's measurements: a letter, mark, space,
 // control or prose punctuation . , ; : ' " - ( ) ? ! costs 1; any other ASCII symbol 4; a digit 6
@@ -32,7 +34,7 @@ size_t text_weight(std::wstring_view text);
 // budget that is followed by whitespace and is not the first character of the text left to cut (keeping
 // the punctuation with the left part; "1,000" and "10:30" stay whole, a leading "- " is no cut), else at
 // the last space, else hard (taking at least one character, never half a surrogate pair); max_weight 0
-// means no cutting.
+// means no cutting. Every part of a cut piece but the last has sentence_end false.
 std::vector<TextSpan> split_sentences(std::wstring_view text, size_t max_weight = 200);
 
 // Whitespace-separated words of a piece (offsets relative to the piece).

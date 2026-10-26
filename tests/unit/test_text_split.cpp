@@ -130,3 +130,26 @@ TEST_CASE("words and proportional offsets") {
     const std::wstring_view weightless = L"\xDC00 \xDC00";           // lone low surrogates weigh nothing
     CHECK(place_word_offsets(weightless, split_words(weightless), 100) == std::vector<uint64_t>{0, 0});
 }
+
+TEST_CASE("sentence_end: only the parts cut from a long piece are not sentence ends") {
+    std::wstring longer;
+    for (int i = 0; i < 12; ++i) longer += L"this clause has some words in it, ";
+    longer += L"and it ends here.";
+    const auto spans = split_sentences(longer, 100);
+    REQUIRE(spans.size() >= 4);
+    for (size_t i = 0; i + 1 < spans.size(); ++i) CHECK_FALSE(spans[i].sentence_end);
+    CHECK(spans.back().sentence_end);
+    const auto followed = split_sentences(longer + L" Short one.", 100);   // the long sentence's last part ends it
+    REQUIRE(followed.size() == spans.size() + 1);
+    CHECK(followed[followed.size() - 2].sentence_end);
+    CHECK(followed.back().sentence_end);
+    const auto hard = split_sentences(std::wstring(300, L'x'), 100);       // hard cuts too
+    REQUIRE(hard.size() == 3);
+    CHECK_FALSE(hard[0].sentence_end); CHECK_FALSE(hard[1].sentence_end); CHECK(hard[2].sentence_end);
+    for (const TextSpan& s : split_sentences(L"Hello world. How are you? Fine!\nNext line")) CHECK(s.sentence_end);
+    const auto none = split_sentences(L"no terminator at all");
+    REQUIRE(none.size() == 1);
+    CHECK(none[0].sentence_end);
+    const TextSpan two_values{3, 4};                                        // aggregate init with two values
+    CHECK(two_values.sentence_end);
+}
