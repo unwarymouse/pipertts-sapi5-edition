@@ -1,0 +1,102 @@
+// PiperVoiceSettings.exe: the Piper TTS settings window (spec 3.3). The Speech control panel's Settings... button
+// starts it through the engine's DisplayUI (--parent), the Start menu without arguments, build.py with --selftest.
+//   [--parent <hwnd>] [--voices-dir <dir>] [--install-dir <dir>] [--settings-key <HKCU subkey>] [--lexicon <path>]
+//   [--selftest] [--set-default]
+#include <windows.h>
+#include <commctrl.h>
+#include <objbase.h>
+#include <shellapi.h>
+#include <cstdint>
+#include <cwchar>
+#include <string>
+#include "lexicon.h"
+#include "main_dialog.h"
+#include "paths.h"
+#include "resource.h"
+#include "settings.h"
+
+using namespace piper_sapi;
+using namespace piper_sapi::settings;
+
+namespace {
+constexpr wchar_t kSelfTestKey[] = L"Software\\Piper TTS Test\\SAPI";
+
+struct Options {
+    DialogContext ctx;
+    bool set_default = false;
+};
+
+std::wstring temp_dir() {
+    wchar_t buffer[MAX_PATH + 1];
+    const DWORD n = GetTempPathW(MAX_PATH + 1, buffer);
+    std::wstring dir(buffer, n > 0 && n <= MAX_PATH ? n : 0);
+    while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+    return dir;
+}
+
+Options parse_command_line() {
+    Options o;
+    // Where things are: the voice token the installer wrote; without one (a dev run), the folder above bin.
+    const std::wstring root = parent_directory(module_directory(nullptr));
+    if (const auto machine = load_machine_settings()) {
+        o.ctx.install_dir = machine->install_dir;
+        o.ctx.voices_dir = machine->voices_dir.empty() ? L"C:\\ProgramData\\Piper TTS\\voices" : machine->voices_dir;   // as the engine
+        o.ctx.default_voice = machine->default_voice;
+    } else {
+        o.ctx.install_dir = root;
+        o.ctx.voices_dir = join_path(root, L"voices");
+    }
+    bool key_given = false, lexicon_given = false;
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; argv && i < argc; ++i) {
+        const std::wstring option = argv[i];
+        const bool has_value = i + 1 < argc;
+        if (option == L"--selftest") {
+            o.ctx.selftest = true;
+        } else if (option == L"--set-default") {
+            o.set_default = true;
+        } else if (option == L"--parent" && has_value) {
+            const auto handle = reinterpret_cast<HWND>(static_cast<uintptr_t>(std::wcstoull(argv[++i], nullptr, 0)));
+            o.ctx.parent = handle && IsWindow(handle) ? handle : nullptr;
+        } else if (option == L"--voices-dir" && has_value) {
+            o.ctx.voices_dir = argv[++i];
+        } else if (option == L"--install-dir" && has_value) {
+            o.ctx.install_dir = argv[++i];
+        } else if (option == L"--settings-key" && has_value) {
+            o.ctx.settings_key = argv[++i];
+            key_given = true;
+        } else if (option == L"--lexicon" && has_value) {
+            o.ctx.lexicon_path = argv[++i];
+            lexicon_given = true;
+        }   // anything else is ignored: the window opens all the same
+    }
+    LocalFree(argv);
+    if (!lexicon_given) o.ctx.lexicon_path = lexicon_path();
+    if (o.ctx.selftest) {   // the self-test never touches the user's own settings or speech text rules
+        if (!key_given) o.ctx.settings_key = kSelfTestKey;
+        if (!lexicon_given) o.ctx.lexicon_path = join_path(temp_dir(), L"piper_sapi_tests\\settings_selftest\\lexicon.json");
+    }
+    return o;
+}
+} // namespace
+
+int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    INITCOMMONCONTROLSEX controls{};
+    controls.dwSize = sizeof controls;
+    controls.dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_UPDOWN_CLASS | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_TAB_CLASSES;
+    InitCommonControlsEx(&controls);
+    const Options o = parse_command_line();
+    int rc = 0;
+    if (o.set_default) {
+        rc = set_default_voice_to_piper(true) ? 0 : 1;
+    } else if (o.ctx.selftest) {
+        rc = run_selftest(instance, o.ctx);
+    } else if (DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), o.ctx.parent, MainDialogProc, reinterpret_cast<LPARAM>(&o.ctx)) == -1) {
+        MessageBoxW(o.ctx.parent, L"The Piper TTS Voice Settings window could not be opened.", L"Piper TTS", MB_OK | MB_ICONERROR);
+        rc = 1;
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return rc;
+}

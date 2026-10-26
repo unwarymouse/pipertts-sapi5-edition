@@ -1,0 +1,38 @@
+#pragma once
+#include <windows.h>
+#include <string>
+#include "settings.h"
+
+namespace piper_sapi::settings {
+
+// What the settings window works on. main.cpp fills it from the voice token (load_machine_settings) and the command
+// line; --voices-dir, --install-dir, --settings-key and --lexicon are dev and self-test overrides.
+struct DialogContext {
+    std::wstring voices_dir, install_dir, settings_key = kUserSettingsKey;
+    std::wstring default_voice = kDefaultVoiceId;   // the token's DefaultVoice: what an empty ActiveVoice stands for
+    std::wstring lexicon_path;                        // the speech text rules file (lexicon_path() unless --lexicon)
+    HWND parent = nullptr;                            // owner window (--parent from DisplayUI), or none
+    bool selftest = false;
+};
+
+// IDD_MAIN's dialog procedure. WM_INITDIALOG's lParam is a const DialogContext*, copied by the dialog.
+INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+
+// --selftest (build.py test): the dialog, hidden, driven through its controls and model functions. It writes only
+// ctx.settings_key and ctx.lexicon_path and deletes both at the end; it never shows a window or a message box.
+// 0 = passed, 1 = failed; each check is reported through OutputDebugStringW and stderr or the parent's console.
+int run_selftest(HINSTANCE instance, const DialogContext& ctx);
+
+// Helpers the pages share.
+// Enables or disables a control. A control that is disabled while it has the focus first hands the focus on to the
+// next control in the Tab order, so a keyboard or screen reader user is never left on a dead control.
+void enable_control(HWND control, bool enable);
+// The accessible name of a control that has no static label before it (Dynamic Annotation of PROPID_ACC_NAME).
+void set_accessible_name(HWND control, const wchar_t* name);
+// The accessible value a screen reader reads for a control (Dynamic Annotation of PROPID_ACC_VALUE).
+void set_accessible_value(HWND control, const wchar_t* value);
+// A report-view column `width` pixels wide at 96 DPI, scaled to the list's DPI.
+void add_list_column(HWND list, int index, const wchar_t* title, int width);
+std::wstring window_text(HWND window);
+
+} // namespace piper_sapi::settings

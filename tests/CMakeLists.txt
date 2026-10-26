@@ -19,6 +19,9 @@ target_compile_definitions(unit_tests PRIVATE "TEST_REPO_ROOT=L\"${PIPER_REPO_RO
 target_compile_definitions(unit_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS)
 add_test(NAME unit_tests COMMAND unit_tests)
 if(PIPER_X64)
+  # The settings window's voices model is x64 only, like the window: its source is linked into the x64 tests directly.
+  target_sources(unit_tests PRIVATE unit/test_voices_model.cpp "${PIPER_REPO_ROOT}/src/settings/voices_model.cpp")
+  target_include_directories(unit_tests PRIVATE "${PIPER_REPO_ROOT}/src/settings")
   add_executable(host_test host_test/host_test.cpp)
   target_link_libraries(host_test PRIVATE piper_common)
 endif()

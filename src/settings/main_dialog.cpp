@@ -1,0 +1,533 @@
+// The settings window (spec 3.3): a tab control hosting the Voice and Speech text pages, the Test group, the status
+// line, the default-voice check box and OK / Cancel / Apply; the helpers the pages share; and the --selftest.
+#include "main_dialog.h"
+#include <commctrl.h>
+#include <uxtheme.h>
+#include <windowsx.h>
+#include <initguid.h>   // defines the GUIDs of the two headers below (PROPID_ACC_NAME, LiveSetting_Property_GUID) here
+#include <oleacc.h>
+#include <UIAutomation.h>
+#include <algorithm>
+#include <initializer_list>
+#include <iterator>
+#include <string>
+#include <vector>
+#include "lexicon.h"
+#include "paths.h"
+#include "resource.h"
+#include "speak_test.h"
+#include "text_page.h"
+#include "utf.h"
+#include "voice_page.h"
+#include "voices_model.h"
+
+namespace piper_sapi::settings {
+
+namespace {
+constexpr wchar_t kTitle[] = L"Piper TTS";
+constexpr wchar_t kTestSentence[] = L"Hello, I am Piper TTS, a free neural voice for Windows.";
+constexpr UINT kRelayout = WM_APP + 1;   // posted after a DPI change: places the pages once the dialog has rescaled
+
+std::wstring join(const std::vector<std::wstring>& lines) {
+    std::wstring text;
+    for (const std::wstring& line : lines) text += (text.empty() ? L"" : L" ") + line;
+    return text;
+}
+
+// A polite live region (UI Automation's LiveSetting, set through Dynamic Annotation): screen readers that follow live
+// regions announce the text whenever set_status raises EVENT_OBJECT_LIVEREGIONCHANGED.
+void make_live_region(HWND control) {
+    IAccPropServices* services = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&services)))) return;
+    VARIANT value;
+    VariantInit(&value);
+    value.vt = VT_I4;
+    value.lVal = Polite;
+    services->SetHwndProp(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, LiveSetting_Property_GUID, value);
+    services->Release();
+}
+
+class MainDialog {
+public:
+    explicit MainDialog(const DialogContext& ctx) : ctx_(ctx) {}
+    BOOL init(HWND hwnd);
+    INT_PTR command(int id, int code);
+    INT_PTR notify(const NMHDR* header);
+    void layout_pages();
+    void destroy();
+    bool owns(HWND window) const { return window == hwnd_ || IsChild(hwnd_, window); }
+    void cycle_page(int step);   // Ctrl+Tab and Ctrl+Shift+Tab, from the message filter
+
+    VoicePage voice;
+    TextPage text;
+
+private:
+    void show_page(int index, bool focus_first);
+    bool apply();
+    void speak();
+    void close(int result);
+    void on_change() { if (ready_) update_apply(); }
+    void update_apply();
+    void set_status(const std::wstring& line);
+    bool interactive() const { return !ctx_.selftest; }   // the hidden self-test window never moves the focus
+    HWND item(int id) const { return GetDlgItem(hwnd_, id); }
+    HWND page_window(int index) const { return index == 0 ? voice.hwnd() : text.hwnd(); }
+
+    DialogContext ctx_;
+    HWND hwnd_ = nullptr;
+    SpeakTester tester_;
+    HHOOK filter_ = nullptr;
+    HICON icons_[2] = {};
+    int page_ = 0;
+    bool default_saved_ = false;   // the default-voice check box as last read from or written to the registry
+    bool ready_ = false;           // set up: page notifications may recompute Apply
+};
+
+MainDialog* g_dialog = nullptr;   // the settings window, for the message filter (one per process)
+
+// The modal loop hands every message to WH_MSGFILTER hooks (MSGF_DIALOGBOX) before IsDialogMessage, which would take
+// Ctrl+Tab for a plain Tab. Ctrl+Tab / Ctrl+PageDown and Ctrl+Shift+Tab / Ctrl+PageUp switch pages, as in a property
+// sheet; messages for the Replacement and Swear words dialogs and for message boxes pass untouched.
+LRESULT CALLBACK message_filter(int code, WPARAM wparam, LPARAM lparam) {
+    try {
+        if (code == MSGF_DIALOGBOX && g_dialog && lparam) {
+            const MSG& m = *reinterpret_cast<const MSG*>(lparam);
+            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0, alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            if (m.message == WM_KEYDOWN && ctrl && !alt && g_dialog->owns(m.hwnd)) {
+                int step = 0;
+                if (m.wParam == VK_TAB) step = (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
+                else if (m.wParam == VK_NEXT) step = 1;
+                else if (m.wParam == VK_PRIOR) step = -1;
+                if (step != 0) {
+                    g_dialog->cycle_page(step);
+                    return 1;
+                }
+            }
+        }
+    } catch (...) {   // nothing may unwind into user32
+    }
+    return CallNextHookEx(nullptr, code, wparam, lparam);
+}
+
+BOOL MainDialog::init(HWND hwnd) {
+    hwnd_ = hwnd;
+    const auto instance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE));
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const int metrics[2][2] = {{SM_CXICON, SM_CYICON}, {SM_CXSMICON, SM_CYSMICON}};
+    for (int i = 0; i < 2; ++i) {
+        icons_[i] = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, GetSystemMetricsForDpi(metrics[i][0], dpi),
+                                                  GetSystemMetricsForDpi(metrics[i][1], dpi), LR_DEFAULTCOLOR));
+        SendMessageW(hwnd, WM_SETICON, i == 0 ? ICON_BIG : ICON_SMALL, reinterpret_cast<LPARAM>(icons_[i]));
+    }
+    const HWND tabs = item(IDC_TABS);
+    const wchar_t* const names[] = {L"Voice", L"Speech text"};
+    for (int i = 0; i < 2; ++i) {
+        TCITEMW tab{};
+        tab.mask = TCIF_TEXT;
+        tab.pszText = const_cast<LPWSTR>(names[i]);
+        TabCtrl_InsertItem(tabs, i, &tab);
+    }
+    const auto changed = [this] { on_change(); };
+    const auto status = [this](const std::wstring& line) { set_status(line); };
+    voice.create(instance, hwnd, ctx_, {changed, status});
+    text.create(instance, hwnd, ctx_.lexicon_path, {changed, status});
+    if (!voice.hwnd() || !text.hwnd()) {
+        close(-1);
+        return FALSE;
+    }
+    for (int i = 0; i < 2; ++i) EnableThemeDialogTexture(page_window(i), ETDT_ENABLETAB);
+    layout_pages();
+    std::vector<std::wstring> problems;
+    voice.load(problems);
+    text.load(problems);
+    SetDlgItemTextW(hwnd, IDC_TEST_TEXT, kTestSentence);
+    default_saved_ = default_voice_is_piper();
+    CheckDlgButton(hwnd, IDC_DEFAULT_VOICE, default_saved_ ? BST_CHECKED : BST_UNCHECKED);
+    make_live_region(item(IDC_STATUS));
+    set_status(join(problems));
+    show_page(0, false);
+    ready_ = true;
+    update_apply();
+    g_dialog = this;
+    filter_ = SetWindowsHookExW(WH_MSGFILTER, message_filter, nullptr, GetCurrentThreadId());
+    if (interactive()) SetFocus(GetDlgItem(voice.hwnd(), IDC_VOICE_LIST));   // what the window is about comes first
+    return FALSE;   // the focus is set
+}
+
+void MainDialog::destroy() {
+    if (filter_) UnhookWindowsHookEx(filter_);
+    filter_ = nullptr;
+    if (g_dialog == this) g_dialog = nullptr;
+    for (HICON& icon : icons_) {
+        if (icon) DestroyIcon(icon);
+        icon = nullptr;
+    }
+}
+
+// The pages fill the tab's display area and follow the tab control in the z-order, which is the Tab order: tab strip,
+// the page shown, then the controls below the tabs.
+void MainDialog::layout_pages() {
+    const HWND tabs = item(IDC_TABS);
+    if (!tabs || !voice.hwnd() || !text.hwnd()) return;
+    RECT area{};
+    GetWindowRect(tabs, &area);
+    MapWindowPoints(HWND_DESKTOP, hwnd_, reinterpret_cast<POINT*>(&area), 2);
+    TabCtrl_AdjustRect(tabs, FALSE, &area);
+    for (const HWND page : {text.hwnd(), voice.hwnd()})
+        SetWindowPos(page, tabs, area.left, area.top, area.right - area.left, area.bottom - area.top, SWP_NOACTIVATE);
+}
+
+// Shows page `index`. The focus moves to its first control when asked to, or when it was on the page being hidden.
+void MainDialog::show_page(int index, bool focus_first) {
+    index = std::clamp(index, 0, 1);
+    const HWND shown = page_window(index), hidden = page_window(1 - index);
+    const HWND focus = GetFocus();
+    ShowWindow(shown, SW_SHOW);
+    page_ = index;
+    if (interactive() && (focus_first || (focus && IsChild(hidden, focus)))) {
+        if (const HWND first = GetNextDlgTabItem(shown, nullptr, FALSE))
+            SendMessageW(hwnd_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(first), TRUE);
+    }
+    ShowWindow(hidden, SW_HIDE);
+}
+
+// Ctrl+Tab on the tab strip leaves the focus there (the strip announces the new tab); anywhere else it moves into the
+// new page, to its first control.
+void MainDialog::cycle_page(int step) {
+    const int next = ((page_ + step) % 2 + 2) % 2;
+    const HWND tabs = item(IDC_TABS);
+    TabCtrl_SetCurSel(tabs, next);
+    show_page(next, GetFocus() != tabs);
+}
+
+INT_PTR MainDialog::notify(const NMHDR* header) {
+    if (header->idFrom != IDC_TABS || header->code != TCN_SELCHANGE) return FALSE;
+    show_page(TabCtrl_GetCurSel(header->hwndFrom), false);   // arrows on the tab strip keep the focus on it
+    return TRUE;
+}
+
+INT_PTR MainDialog::command(int id, int code) {
+    switch (id) {
+        case IDC_SPEAK: speak(); return TRUE;
+        case IDC_STOP: tester_.stop(); return TRUE;
+        case IDC_DEFAULT_VOICE:
+            if (code == BN_CLICKED) update_apply();
+            return TRUE;
+        case IDC_TEST_TEXT:   // Enter in the test sentence speaks it rather than closing the window
+            if (code == EN_SETFOCUS) SendMessageW(hwnd_, DM_SETDEFID, IDC_SPEAK, 0);
+            else if (code == EN_KILLFOCUS) SendMessageW(hwnd_, DM_SETDEFID, IDOK, 0);
+            return TRUE;
+        case IDC_APPLY: apply(); return TRUE;
+        case IDOK:
+            if (apply()) close(IDOK);
+            else if (interactive())
+                MessageBoxW(hwnd_, (L"Not everything could be saved. " + window_text(item(IDC_STATUS))).c_str(), kTitle, MB_OK | MB_ICONWARNING);
+            return TRUE;
+        case IDCANCEL: close(IDCANCEL); return TRUE;   // nothing is written
+        default: return FALSE;
+    }
+}
+
+// Writes what differs from what is stored: the voice settings, the speech text rules, the default Windows voice.
+bool MainDialog::apply() {
+    std::vector<std::wstring> errors;
+    bool wrote = false;
+    std::wstring error;
+    if (voice.changed()) {
+        if (voice.apply(error)) wrote = true;
+        else errors.push_back(error);
+    }
+    if (text.changed()) {
+        error.clear();
+        if (text.apply(error)) wrote = true;
+        else errors.push_back(error);
+    }
+    const bool want_default = IsDlgButtonChecked(hwnd_, IDC_DEFAULT_VOICE) == BST_CHECKED;
+    if (want_default != default_saved_) {
+        if (set_default_voice_to_piper(want_default)) {
+            default_saved_ = want_default;
+            wrote = true;
+        } else {
+            errors.push_back(L"The default Windows voice could not be changed.");
+        }
+    }
+    if (!errors.empty()) set_status(join(errors));
+    else if (wrote) set_status(L"Settings saved. Programs pick up the new voice with their next sentence.");
+    update_apply();
+    return errors.empty();
+}
+
+// Applies first: the engine reads the settings and the speech text rules at its next Speak, so the test says what the
+// window shows.
+void MainDialog::speak() {
+    apply();
+    const std::wstring sentence = window_text(item(IDC_TEST_TEXT));
+    if (sentence.empty()) {
+        set_status(L"Type a sentence to speak first.");
+        return;
+    }
+    std::wstring error;
+    if (!tester_.speak(sentence, error)) set_status(error);
+}
+
+void MainDialog::close(int result) {
+    if (ctx_.selftest) DestroyWindow(hwnd_);   // the self-test's window is modeless
+    else EndDialog(hwnd_, result);
+}
+
+void MainDialog::update_apply() {
+    const bool default_changed = (IsDlgButtonChecked(hwnd_, IDC_DEFAULT_VOICE) == BST_CHECKED) != default_saved_;
+    const bool dirty = voice.changed() || text.changed() || default_changed;
+    const HWND apply_button = item(IDC_APPLY);
+    if (!dirty && GetFocus() == apply_button)   // pressed from the keyboard: OK is the next step, not the tab strip
+        SendMessageW(hwnd_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(item(IDOK)), TRUE);
+    enable_control(apply_button, dirty);
+}
+
+void MainDialog::set_status(const std::wstring& line) {
+    const HWND status = item(IDC_STATUS);
+    SetWindowTextW(status, line.c_str());
+    if (!line.empty()) NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, status, OBJID_CLIENT, CHILDID_SELF);
+}
+
+// ---- self-test ----
+
+// Each check on a line: OutputDebugStringW, and stderr when the parent passed one, else the parent's console.
+class SelfTestLog {
+public:
+    SelfTestLog() {
+        const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+        if (err && err != INVALID_HANDLE_VALUE) {
+            out_ = err;
+        } else if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            out_ = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            owned_ = out_ != INVALID_HANDLE_VALUE;
+        }
+    }
+    SelfTestLog(const SelfTestLog&) = delete;
+    SelfTestLog& operator=(const SelfTestLog&) = delete;
+    ~SelfTestLog() {
+        if (owned_) CloseHandle(out_);
+    }
+    void line(const std::wstring& text) {
+        OutputDebugStringW((L"PiperVoiceSettings self-test: " + text + L"\n").c_str());
+        if (out_ == INVALID_HANDLE_VALUE) return;
+        const std::string bytes = to_utf8(text + L"\n");
+        DWORD written = 0;
+        WriteFile(out_, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    }
+    void check(bool ok, const std::wstring& what) {
+        line((ok ? L"  ok   " : L"  FAIL ") + what);
+        if (!ok) ++failures;
+    }
+    int failures = 0;
+
+private:
+    HANDLE out_ = INVALID_HANDLE_VALUE;
+    bool owned_ = false;
+};
+
+bool key_exists(const std::wstring& subkey) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) return false;
+    RegCloseKey(key);
+    return true;
+}
+
+bool has_style(HWND window, LONG_PTR style) { return (GetWindowLongPtrW(window, GWL_STYLE) & style) != 0; }
+
+// What the Tab key visits, from the first control round to it again.
+std::vector<HWND> tab_cycle(HWND dialog) {
+    std::vector<HWND> order;
+    const HWND first = GetNextDlgTabItem(dialog, nullptr, FALSE);
+    for (HWND h = first; h && order.size() < 64;) {
+        order.push_back(h);
+        h = GetNextDlgTabItem(dialog, h, FALSE);
+        if (h == first) break;
+    }
+    return order;
+}
+
+// The enabled ones of `ids` (each in the main dialog or in `page`), in that order.
+std::vector<HWND> enabled_controls(HWND dialog, HWND page, std::initializer_list<int> ids) {
+    std::vector<HWND> controls;
+    for (const int id : ids) {
+        HWND control = GetDlgItem(dialog, id);
+        if (!control) control = GetDlgItem(page, id);
+        if (control && IsWindowEnabled(control)) controls.push_back(control);
+    }
+    return controls;
+}
+
+std::wstring control_ids(const std::vector<HWND>& controls) {
+    std::wstring ids;
+    for (const HWND control : controls) ids += L" " + std::to_wstring(GetDlgCtrlID(control));
+    return ids;
+}
+
+// A Ctrl(+Shift)+key press as the modal loop hands it to the message filter, with this thread's key state set to match
+// (SetKeyboardState changes this thread's state only).
+void press_with_ctrl(HWND target, WPARAM key, bool shift) {
+    BYTE saved[256] = {};
+    GetKeyboardState(saved);
+    BYTE keys[256];
+    std::copy(std::begin(saved), std::end(saved), std::begin(keys));
+    keys[VK_CONTROL] = keys[VK_LCONTROL] = 0x80;
+    keys[VK_SHIFT] = keys[VK_LSHIFT] = shift ? 0x80 : 0;
+    SetKeyboardState(keys);
+    MSG message{};
+    message.hwnd = target;
+    message.message = WM_KEYDOWN;
+    message.wParam = key;
+    CallMsgFilterW(&message, MSGF_DIALOGBOX);
+    SetKeyboardState(saved);
+}
+
+void click(HWND dialog, int id) { SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), 0); }
+
+bool has_replacement(const std::wstring& lexicon, const Replacement& wanted) {
+    TextRules rules;
+    std::string error;
+    return load_lexicon(lexicon, rules, error) && std::find(rules.replacements.begin(), rules.replacements.end(), wanted) != rules.replacements.end();
+}
+} // namespace
+
+INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    try {
+        auto* dialog = reinterpret_cast<MainDialog*>(GetWindowLongPtrW(hwnd, DWLP_USER));
+        switch (message) {
+            case WM_INITDIALOG:
+                dialog = new MainDialog(*reinterpret_cast<const DialogContext*>(lparam));
+                SetWindowLongPtrW(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(dialog));
+                return dialog->init(hwnd);
+            case WM_COMMAND: return dialog ? dialog->command(LOWORD(wparam), HIWORD(wparam)) : FALSE;
+            case WM_NOTIFY: return dialog ? dialog->notify(reinterpret_cast<const NMHDR*>(lparam)) : FALSE;
+            case WM_DPICHANGED: PostMessageW(hwnd, kRelayout, 0, 0); return FALSE;   // the dialog manager rescales first
+            case kRelayout:
+                if (dialog) dialog->layout_pages();
+                return TRUE;
+            case WM_DESTROY:
+                if (dialog) dialog->destroy();
+                return FALSE;
+            case WM_NCDESTROY:
+                SetWindowLongPtrW(hwnd, DWLP_USER, 0);
+                delete dialog;
+                return FALSE;
+            default: return FALSE;
+        }
+    } catch (...) {   // nothing may unwind into the dialog manager
+        return FALSE;
+    }
+}
+
+int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
+    SelfTestLog t;
+    t.line(L"voices " + ctx.voices_dir + L", settings HKCU\\" + ctx.settings_key + L", speech text rules " + ctx.lexicon_path);
+    delete_user_settings(ctx.settings_key.c_str());
+    DeleteFileW(ctx.lexicon_path.c_str());
+    HWND dlg = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&ctx));
+    t.check(dlg != nullptr && !has_style(dlg, WS_VISIBLE), L"the dialog is created, hidden");
+    if (!dlg) return 1;
+    auto* d = reinterpret_cast<MainDialog*>(GetWindowLongPtrW(dlg, DWLP_USER));
+    const HWND voice_page = d->voice.hwnd(), text_page = d->text.hwnd();
+    const HWND tabs = GetDlgItem(dlg, IDC_TABS);
+
+    const HWND list = GetDlgItem(voice_page, IDC_VOICE_LIST);
+    t.check(ListView_GetItemCount(list) == static_cast<int>(scan_voices(ctx.voices_dir).size()), L"one row per installed voice");
+    t.check(ListView_GetNextItem(list, -1, LVNI_SELECTED) >= 0, L"a voice row is selected");
+    t.check(window_text(GetDlgItem(voice_page, IDC_ACTIVE_LABEL)).find(L"(none)") == std::wstring::npos, L"the active voice is named");
+
+    const std::vector<HWND> voice_order = enabled_controls(dlg, voice_page, {
+        IDC_TABS, IDC_VOICE_LIST, IDC_USE_VOICE, IDC_GET_VOICES, IDC_ADD_VOICE, IDC_REMOVE_VOICE, IDC_OPEN_FOLDER, IDC_SPEAKER,
+        IDC_SPEED, IDC_SPEED_RESET, IDC_BOOST, IDC_BOOST_RESET, IDC_NOISE_DEFAULT, IDC_NOISE_SCALE, IDC_NOISE_W, IDC_PAUSE,
+        IDC_TEST_TEXT, IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL, IDC_APPLY});
+    const std::vector<HWND> voice_cycle = tab_cycle(dlg);
+    t.check(voice_cycle == voice_order, L"Tab visits the tab strip, the Voice page, then the rest:" + control_ids(voice_cycle));
+
+    press_with_ctrl(list, VK_TAB, false);
+    t.check(TabCtrl_GetCurSel(tabs) == 1 && has_style(text_page, WS_VISIBLE) && !has_style(voice_page, WS_VISIBLE),
+            L"Ctrl+Tab shows the Speech text page");
+    const std::vector<HWND> text_order = enabled_controls(dlg, text_page, {
+        IDC_TABS, IDC_REPL_LIST, IDC_REPL_ADD, IDC_REPL_EDIT, IDC_REPL_REMOVE, IDC_CENSOR_ENABLE, IDC_CENSOR_WORD,
+        IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_NUMBERS, IDC_TEST_TEXT, IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL, IDC_APPLY});
+    const std::vector<HWND> text_cycle = tab_cycle(dlg);
+    t.check(text_cycle == text_order, L"Tab visits the tab strip, the Speech text page, then the rest:" + control_ids(text_cycle));
+    press_with_ctrl(GetDlgItem(text_page, IDC_REPL_LIST), VK_TAB, true);
+    t.check(TabCtrl_GetCurSel(tabs) == 0 && has_style(voice_page, WS_VISIBLE) && !has_style(text_page, WS_VISIBLE),
+            L"Ctrl+Shift+Tab shows the Voice page again");
+
+    t.check(!IsWindowEnabled(GetDlgItem(dlg, IDC_APPLY)), L"Apply is disabled while nothing changed");
+    click(dlg, IDC_APPLY);
+    t.check(!key_exists(ctx.settings_key) && !file_exists(ctx.lexicon_path), L"Apply with nothing changed writes nothing");
+
+    SendDlgItemMessageW(voice_page, IDC_SPEED, TBM_SETPOS, TRUE, 4);
+    SetDlgItemInt(voice_page, IDC_PAUSE, 123, FALSE);
+    SendDlgItemMessageW(voice_page, IDC_BOOST, TBM_SETPOS, TRUE, 150);
+    t.check(IsWindowEnabled(GetDlgItem(dlg, IDC_APPLY)) != FALSE, L"a change enables Apply");
+    click(dlg, IDC_APPLY);
+    const UserSettings stored = load_user_settings(ctx.settings_key.c_str());
+    t.check(stored.speed == 4 && stored.sentence_pause_ms == 123 && stored.volume_boost == 150, L"Apply stores speed 4, pause 123 ms, boost 150 %");
+    t.check(!stored.active_voice.empty() && stored.active_voice == d->voice.active_id(), L"Apply stores the active voice");
+    t.check(!file_exists(ctx.lexicon_path), L"unchanged speech text rules are not written");
+    t.check(!IsWindowEnabled(GetDlgItem(dlg, IDC_APPLY)), L"Apply is disabled again after applying");
+
+    const Replacement added{L"PiperSelfTest", L"piper self test", true};
+    d->text.add_replacement(added);
+    click(dlg, IDC_APPLY);
+    t.check(has_replacement(ctx.lexicon_path, added), L"a replacement added as the Add dialog does reaches the lexicon file");
+
+    SendDlgItemMessageW(voice_page, IDC_SPEED, TBM_SETPOS, TRUE, -3);
+    const Replacement cancelled{L"PiperCancelled", L"cancelled", true};
+    d->text.add_replacement(cancelled);
+    click(dlg, IDCANCEL);   // the self-test's window is destroyed here (d is gone)
+    t.check(!IsWindow(dlg), L"Cancel closes the window");
+    t.check(load_user_settings(ctx.settings_key.c_str()).speed == 4 && !has_replacement(ctx.lexicon_path, cancelled), L"Cancel writes nothing");
+
+    if (IsWindow(dlg)) DestroyWindow(dlg);
+    delete_user_settings(ctx.settings_key.c_str());
+    DeleteFileW(ctx.lexicon_path.c_str());
+    t.check(!key_exists(ctx.settings_key) && !file_exists(ctx.lexicon_path), L"the test settings and rules are deleted");
+    t.line(t.failures ? L"FAILED (" + std::to_wstring(t.failures) + L" checks)" : std::wstring(L"passed"));
+    return t.failures ? 1 : 0;
+}
+
+void enable_control(HWND control, bool enable) {
+    if (!control || (IsWindowEnabled(control) != FALSE) == enable) return;
+    if (!enable && GetFocus() == control) {
+        const HWND root = GetAncestor(control, GA_ROOT);
+        const HWND next = GetNextDlgTabItem(root, control, FALSE);
+        if (next && next != control) SendMessageW(root, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(next), TRUE);
+    }
+    EnableWindow(control, enable);
+}
+
+namespace {
+void annotate(HWND control, const MSAAPROPID& property, const wchar_t* text) {
+    IAccPropServices* services = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&services)))) return;
+    services->SetHwndPropStr(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, property, text);
+    services->Release();
+}
+} // namespace
+
+void set_accessible_name(HWND control, const wchar_t* name) { annotate(control, PROPID_ACC_NAME, name); }
+void set_accessible_value(HWND control, const wchar_t* value) { annotate(control, PROPID_ACC_VALUE, value); }
+
+void add_list_column(HWND list, int index, const wchar_t* title, int width) {
+    LVCOLUMNW column{};
+    column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+    column.pszText = const_cast<LPWSTR>(title);
+    column.cx = MulDiv(width, static_cast<int>(GetDpiForWindow(list)), 96);
+    column.iSubItem = index;
+    ListView_InsertColumn(list, index, &column);
+}
+
+std::wstring window_text(HWND window) {
+    const int length = GetWindowTextLengthW(window);
+    if (length <= 0) return {};
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    text.resize(static_cast<size_t>(std::max(0, GetWindowTextW(window, text.data(), length + 1))));
+    return text;
+}
+
+} // namespace piper_sapi::settings

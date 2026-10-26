@@ -218,6 +218,13 @@ def cmd_test(args):
         run([host_test, "--host", BUILD / "x64" / "src" / "host" / "PiperSapiHost.exe",
              "--voices-dir", ROOT / "voices", "--espeak-data", LIBPIPER / "espeak-ng-data",
              "--voice", BUNDLED_VOICE], cwd=ROOT)
+    settings_exe = BUILD / "x64" / "src" / "settings" / "PiperVoiceSettings.exe"
+    if settings_exe.exists():
+        rc = subprocess.call([str(settings_exe), "--selftest", "--voices-dir", str(ROOT / "voices"), "--install-dir", str(STAGE),
+                              "--settings-key", r"Software\Piper TTS Test\SAPI"], timeout=120)
+        if rc != 0:
+            sys.exit(f"PiperVoiceSettings --selftest failed with {rc}")
+        print("settings self-test passed")
     if args.sapi:
         for arch in ARCHES:
             run([BUILD / arch / "tests" / "sapi_smoke.exe"], cwd=ROOT)

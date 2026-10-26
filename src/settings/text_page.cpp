@@ -1,0 +1,336 @@
+// The Speech text tab of the settings window (spec 3.4a) and its two small dialogs: Replacement and Swear words.
+#include "text_page.h"
+#include <commctrl.h>
+#include <windowsx.h>
+#include <algorithm>
+#include <cstddef>
+#include <iterator>
+#include <utility>
+#include "lexicon.h"
+#include "main_dialog.h"
+#include "resource.h"
+#include "utf.h"
+
+namespace piper_sapi::settings {
+
+namespace {
+// IDC_LINKS, in order.
+constexpr LinkMode kLinkModes[] = {LinkMode::Site, LinkMode::Link, LinkMode::Skip, LinkMode::Full};
+constexpr const wchar_t* kLinkNames[] = {L"Say the site name", L"Say 'link'", L"Skip links", L"Read in full"};
+
+std::wstring trim(const std::wstring& text) {
+    const size_t first = text.find_first_not_of(L" \t\r\n");
+    if (first == std::wstring::npos) return {};
+    return text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
+}
+
+std::wstring censor_word_or_default(const std::wstring& text) {
+    const std::wstring word = trim(text);
+    return word.empty() ? std::wstring(L"bleep") : word;
+}
+
+bool same_text(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+// In any order, as load_lexicon compares a list with the default one.
+bool same_words(std::vector<std::wstring> a, std::vector<std::wstring> b) {
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+    return a == b;
+}
+
+std::wstring join_lines(const std::vector<std::wstring>& words) {
+    std::wstring text;
+    for (const std::wstring& w : words) text += w + L"\r\n";
+    return text;
+}
+
+std::vector<std::wstring> split_lines(const std::wstring& text) {
+    std::vector<std::wstring> words;
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find_first_of(L"\r\n", start);
+        if (end == std::wstring::npos) end = text.size();
+        if (std::wstring word = trim(text.substr(start, end - start)); !word.empty()) words.push_back(std::move(word));
+        start = end + 1;
+    }
+    return words;
+}
+
+// IDD_REPLACEMENT edits the Replacement at lParam; OK is enabled while both boxes hold text.
+void update_replacement_ok(HWND dialog) {
+    const bool complete = !trim(window_text(GetDlgItem(dialog, IDC_REPL_FROM))).empty() &&
+                          !trim(window_text(GetDlgItem(dialog, IDC_REPL_TO))).empty();
+    EnableWindow(GetDlgItem(dialog, IDOK), complete);
+}
+
+INT_PTR CALLBACK replacement_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    try {
+        if (message == WM_INITDIALOG) {
+            SetWindowLongPtrW(hwnd, DWLP_USER, lparam);
+            const auto* value = reinterpret_cast<const Replacement*>(lparam);
+            SetDlgItemTextW(hwnd, IDC_REPL_FROM, value->from.c_str());
+            SetDlgItemTextW(hwnd, IDC_REPL_TO, value->to.c_str());
+            CheckDlgButton(hwnd, IDC_REPL_WHOLE, value->whole_word ? BST_CHECKED : BST_UNCHECKED);
+            update_replacement_ok(hwnd);
+            return TRUE;   // the focus goes to "Instead of"
+        }
+        if (message != WM_COMMAND) return FALSE;
+        switch (LOWORD(wparam)) {
+            case IDC_REPL_FROM:
+            case IDC_REPL_TO:
+                if (HIWORD(wparam) == EN_CHANGE) update_replacement_ok(hwnd);
+                return TRUE;
+            case IDOK: {
+                auto* value = reinterpret_cast<Replacement*>(GetWindowLongPtrW(hwnd, DWLP_USER));
+                const std::wstring from = trim(window_text(GetDlgItem(hwnd, IDC_REPL_FROM)));
+                const std::wstring to = trim(window_text(GetDlgItem(hwnd, IDC_REPL_TO)));
+                if (from.empty() || to.empty()) return TRUE;
+                *value = {from, to, IsDlgButtonChecked(hwnd, IDC_REPL_WHOLE) == BST_CHECKED};
+                EndDialog(hwnd, IDOK);
+                return TRUE;
+            }
+            case IDCANCEL: EndDialog(hwnd, IDCANCEL); return TRUE;
+            default: return FALSE;
+        }
+    } catch (...) {   // nothing may unwind into the dialog manager
+        return FALSE;
+    }
+}
+
+// IDD_WORDLIST edits the word list at lParam, one word per line.
+INT_PTR CALLBACK word_list_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    try {
+        if (message == WM_INITDIALOG) {
+            SetWindowLongPtrW(hwnd, DWLP_USER, lparam);
+            const HWND edit = GetDlgItem(hwnd, IDC_WORDS);
+            Edit_LimitText(edit, 0);
+            SetWindowTextW(edit, join_lines(*reinterpret_cast<const std::vector<std::wstring>*>(lparam)).c_str());
+            SetFocus(edit);
+            Edit_SetSel(edit, 0, 0);   // a caret at the top, not the whole list selected (typing would replace it)
+            return FALSE;
+        }
+        if (message != WM_COMMAND) return FALSE;
+        switch (LOWORD(wparam)) {
+            case IDC_WORDS_RESTORE: SetDlgItemTextW(hwnd, IDC_WORDS, join_lines(default_censor_words()).c_str()); return TRUE;
+            case IDOK:
+                *reinterpret_cast<std::vector<std::wstring>*>(GetWindowLongPtrW(hwnd, DWLP_USER)) = split_lines(window_text(GetDlgItem(hwnd, IDC_WORDS)));
+                EndDialog(hwnd, IDOK);
+                return TRUE;
+            case IDCANCEL: EndDialog(hwnd, IDCANCEL); return TRUE;
+            default: return FALSE;
+        }
+    } catch (...) {
+        return FALSE;
+    }
+}
+} // namespace
+
+HWND TextPage::create(HINSTANCE instance, HWND parent, const std::wstring& lexicon_path, Events events) {
+    instance_ = instance;
+    path_ = lexicon_path;
+    events_ = std::move(events);
+    return CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_PAGE_TEXT), parent, proc, reinterpret_cast<LPARAM>(this));
+}
+
+INT_PTR CALLBACK TextPage::proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    try {
+        if (message == WM_INITDIALOG) {
+            auto* page = reinterpret_cast<TextPage*>(lparam);
+            SetWindowLongPtrW(hwnd, DWLP_USER, lparam);
+            page->hwnd_ = hwnd;
+            page->init_controls();
+            return FALSE;   // the main dialog decides where the focus goes
+        }
+        auto* page = reinterpret_cast<TextPage*>(GetWindowLongPtrW(hwnd, DWLP_USER));
+        if (!page) return FALSE;
+        if (message == WM_COMMAND) return page->on_command(LOWORD(wparam), HIWORD(wparam));
+        if (message == WM_NOTIFY) return page->on_notify(reinterpret_cast<const NMHDR*>(lparam));
+    } catch (...) {   // nothing may unwind into the dialog manager
+    }
+    return FALSE;
+}
+
+void TextPage::init_controls() {
+    const HWND list = item(IDC_REPL_LIST);
+    ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_LABELTIP);
+    add_list_column(list, 0, L"Instead of", 150);
+    add_list_column(list, 1, L"Say", 200);
+    add_list_column(list, 2, L"Whole word", 80);
+    const HWND links = item(IDC_LINKS);
+    for (const wchar_t* name : kLinkNames) ComboBox_AddString(links, name);
+    // The check box in front of this box is no static label, so the box gets its name for screen readers here.
+    set_accessible_name(item(IDC_CENSOR_WORD), L"Replace swear words with");
+}
+
+void TextPage::load(std::vector<std::wstring>& problems) {
+    TextRules rules;
+    std::string error;
+    if (!load_lexicon(path_, rules, error))
+        problems.push_back(L"The speech text rules could not be read, so the defaults are shown (" + to_utf16(error) + L").");
+    rules.censor_replacement = censor_word_or_default(rules.censor_replacement);   // what the engine says for a blank one
+    saved_ = rules;
+    replacements_ = rules.replacements;
+    censor_words_ = rules.censor_words;
+    CheckDlgButton(hwnd_, IDC_CENSOR_ENABLE, rules.censor_enabled ? BST_CHECKED : BST_UNCHECKED);
+    SetDlgItemTextW(hwnd_, IDC_CENSOR_WORD, rules.censor_replacement.c_str());
+    const auto mode = std::find(std::begin(kLinkModes), std::end(kLinkModes), rules.links);
+    ComboBox_SetCurSel(item(IDC_LINKS), mode == std::end(kLinkModes) ? 0 : static_cast<int>(mode - std::begin(kLinkModes)));
+    CheckDlgButton(hwnd_, IDC_NUMBERS, rules.numbers ? BST_CHECKED : BST_UNCHECKED);
+    fill_list(replacements_.empty() ? -1 : 0);
+}
+
+TextRules TextPage::read() const {
+    TextRules r;
+    r.replacements = replacements_;
+    r.censor_enabled = IsDlgButtonChecked(hwnd_, IDC_CENSOR_ENABLE) == BST_CHECKED;
+    r.censor_replacement = censor_word_or_default(window_text(item(IDC_CENSOR_WORD)));
+    r.censor_words = censor_words_;
+    const int mode = ComboBox_GetCurSel(item(IDC_LINKS));
+    r.links = mode >= 0 && mode < static_cast<int>(std::size(kLinkModes)) ? kLinkModes[mode] : LinkMode::Site;
+    r.numbers = IsDlgButtonChecked(hwnd_, IDC_NUMBERS) == BST_CHECKED;
+    return r;
+}
+
+bool TextPage::apply(std::wstring& error) {
+    const TextRules rules = read();
+    if (rules == saved_) return true;
+    std::string save_error;
+    if (!save_lexicon(path_, rules, save_error)) {
+        error = L"The speech text rules could not be saved (" + to_utf16(save_error) + L").";
+        return false;
+    }
+    saved_ = rules;
+    return true;
+}
+
+void TextPage::add_replacement(const Replacement& replacement) {
+    if (trim(replacement.from).empty()) return;
+    const auto same = std::find_if(replacements_.begin(), replacements_.end(),
+                                   [&](const Replacement& r) { return same_text(r.from, replacement.from); });
+    int index = static_cast<int>(replacements_.size());
+    if (same != replacements_.end()) {
+        index = static_cast<int>(same - replacements_.begin());
+        *same = replacement;
+    } else {
+        replacements_.push_back(replacement);
+    }
+    fill_list(index);
+    events_.changed();
+}
+
+INT_PTR TextPage::on_command(int id, int code) {
+    switch (id) {
+        case IDC_REPL_ADD: add_new(); break;
+        case IDC_REPL_EDIT: edit_selected(); break;
+        case IDC_REPL_REMOVE: remove_selected(); break;
+        case IDC_CENSOR_EDITLIST: edit_word_list(); break;
+        case IDC_CENSOR_ENABLE:
+        case IDC_NUMBERS:
+            if (code == BN_CLICKED) events_.changed();
+            break;
+        case IDC_CENSOR_WORD:
+            if (code == EN_CHANGE) events_.changed();
+            break;
+        case IDC_LINKS:
+            if (code == CBN_SELCHANGE) events_.changed();
+            break;
+        default: return FALSE;
+    }
+    return TRUE;
+}
+
+INT_PTR TextPage::on_notify(const NMHDR* header) {
+    if (header->idFrom != IDC_REPL_LIST) return FALSE;
+    if (header->code == LVN_ITEMCHANGED) {
+        if (reinterpret_cast<const NMLISTVIEW*>(header)->uChanged & LVIF_STATE) update_buttons();
+    } else if (header->code == NM_DBLCLK) {
+        if (reinterpret_cast<const NMITEMACTIVATE*>(header)->iItem >= 0) edit_selected();
+    }
+    return TRUE;
+}
+
+void TextPage::fill_list(int select) {
+    const HWND list = item(IDC_REPL_LIST);
+    ListView_DeleteAllItems(list);
+    for (size_t i = 0; i < replacements_.size(); ++i) {
+        const Replacement& r = replacements_[i];
+        LVITEMW row{};
+        row.mask = LVIF_TEXT;
+        row.iItem = static_cast<int>(i);
+        row.pszText = const_cast<LPWSTR>(r.from.c_str());
+        const int index = ListView_InsertItem(list, &row);
+        ListView_SetItemText(list, index, 1, const_cast<LPWSTR>(r.to.c_str()));
+        ListView_SetItemText(list, index, 2, const_cast<LPWSTR>(r.whole_word ? L"Yes" : L"No"));
+    }
+    if (select >= 0 && select < static_cast<int>(replacements_.size())) {
+        ListView_SetItemState(list, select, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(list, select, FALSE);
+    }
+    update_buttons();
+}
+
+int TextPage::selected_index() const {
+    const int row = ListView_GetNextItem(item(IDC_REPL_LIST), -1, LVNI_SELECTED);
+    return row >= 0 && static_cast<size_t>(row) < replacements_.size() ? row : -1;
+}
+
+bool TextPage::edit_dialog(Replacement& value) {
+    return DialogBoxParamW(instance_, MAKEINTRESOURCEW(IDD_REPLACEMENT), GetAncestor(hwnd_, GA_ROOT), replacement_proc,
+                           reinterpret_cast<LPARAM>(&value)) == IDOK;
+}
+
+void TextPage::add_new() {
+    Replacement value;
+    if (edit_dialog(value)) add_replacement(value);
+}
+
+void TextPage::edit_selected() {
+    int selected = selected_index();
+    if (selected < 0) return;
+    Replacement value = replacements_[static_cast<size_t>(selected)];
+    if (!edit_dialog(value)) return;
+    replacements_[static_cast<size_t>(selected)] = value;
+    for (size_t i = 0; i < replacements_.size(); ++i) {   // another rule for the same text could never apply now
+        if (static_cast<int>(i) == selected || !same_text(replacements_[i].from, value.from)) continue;
+        replacements_.erase(replacements_.begin() + static_cast<std::ptrdiff_t>(i));
+        if (static_cast<int>(i) < selected) --selected;
+        break;
+    }
+    fill_list(selected);
+    events_.changed();
+}
+
+void TextPage::remove_selected() {
+    const int selected = selected_index();
+    if (selected < 0) return;
+    replacements_.erase(replacements_.begin() + selected);
+    fill_list(std::min(selected, static_cast<int>(replacements_.size()) - 1));
+    events_.changed();
+}
+
+// The editor shows the list in use (the default one while censor_words_ is empty). An emptied list cannot be stored
+// (the file's empty list means the default one), so it turns the filter off instead.
+void TextPage::edit_word_list() {
+    std::vector<std::wstring> words = censor_words_.empty() ? default_censor_words() : censor_words_;
+    if (DialogBoxParamW(instance_, MAKEINTRESOURCEW(IDD_WORDLIST), GetAncestor(hwnd_, GA_ROOT), word_list_proc,
+                        reinterpret_cast<LPARAM>(&words)) != IDOK)
+        return;
+    if (words.empty()) {
+        censor_words_.clear();
+        CheckDlgButton(hwnd_, IDC_CENSOR_ENABLE, BST_UNCHECKED);
+        events_.status(L"The swear word list was empty, so the swear filter is now off (the default list is kept).");
+    } else {
+        censor_words_ = same_words(words, default_censor_words()) ? std::vector<std::wstring>{} : words;
+    }
+    events_.changed();
+}
+
+void TextPage::update_buttons() {
+    const bool selected = selected_index() >= 0;
+    enable_control(item(IDC_REPL_EDIT), selected);
+    enable_control(item(IDC_REPL_REMOVE), selected);
+}
+
+} // namespace piper_sapi::settings
