@@ -9,6 +9,7 @@
 #include "lexicon.h"
 #include "main_dialog.h"
 #include "resource.h"
+#include "theme.h"
 #include "utf.h"
 
 namespace piper_sapi::settings {
@@ -65,6 +66,24 @@ void update_replacement_ok(HWND dialog) {
     EnableWindow(GetDlgItem(dialog, IDOK), complete);
 }
 
+// The dark theme's messages for the Replacement and Swear words dialogs (theme.h): true with *result when handled.
+bool theme_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, INT_PTR* result) {
+    switch (message) {
+        case WM_CTLCOLORDLG:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX: return theme::on_ctlcolor(hwnd, message, wparam, lparam, result);
+        case WM_NOTIFY:
+            if (!theme::on_notify(hwnd, lparam, result)) return false;
+            SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, *result);
+            *result = TRUE;
+            return true;
+        case WM_SETTINGCHANGE: theme::on_setting_change(hwnd, lparam); return false;   // the dialog proceeds as before
+        default: return false;
+    }
+}
+
 INT_PTR CALLBACK replacement_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     try {
         if (message == WM_INITDIALOG) {
@@ -74,8 +93,10 @@ INT_PTR CALLBACK replacement_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM
             SetDlgItemTextW(hwnd, IDC_REPL_TO, value->to.c_str());
             CheckDlgButton(hwnd, IDC_REPL_WHOLE, value->whole_word ? BST_CHECKED : BST_UNCHECKED);
             update_replacement_ok(hwnd);
+            theme::apply(hwnd);
             return TRUE;   // the focus goes to "Instead of"
         }
+        if (INT_PTR themed = 0; theme_message(hwnd, message, wparam, lparam, &themed)) return themed;
         if (message != WM_COMMAND) return FALSE;
         switch (LOWORD(wparam)) {
             case IDC_REPL_FROM:
@@ -109,8 +130,10 @@ INT_PTR CALLBACK word_list_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
             SetWindowTextW(edit, join_lines(*reinterpret_cast<const std::vector<std::wstring>*>(lparam)).c_str());
             SetFocus(edit);
             Edit_SetSel(edit, 0, 0);   // a caret at the top, not the whole list selected (typing would replace it)
+            theme::apply(hwnd);
             return FALSE;
         }
+        if (INT_PTR themed = 0; theme_message(hwnd, message, wparam, lparam, &themed)) return themed;
         if (message != WM_COMMAND) return FALSE;
         switch (LOWORD(wparam)) {
             case IDC_WORDS_RESTORE: SetDlgItemTextW(hwnd, IDC_WORDS, join_lines(default_censor_words()).c_str()); return TRUE;
@@ -141,8 +164,11 @@ INT_PTR CALLBACK TextPage::proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
             SetWindowLongPtrW(hwnd, DWLP_USER, lparam);
             page->hwnd_ = hwnd;
             page->init_controls();
-            return FALSE;   // the main dialog decides where the focus goes
+            return FALSE;   // the main dialog decides where the focus goes (and applies the theme to the page)
         }
+        if (INT_PTR themed = 0; theme_message(hwnd, message, wparam, lparam, &themed)) return themed;
+        if (message == WM_DRAWITEM) return theme::on_drawitem(hwnd, lparam) ? TRUE : FALSE;
+        if (message == WM_NOTIFY) SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, 0);   // the page's own answers are 0, as before
         auto* page = reinterpret_cast<TextPage*>(GetWindowLongPtrW(hwnd, DWLP_USER));
         if (!page) return FALSE;
         if (message == WM_COMMAND) return page->on_command(LOWORD(wparam), HIWORD(wparam));

@@ -16,6 +16,7 @@
 #include "paths.h"
 #include "rate_map.h"
 #include "resource.h"
+#include "theme.h"
 #include "utf.h"
 
 namespace piper_sapi::settings {
@@ -115,7 +116,24 @@ INT_PTR CALLBACK VoicePage::proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
             SetWindowLongPtrW(hwnd, DWLP_USER, lparam);
             page->hwnd_ = hwnd;
             page->init_controls();
-            return FALSE;   // the main dialog decides where the focus goes
+            return FALSE;   // the main dialog decides where the focus goes (and applies the theme to the page)
+        }
+        INT_PTR themed = 0;
+        switch (message) {   // the dark theme paints the page's controls (theme.h); light mode keeps the defaults
+            case WM_CTLCOLORDLG:
+            case WM_CTLCOLORSTATIC:
+            case WM_CTLCOLORBTN:
+            case WM_CTLCOLOREDIT:
+            case WM_CTLCOLORLISTBOX: return theme::on_ctlcolor(hwnd, message, wparam, lparam, &themed) ? themed : FALSE;
+            case WM_NOTIFY:   // custom draw: the trackbars, the check box and the voices list's rows
+                if (theme::on_notify(hwnd, lparam, &themed)) {
+                    SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, themed);
+                    return TRUE;
+                }
+                SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, 0);   // the page's own answers below are 0, as before the theme
+                break;
+            case WM_DRAWITEM: return theme::on_drawitem(hwnd, lparam) ? TRUE : FALSE;
+            default: break;
         }
         auto* page = reinterpret_cast<VoicePage*>(GetWindowLongPtrW(hwnd, DWLP_USER));
         if (!page) return FALSE;

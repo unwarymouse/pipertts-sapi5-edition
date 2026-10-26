@@ -1,7 +1,7 @@
 // PiperVoiceSettings.exe: the Piper TTS settings window (spec 3.3). The Speech control panel's Settings... button
 // starts it through the engine's DisplayUI (--parent), the Start menu without arguments, build.py with --selftest.
 //   [--parent <hwnd>] [--voices-dir <dir>] [--install-dir <dir>] [--settings-key <HKCU subkey>] [--lexicon <path>]
-//   [--selftest] [--set-default]
+//   [--theme light|dark|auto] [--selftest] [--set-default]
 #include <windows.h>
 #include <commctrl.h>
 #include <objbase.h>
@@ -14,6 +14,7 @@
 #include "paths.h"
 #include "resource.h"
 #include "settings.h"
+#include "theme.h"
 
 using namespace piper_sapi;
 using namespace piper_sapi::settings;
@@ -24,7 +25,14 @@ constexpr wchar_t kSelfTestKey[] = L"Software\\Piper TTS Test\\SAPI";
 struct Options {
     DialogContext ctx;
     bool set_default = false;
+    theme::Mode theme = theme::Mode::Auto;   // --theme: auto follows the Windows app mode (spec 3.3a)
 };
+
+// --theme light|dark|auto, in any case; anything else is auto.
+theme::Mode theme_mode(const wchar_t* value) {
+    const auto is = [value](const wchar_t* name) { return CompareStringOrdinal(value, -1, name, -1, TRUE) == CSTR_EQUAL; };
+    return is(L"dark") ? theme::Mode::Dark : is(L"light") ? theme::Mode::Light : theme::Mode::Auto;
+}
 
 std::wstring temp_dir() {
     wchar_t buffer[MAX_PATH + 1];
@@ -47,7 +55,7 @@ Options parse_command_line() {
         o.ctx.install_dir = root;
         o.ctx.voices_dir = join_path(root, L"voices");
     }
-    bool key_given = false, lexicon_given = false;
+    bool key_given = false, lexicon_given = false, theme_given = false;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; argv && i < argc; ++i) {
@@ -70,6 +78,9 @@ Options parse_command_line() {
         } else if (option == L"--lexicon" && has_value) {
             o.ctx.lexicon_path = argv[++i];
             lexicon_given = true;
+        } else if (option == L"--theme" && has_value) {
+            o.theme = theme_mode(argv[++i]);
+            theme_given = true;
         }   // anything else is ignored: the window opens all the same
     }
     LocalFree(argv);
@@ -77,6 +88,7 @@ Options parse_command_line() {
     if (o.ctx.selftest) {   // the self-test never touches the user's own settings or speech text rules
         if (!key_given) o.ctx.settings_key = kSelfTestKey;
         if (!lexicon_given) o.ctx.lexicon_path = join_path(temp_dir(), L"piper_sapi_tests\\settings_selftest\\lexicon.json");
+        if (!theme_given) o.theme = theme::Mode::Dark;   // the dialogs are driven through their dark painting
     }
     return o;
 }
@@ -89,6 +101,7 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In
     controls.dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_UPDOWN_CLASS | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_TAB_CLASSES;
     InitCommonControlsEx(&controls);
     const Options o = parse_command_line();
+    theme::init(o.theme);   // before the first dialog
     int rc = 0;
     if (o.set_default) {
         rc = set_default_voice_to_piper(true) ? 0 : 1;

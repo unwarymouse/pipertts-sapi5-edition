@@ -22,6 +22,7 @@
 #include "main_dialog.h"
 #include "paths.h"
 #include "resource.h"
+#include "theme.h"
 #include "utf.h"
 #include "voice_config.h"
 #include "voices_model.h"
@@ -351,11 +352,26 @@ BOOL DownloadDialog::init(HWND hwnd) {
         failed->error = L"the download could not be started";
         post(*shared_, kCatalogLoaded, std::move(failed));
     }
+    theme::apply(hwnd);
     SetFocus(list);
     return FALSE;   // the focus is set
 }
 
 INT_PTR DownloadDialog::handle(UINT message, WPARAM wparam, LPARAM lparam) {
+    INT_PTR themed = 0;
+    switch (message) {   // the dark theme's colours and custom drawing (theme.h); light mode keeps the defaults
+        case WM_CTLCOLORDLG:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX: return theme::on_ctlcolor(hwnd_, message, wparam, lparam, &themed) ? themed : FALSE;
+        case WM_NOTIFY:
+            if (!theme::on_notify(hwnd_, lparam, &themed)) break;
+            SetWindowLongPtrW(hwnd_, DWLP_MSGRESULT, themed);
+            return TRUE;
+        case WM_SETTINGCHANGE: theme::on_setting_change(hwnd_, lparam); return FALSE;
+        default: break;
+    }
     switch (message) {
         case WM_COMMAND:
             switch (LOWORD(wparam)) {

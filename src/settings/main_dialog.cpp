@@ -14,6 +14,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "host_client.h"
 #include "lexicon.h"
@@ -21,6 +22,7 @@
 #include "resource.h"
 #include "speak_test.h"
 #include "text_page.h"
+#include "theme.h"
 #include "utf.h"
 #include "voice_page.h"
 #include "voices_model.h"
@@ -153,6 +155,7 @@ BOOL MainDialog::init(HWND hwnd) {
         SetWindowTextW(page_window(i), names[i]);   // the page's accessible name: its tab's text, as a property page has
     }
     layout_pages();
+    theme::apply(hwnd);   // the window and both pages, dark when Windows apps are (nothing changes in light mode)
     std::vector<std::wstring> voice_problems, text_problems;
     voice.load(voice_problems);
     text.load(text_problems);
@@ -590,6 +593,127 @@ void check_missing_voice(HINSTANCE instance, const DialogContext& ctx, SelfTestL
     DestroyWindow(dlg);
     RemoveDirectoryW(missing.voices_dir.c_str());
 }
+
+// What a screen reader reads through MSAA for `child` of `window` (CHILDID_SELF: the window itself).
+std::wstring msaa_name(HWND window, long child) {
+    IAccessible* accessible = nullptr;
+    if (FAILED(AccessibleObjectFromWindow(window, static_cast<DWORD>(OBJID_CLIENT), IID_PPV_ARGS(&accessible)))) return {};
+    VARIANT id;
+    VariantInit(&id);
+    id.vt = VT_I4;
+    id.lVal = child;
+    BSTR name = nullptr;
+    std::wstring result;
+    if (SUCCEEDED(accessible->get_accName(id, &name)) && name) result = name;
+    SysFreeString(name);
+    accessible->Release();
+    return result;
+}
+
+COLORREF brush_color(INT_PTR brush) {
+    LOGBRUSH info{};
+    return GetObjectW(reinterpret_cast<HBRUSH>(brush), sizeof info, &info) == sizeof info ? info.lbColor : CLR_INVALID;
+}
+
+// A page's background as a control under it gets it from DrawThemeParentBackground (a push button's edges):
+// WM_ERASEBKGND and WM_PRINTCLIENT into a memory DC; the colour of a pixel near the top left.
+COLORREF printed_background(HWND page) {
+    const HDC screen = GetDC(nullptr);
+    const HDC dc = CreateCompatibleDC(screen);
+    const HBITMAP bitmap = CreateCompatibleBitmap(screen, 16, 16);
+    const HGDIOBJ old = SelectObject(dc, bitmap);
+    SendMessageW(page, WM_ERASEBKGND, reinterpret_cast<WPARAM>(dc), 0);
+    SendMessageW(page, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+    const COLORREF color = GetPixel(dc, 4, 4);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    return color;
+}
+
+// What a dialog's background is painted with: its WM_CTLCOLORDLG brush, a solid colour or (a page's tab texture) a
+// pattern. {style, colour of a solid brush}.
+std::pair<UINT, COLORREF> background_of(HWND dialog) {
+    const HDC dc = GetDC(dialog);
+    const auto brush = SendMessageW(dialog, WM_CTLCOLORDLG, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(dialog));
+    ReleaseDC(dialog, dc);
+    LOGBRUSH info{};
+    if (!brush || GetObjectW(reinterpret_cast<HBRUSH>(brush), sizeof info, &info) != sizeof info) return {BS_NULL, CLR_INVALID};
+    return {info.lbStyle, info.lbStyle == BS_SOLID ? info.lbColor : CLR_INVALID};
+}
+
+// The theme (spec 3.3a), forced dark and then light, whatever the Windows app mode: the dark window paints with the
+// palette and keeps every name a screen reader reads; the light one is the 1.0 window, and a dark one switched back to
+// light gets the light window's defaults again, and back to dark the dark ones. Under High Contrast neither paints
+// dark. Runs last: it changes the process's theme mode.
+void check_theme(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
+    DialogContext window_ctx = ctx;
+    window_ctx.check_voice = false;
+    const bool high_contrast = theme::high_contrast_active();
+    const std::wstring unless_hc = high_contrast ? L" (High Contrast is on: the window must stay light)" : L"";
+    const auto open = [&] {
+        return CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&window_ctx));
+    };
+    const auto page_of = [](HWND dialog, int index) {
+        const auto* d = reinterpret_cast<const MainDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
+        return d ? (index == 0 ? d->voice.hwnd() : d->text.hwnd()) : nullptr;
+    };
+
+    theme::init(theme::Mode::Dark);
+    const HWND dark = open();
+    t.check(dark != nullptr, L"theme: a window is created with --theme dark");
+    if (!dark) return;
+    const HWND tabs = GetDlgItem(dark, IDC_TABS), list = GetDlgItem(page_of(dark, 0), IDC_VOICE_LIST);
+    t.check(theme::dark_active() == !high_contrast, L"--theme dark: the window is dark" + unless_hc);
+    INT_PTR brush = 0;
+    const HDC dc = GetDC(dark);
+    const bool painted = theme::on_ctlcolor(dark, WM_CTLCOLORDLG, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(dark), &brush);
+    ReleaseDC(dark, dc);
+    if (!high_contrast) {
+        t.check(painted && brush_color(brush) == theme::palette().window, L"WM_CTLCOLORDLG answers a brush of the palette's window colour");
+        t.check(has_style(tabs, TCS_OWNERDRAWFIXED), L"the tab strip's items are owner-drawn (TCS_OWNERDRAWFIXED)");
+        t.check(ListView_GetBkColor(list) == theme::palette().control, L"the pages are painted too: the voices list has the palette's control colour");
+    } else {
+        t.check(!painted, L"under High Contrast WM_CTLCOLORDLG is left to the system colours");
+    }
+    t.check(msaa_name(tabs, 1) == L"Voice" && msaa_name(tabs, 2) == L"Speech text", L"the tabs keep their names for screen readers (MSAA): Voice, Speech text");
+    t.check(msaa_name(GetDlgItem(dark, IDC_DEFAULT_VOICE), CHILDID_SELF) == L"Use Piper TTS as the default Windows voice" &&
+                msaa_name(GetDlgItem(page_of(dark, 1), IDC_NUMBERS), CHILDID_SELF).starts_with(L"Speak numbers the Piper TTS way"),
+            L"the custom-drawn check boxes keep their names for screen readers (MSAA)");
+    t.check(theme::on_setting_change(dark, reinterpret_cast<LPARAM>(L"ImmersiveColorSet")),
+            L"WM_SETTINGCHANGE \"ImmersiveColorSet\" re-applies the theme");
+
+    theme::init(theme::Mode::Light);
+    t.check(!theme::dark_active(), L"--theme light: the window is light");
+    INT_PTR unused = 0;
+    t.check(!theme::on_ctlcolor(dark, WM_CTLCOLORDLG, 0, reinterpret_cast<LPARAM>(dark), &unused), L"light: WM_CTLCOLORDLG is left to the dialog manager");
+    const HWND light = open();
+    t.check(light != nullptr, L"theme: a window is created with --theme light");
+    if (light) {
+        const HWND light_list = GetDlgItem(page_of(light, 0), IDC_VOICE_LIST);
+        t.check(!has_style(GetDlgItem(light, IDC_TABS), TCS_OWNERDRAWFIXED) && background_of(light).first == BS_SOLID &&
+                    (high_contrast || background_of(page_of(light, 0)).first != BS_SOLID),
+                L"light: the 1.0 window (tabs drawn by the visual style, a plain dialog background, the pages' tab texture)");
+        theme::apply(dark);   // the dark window switched to light, as on_setting_change does
+        bool same = !has_style(tabs, TCS_OWNERDRAWFIXED) && background_of(dark) == background_of(light);
+        for (int i = 0; i < 2; ++i) same = same && background_of(page_of(dark, i)) == background_of(page_of(light, i));
+        same = same && ListView_GetBkColor(list) == ListView_GetBkColor(light_list) && ListView_GetTextColor(list) == ListView_GetTextColor(light_list) &&
+               ListView_GetTextBkColor(list) == ListView_GetTextBkColor(light_list);
+        t.check(same, L"a dark window switched to light gets the light window's tab strip, backgrounds and list colours back");
+        DestroyWindow(light);
+        // Back to dark once the pages have painted their light tab texture: what a push button's edges are drawn from
+        // is the palette again, not the texture.
+        const COLORREF light_page = printed_background(page_of(dark, 0));
+        theme::init(theme::Mode::Dark);
+        theme::apply(dark);
+        if (!high_contrast)
+            t.check(light_page != theme::palette().window && printed_background(page_of(dark, 0)) == theme::palette().window &&
+                        printed_background(page_of(dark, 1)) == theme::palette().window,
+                    L"switched back to dark, the pages give the controls on them the palette's background, not the light tab texture");
+    }
+    DestroyWindow(dark);
+}
 } // namespace
 
 INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -604,7 +728,26 @@ INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
                 if (!dialog) return FALSE;
                 if (dialog->command(LOWORD(wparam), HIWORD(wparam))) return TRUE;
                 return dialog->forward_to_page(wparam, lparam);
-            case WM_NOTIFY: return dialog ? dialog->notify(reinterpret_cast<const NMHDR*>(lparam)) : FALSE;
+            case WM_CTLCOLORDLG:
+            case WM_CTLCOLORSTATIC:
+            case WM_CTLCOLORBTN:
+            case WM_CTLCOLOREDIT:
+            case WM_CTLCOLORLISTBOX: {   // the dark theme's colours (theme.h); light mode keeps the defaults
+                INT_PTR brush = 0;
+                return theme::on_ctlcolor(hwnd, message, wparam, lparam, &brush) ? brush : FALSE;
+            }
+            case WM_NOTIFY: {
+                INT_PTR result = 0;
+                if (theme::on_notify(hwnd, lparam, &result)) {
+                    SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, result);
+                    return TRUE;
+                }
+                return dialog ? dialog->notify(reinterpret_cast<const NMHDR*>(lparam)) : FALSE;
+            }
+            case WM_DRAWITEM: return theme::on_drawitem(hwnd, lparam) ? TRUE : FALSE;   // the tab strip's items
+            case WM_SETTINGCHANGE:   // Windows switched between light and dark apps, or High Contrast: the pages follow
+                theme::on_setting_change(hwnd, lparam);
+                return FALSE;
             case WM_DPICHANGED: PostMessageW(hwnd, kRelayout, 0, 0); return FALSE;   // the dialog manager rescales first
             case kRelayout:
                 if (dialog) dialog->layout_pages();
@@ -716,6 +859,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
 
     if (IsWindow(dlg)) DestroyWindow(dlg);
     check_missing_voice(instance, ctx, t);
+    check_theme(instance, ctx, t);
     delete_user_settings(ctx.settings_key.c_str());
     DeleteFileW(ctx.lexicon_path.c_str());
     t.check(!key_exists(ctx.settings_key) && !file_exists(ctx.lexicon_path), L"the test settings and rules are deleted");

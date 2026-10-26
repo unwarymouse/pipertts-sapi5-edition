@@ -19,12 +19,14 @@ target_compile_definitions(unit_tests PRIVATE "TEST_REPO_ROOT=L\"${PIPER_REPO_RO
 target_compile_definitions(unit_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS)
 add_test(NAME unit_tests COMMAND unit_tests)
 if(PIPER_X64)
-  # The settings window's voices model, catalogue and downloader are x64 only, like the window: their sources are
-  # linked into the x64 tests directly (winhttp: the downloader; bcrypt: MD5; normaliz: NormalizeString for slugs).
+  # The settings window's voices model, catalogue, downloader and theme are x64 only, like the window: their sources
+  # are linked into the x64 tests directly (winhttp: the downloader; bcrypt: MD5; normaliz: NormalizeString for slugs;
+  # uxtheme, dwmapi, comctl32: the theme's control painting and title bar).
   target_sources(unit_tests PRIVATE unit/test_voices_model.cpp "${PIPER_REPO_ROOT}/src/settings/voices_model.cpp"
-                 unit/test_catalog.cpp "${PIPER_REPO_ROOT}/src/settings/catalog.cpp" "${PIPER_REPO_ROOT}/src/settings/downloader.cpp")
+                 unit/test_catalog.cpp "${PIPER_REPO_ROOT}/src/settings/catalog.cpp" "${PIPER_REPO_ROOT}/src/settings/downloader.cpp"
+                 unit/test_theme.cpp "${PIPER_REPO_ROOT}/src/settings/theme.cpp")
   target_include_directories(unit_tests PRIVATE "${PIPER_REPO_ROOT}/src/settings")
-  target_link_libraries(unit_tests PRIVATE winhttp bcrypt normaliz)
+  target_link_libraries(unit_tests PRIVATE winhttp bcrypt normaliz uxtheme dwmapi comctl32)
   add_executable(host_test host_test/host_test.cpp)
   target_link_libraries(host_test PRIVATE piper_common)
 endif()
