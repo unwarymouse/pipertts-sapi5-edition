@@ -8,7 +8,8 @@
     python build.py stage                  dist/stage in the install layout
     python build.py installer              dist/PiperTTS-Setup-<version>.exe
     python build.py register-dev           (elevated) COM-register the staged DLLs + a token pointing at dist/stage and voices/
-    python build.py unregister-dev         (elevated) undo register-dev
+                                           (refuses while the installed product owns the token)
+    python build.py unregister-dev         (elevated) undo register-dev (only a token that points at dist/stage)
     python build.py all                    libpiper (if missing), build, test, stage, installer
 """
 from __future__ import annotations
@@ -327,8 +328,45 @@ def _delete_tree(root, subkey: str, view_flag: int):
     winreg.DeleteKeyEx(root, subkey, view_flag, 0)
 
 
+def _token_install_dir(view_flag: int) -> str | None:
+    """InstallDir of the PiperTTS voice token in one registry view: None when there is no token, "" when the token
+    has no InstallDir value."""
+    import winreg
+    try:
+        key = winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, TOKEN_SUBKEY, 0, winreg.KEY_READ | view_flag)
+    except FileNotFoundError:
+        return None
+    with key:
+        try:
+            value, _ = winreg.QueryValueEx(key, "InstallDir")
+        except FileNotFoundError:
+            return ""
+    return str(value)
+
+
+def _same_path(a: str, b: Path) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(str(b)))
+
+
+def _foreign_token_dirs() -> list[str]:
+    """InstallDir of each PiperTTS token (64- and 32-bit registry views) that does not point at dist/stage."""
+    import winreg
+    dirs = []
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        d = _token_install_dir(view)
+        if d is not None and not (d and _same_path(d, STAGE)) and d not in dirs:
+            dirs.append(d)
+    return dirs
+
+
 def cmd_register_dev(args):
     import winreg
+    # The installed product owns the token (and the COM class) while its uninstaller sits in the folder the token
+    # names: overwriting both would point the user's installed voice at the stage.
+    installed = [d for d in _foreign_token_dirs() if d and (Path(d) / "unins000.exe").exists()]
+    if installed:
+        sys.exit(f"Piper TTS is installed in {installed[0]}: uninstall Piper TTS first (Settings > Apps), "
+                 "then run register-dev again")
     for dll in ("bin/x64/PiperSapi.dll", "bin/x86/PiperSapi.dll"):
         if not (STAGE / dll).exists():
             sys.exit(f"{STAGE / dll} missing: run `python build.py stage` first")
@@ -341,6 +379,10 @@ def cmd_register_dev(args):
 
 def cmd_unregister_dev(args):
     import winreg
+    foreign = _foreign_token_dirs()
+    if foreign:   # the installed product's token, or someone else's: deleting it (or the COM class) breaks that voice
+        sys.exit(f"the PiperTTS voice token points at {foreign[0] or '(no InstallDir)'}, not at {STAGE}: "
+                 "it is not a dev registration, nothing was removed (to remove an installed Piper TTS, uninstall it)")
     for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
         _delete_tree(winreg.HKEY_LOCAL_MACHINE, TOKEN_SUBKEY, view)
     for exe, dll in ((r"C:\Windows\System32\regsvr32.exe", "x64"), (r"C:\Windows\SysWOW64\regsvr32.exe", "x86")):

@@ -1,0 +1,12 @@
+Piper TTS adds a free, natural-sounding voice to Windows.
+
+After installation, "Piper TTS" appears in the voice list of every program that uses Windows
+text to speech (SAPI 5): the Speech control panel, screen readers such as NVDA, reading tools
+such as Balabolka, and many games.
+
+The installer includes one British English voice ("Northern English Male"). Open
+Piper TTS Voice Settings (Start menu, or the Settings... button in the Speech control panel)
+to choose the voice, the speed and the speaker, or to download voices in other languages.
+
+Piper TTS is free software under the GNU GPL v3. The bundled voice's training data is licensed
+CC-BY-SA 4.0; see the LICENSES folder after installation.
