@@ -188,8 +188,10 @@ If a program still had the voice loaded, Windows removes the last files at the n
 
 **No sound, or the program reports an error.**
 
-- Open Piper TTS Voice Settings: it checks the active voice when it opens and says what is wrong
-  (missing voice files, for example), and its Speak button tests the voice.
+- Open Piper TTS Voice Settings. When it opens it checks the active voice: first its files, then it starts
+  the voice (the first time takes a second or two). Below the tabs it then says "Voice ready.", or what is
+  wrong: missing voice files, or "The voice could not start:" with the reason. Speak runs the same check
+  before it speaks, so a voice that cannot start is reported there instead of staying silent.
 - Look in the logs folder: paste `%LOCALAPPDATA%\Piper TTS\logs` into File Explorer's address bar.
   `host-<voice>.log` comes from the voice host, the background program that runs the Piper voice (one
   line per request). `sapi.log` comes from the voice inside the program that speaks and is written when
@@ -202,6 +204,13 @@ If a program still had the voice loaded, Windows removes the last files at the n
 
   and set it back to 0 afterwards. Each log is kept under about 1 MB (the previous part is kept as
   `.1`).
+
+**"Another program answered on the voice pipe."** Piper TTS reaches its voice host through a named pipe
+that belongs to your Windows account and admits only that account, administrators and the system, and it
+talks only to its own `PiperSapiHost.exe`. This message means another program has taken the pipe's name.
+Restarting Windows clears it. Each Windows account has its own voice host, and so does NVDA on the sign-in
+and secure screens; programs you run as administrator share your account's host, so none of them can keep
+the voice from your other programs.
 
 **The first sentence after a break is slow.** The voice host starts when a program first speaks and
 closes after 10 minutes without use, to free memory. The first sentence after that takes about a second
@@ -236,15 +245,15 @@ Requirements: 64-bit Windows 10 or 11; Visual Studio 2026 with "Desktop developm
 x64 and x86 tools, a Windows 10/11 SDK and "C++ CMake tools for Windows", which supply CMake and Ninja);
 Python 3.10 or later; Git; an internet connection for the first fetch.
 
-Git does not hold the included voice model. Download
-`en_GB-northern_english_male-medium.onnx` (63,201,294 bytes, MD5 `4c9a9735bfb76ad67c8b31b23d6840a0`) from
-https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/northern_english_male/medium/en_GB-northern_english_male-medium.onnx
-into `voices\` before running the tests or building the installer.
+Git does not hold the included voice model (63,201,294 bytes): `python build.py fetch` downloads it from
+https://huggingface.co/rhasspy/piper-voices (the folder `en/en_GB/northern_english_male/medium/`) into
+`voices\`, and `build` and `stage` stop with that hint while it is missing.
 
 From the repository root, in this order (the elevated steps need a command prompt run as administrator):
 
 1. `python build.py fetch`: the pinned inputs (ONNX Runtime 1.22.0, piper1-gpl v1.8.0, doctest, Inno
-   Setup 6.7.3 unpacked portably into `tools\innosetup`), checked against their SHA-256.
+   Setup 6.7.3 unpacked portably into `tools\innosetup`, the included voice's files), checked against their
+   SHA-256.
 2. `python build.py libpiper`: builds libpiper from piper1-gpl v1.8.0 and ONNX Runtime 1.22.0 into
    `third_party\libpiper`. It also clones eSpeak NG, so it needs the network. `--from <dir>` copies an
    existing libpiper install instead.
@@ -255,8 +264,9 @@ From the repository root, in this order (the elevated steps need a command promp
    without the installer. Then `python build.py test --sapi` runs the tests above plus the end-to-end
    SAPI smoke test for x64 and x86 (it speaks aloud on the default audio device).
    `python build.py unregister-dev` (elevated) removes the registration again.
-7. `python build.py installer`: `dist\PiperTTS-Setup-<version>.exe` and the source archive
-   `dist\PiperTTS-Source-<version>.zip` (the committed files at `HEAD`).
+7. `python build.py installer`: first the source archive `dist\PiperTTS-Source-<version>.zip` (the committed
+   files at `HEAD`; skipped outside a git checkout), then `dist\PiperTTS-Setup-<version>.exe`, which installs
+   that archive in the `source` folder of the install folder.
 8. `powershell -ExecutionPolicy Bypass -File tools\test_installer.ps1` (elevated): silent install, file and
    registry checks, speech from 64-bit and 32-bit programs, a repair install, uninstall, and a check that
    voices the user added survive it. It removes a dev registration first and puts it back at the end.
@@ -287,8 +297,10 @@ Repository layout:
 ## Licence and credits
 
 Piper TTS for Windows is free software under the GNU General Public License v3 (`LICENSE`). Its source
-code is distributed beside every installer as `PiperTTS-Source-<version>.zip`. The `LICENSES` folder in
-the install folder holds the licences of everything it includes.
+code is installed with it, as `source\PiperTTS-Source-<version>.zip` in the install folder, and is
+distributed beside every installer under the same name. The `LICENSES` folder in the install folder holds
+the licences of everything it includes; its `README.txt` names the exact versions of the components and
+where their sources are.
 
 It is built on:
 

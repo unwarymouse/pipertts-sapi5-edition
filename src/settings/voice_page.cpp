@@ -23,6 +23,8 @@ namespace piper_sapi::settings {
 namespace {
 constexpr wchar_t kTitle[] = L"Piper TTS";
 constexpr int kMaxPauseMs = 5000;
+constexpr wchar_t kNoVoices[] = L"No voices found. Use Get more voices... or Add voice files... to install one.";   // Open folder shows where
+constexpr wchar_t kVoiceMissing[] = L"The selected voice is missing; pick one and press Use selected voice.";
 
 bool same_id(const std::wstring& a, const std::wstring& b) {
     return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
@@ -151,9 +153,9 @@ void VoicePage::load(std::vector<std::wstring>& problems) {
     saved_ = stored;
     saved_.active_voice = active_id_;   // empty means the token's default voice: the same voice, so nothing to apply
     if (voices_.empty()) {
-        problems.push_back(L"No voices found. Use Get more voices... or Add voice files... to install one.");   // Open folder shows where
+        problems.push_back(kNoVoices);
     } else if (!find(active_id_)) {
-        problems.push_back(L"The selected voice is missing; pick one and press Use selected voice.");
+        problems.push_back(kVoiceMissing);
         active_id_ = voices_.front().id;
     }
     set_trackbar_pos(item(IDC_SPEED), stored.speed);
@@ -168,6 +170,12 @@ void VoicePage::load(std::vector<std::wstring>& problems) {
     show_speed();
     show_boost();
     update_noise_controls();
+}
+
+std::wstring VoicePage::files_problem() const {
+    const std::wstring base = join_path(ctx_->voices_dir, active_id_);
+    if (!active_id_.empty() && file_exists(base + L".onnx") && file_exists(base + L".onnx.json")) return {};
+    return voices_.empty() ? kNoVoices : kVoiceMissing;
 }
 
 UserSettings VoicePage::read() const {

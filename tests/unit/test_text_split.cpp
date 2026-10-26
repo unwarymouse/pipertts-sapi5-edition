@@ -51,6 +51,14 @@ TEST_CASE("line breaks, ellipses, quotes and CJK terminators") {
     }
 }
 
+TEST_CASE("European closing quotes stay with their sentence") {
+    using Pieces = std::vector<std::wstring>;
+    CHECK(pieces_of(L"„Ja.“ Er ging.") == Pieces{L"„Ja.“", L"Er ging."});        // German
+    CHECK(pieces_of(L"‚Ja.‘ Er ging.") == Pieces{L"‚Ja.‘", L"Er ging."});
+    CHECK(pieces_of(L"»Ja.« Er ging.") == Pieces{L"»Ja.«", L"Er ging."});        // guillemets either way
+    CHECK(pieces_of(L"«Oui.» Il partit.") == Pieces{L"«Oui.»", L"Il partit."});
+}
+
 TEST_CASE("no text, only whitespace, no terminator") {
     CHECK(pieces_of(L"").empty());
     CHECK(pieces_of(L"   \n ").empty());

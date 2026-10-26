@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Build driver for Piper TTS, SAPI 5 edition (Windows, MSVC).
 
-    python build.py fetch                  pinned inputs: onnxruntime zip, piper1-gpl v1.8.0, doctest, json.hpp, Inno Setup (portable)
+    python build.py fetch                  pinned inputs: onnxruntime zip, piper1-gpl v1.8.0, doctest, json.hpp, Inno Setup (portable),
+                                           the included voice (voices/, from Hugging Face)
     python build.py libpiper [--from DIR]  build libpiper x64 into third_party/libpiper (or copy an existing libpiper install)
     python build.py build [--debug]        configure + build build/x64 and build/x86 (Ninja + MSVC from Visual Studio)
     python build.py test [--sapi]          unit tests (x64 + x86) and the host test; --sapi adds the SAPI smoke (after register-dev)
     python build.py stage                  dist/stage in the install layout
-    python build.py installer              dist/PiperTTS-Setup-<version>.exe, then source-zip
+    python build.py installer              source-zip, then dist/PiperTTS-Setup-<version>.exe (which installs that zip too)
     python build.py source-zip             dist/PiperTTS-Source-<version>.zip: the committed sources (git archive HEAD)
     python build.py register-dev           (elevated) COM-register the staged DLLs + a token pointing at dist/stage and voices/
                                            (refuses while the installed product owns the token)
     python build.py unregister-dev         (elevated) undo register-dev (only a token that points at dist/stage)
-    python build.py all                    libpiper (if missing), build, test, stage, installer, source-zip
+    python build.py all                    libpiper (if missing), build, test, stage, source-zip, installer
 """
 from __future__ import annotations
 
@@ -54,6 +55,14 @@ DOCTEST_URL = "https://raw.githubusercontent.com/doctest/doctest/v2.4.11/doctest
 ENGINE_CLSID = "{D845E8A9-1AB1-43D1-911B-81B81F7BCD0F}"
 TOKEN_SUBKEY = r"SOFTWARE\Microsoft\Speech\Voices\Tokens\PiperTTS"
 BUNDLED_VOICE = "en_GB-northern_english_male-medium"
+VOICES = ROOT / "voices"
+VOICE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/northern_english_male/medium/"
+VOICE_FILES = (   # (name on Hugging Face, name in voices/, sha256); git holds the last two, never the 63 MB model
+    (f"{BUNDLED_VOICE}.onnx", f"{BUNDLED_VOICE}.onnx", "57a219ae8e638873db7d18893304be5069c42868f392bb95c3ff17f0690d0689"),
+    (f"{BUNDLED_VOICE}.onnx.json", f"{BUNDLED_VOICE}.onnx.json", "69557ed3d974463453e9b0c09dd99a7ed0e52b8b87b64b357dbeeb2540a97d47"),
+    ("MODEL_CARD", f"{BUNDLED_VOICE}.MODEL_CARD", "75661c3a50c0ba82b32b3a438e54103d8dfe5bbe8fbb864ac687a040e79948bb"),
+)
+SOURCE_ZIP = DIST / f"PiperTTS-Source-{VERSION}.zip"
 LIBPIPER_FILES = ("bin/piper.dll", "bin/onnxruntime.dll", "bin/onnxruntime_providers_shared.dll",
                   "lib/piper.lib", "include/piper.h", "espeak-ng-data/phontab")
 
@@ -153,6 +162,22 @@ def cmd_fetch(args):
         run([INNO_EXE, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/PORTABLE=1", f"/DIR={TOOLS / 'innosetup'}"])
     if not ISCC.exists():
         sys.exit("Inno Setup portable unpack failed: tools/innosetup/ISCC.exe missing")
+    fetch_voice()
+
+
+def fetch_voice():
+    """The included voice's three files into voices/, each one that is missing (the model is checked against its
+    SHA-256 every time, so a damaged copy is fetched again). The .onnx.json and MODEL_CARD that git holds are left as
+    they are: a checkout may have changed their line endings."""
+    for remote, local, sha in VOICE_FILES:
+        dest = VOICES / local
+        if local.endswith(".onnx") or not dest.exists():
+            download(VOICE_URL + remote, dest, sha)
+
+
+def require_voice():
+    if not (VOICES / f"{BUNDLED_VOICE}.onnx").exists():
+        sys.exit(f"voices/{BUNDLED_VOICE}.onnx missing (git does not hold the voice model): run `python build.py fetch`")
 
 
 def copy_libpiper_install(src: Path):
@@ -204,6 +229,7 @@ def cmd_build(args):
     for need in ("doctest.h", "json.hpp"):
         if not (VENDOR / need).exists():
             sys.exit(f"vendor/{need} missing: run `python build.py fetch`")
+    require_voice()   # the tests and the installer need it
     cfg = "Debug" if args.debug else "Release"
     for arch in ARCHES:
         env = vc_env(arch)
@@ -268,6 +294,7 @@ def _retire_on_error(func, path, exc_info):
 
 
 def cmd_stage(args):
+    require_voice()
     if STAGE.exists():   # deletes everything it can, .old files left by an earlier stage included
         shutil.rmtree(STAGE, onerror=_retire_on_error)
     for sub in ("bin/x64", "bin/x86", "voices"):
@@ -295,24 +322,29 @@ def _compile_installer():
     if not ISCC.exists():
         sys.exit("tools/innosetup/ISCC.exe missing: run `python build.py fetch`")
     DIST.mkdir(exist_ok=True)
-    run([ISCC, f"/DMyAppVersion={VERSION}", f"/DStageDir={STAGE}", f"/DOutputDir={DIST}", ROOT / "installer" / "PiperTTS.iss"])
-    print(f"installer: {DIST / f'PiperTTS-Setup-{VERSION}.exe'}")
+    # SourceZip: installed as {app}\source\PiperTTS-Source-<version>.zip; skipped by the setup when it is not there.
+    run([ISCC, f"/DMyAppVersion={VERSION}", f"/DStageDir={STAGE}", f"/DOutputDir={DIST}", f"/DSourceZip={SOURCE_ZIP}",
+         ROOT / "installer" / "PiperTTS.iss"])
+    setup = DIST / f"PiperTTS-Setup-{VERSION}.exe"
+    print(f"installer: {setup} ({setup.stat().st_size:,} bytes)")
 
 
 def cmd_source_zip(args):
-    """dist/PiperTTS-Source-<version>.zip, the source that goes beside every binary release (LICENSES/README.txt says
-    so): the files git tracks, as committed at HEAD."""
+    """dist/PiperTTS-Source-<version>.zip, the source that the installer puts in {app}\\source and that goes beside
+    every binary release (LICENSES/README.txt says so): the files git tracks, as committed at HEAD."""
+    if not (ROOT / ".git").exists():
+        print("  note: no .git here (not a git checkout): the source zip is skipped, and the installer goes without it")
+        return
     DIST.mkdir(exist_ok=True)
-    out = DIST / f"PiperTTS-Source-{VERSION}.zip"
-    run(["git", "archive", "--format=zip", "-o", out, "HEAD"], cwd=ROOT)
+    run(["git", "archive", "--format=zip", "-o", SOURCE_ZIP, "HEAD"], cwd=ROOT)
     if subprocess.call(["git", "diff", "--quiet", "HEAD"], cwd=str(ROOT), stderr=subprocess.DEVNULL) != 0:
         print("  note: the working tree has uncommitted changes, which are not in the source zip")
-    print(f"source zip: {out} ({out.stat().st_size:,} bytes)")
+    print(f"source zip: {SOURCE_ZIP} ({SOURCE_ZIP.stat().st_size:,} bytes)")
 
 
 def cmd_installer(args):
+    cmd_source_zip(args)   # first: the setup installs it
     _compile_installer()
-    cmd_source_zip(args)
 
 
 def _write_token(view_flag: int, install_dir: str, voices_dir: str):
@@ -415,8 +447,7 @@ def cmd_all(args):
     cmd_build(args)
     cmd_test(args)
     cmd_stage(args)
-    _compile_installer()
-    cmd_source_zip(args)
+    cmd_installer(args)
 
 
 def main():

@@ -68,6 +68,15 @@ TEST_CASE("hyphen chains read digit by digit only when one group has four or mor
     CHECK(rewrite_numbers(L"COVID-19 and x-5") == L"COVID-nineteen and x-five");   // a '-' after a letter is a hyphen
     CHECK(rewrite_numbers(L"(-5) and -12") == L"(minus five) and minus twelve");
 }
+TEST_CASE("a currency sign or '#' right before a number leaves it to the voice") {
+    CHECK(rewrite_numbers(L"It costs $5 now") == L"It costs $5 now");
+    CHECK(rewrite_numbers(L"pay $934 or #12") == L"pay $934 or #12");
+    CHECK(rewrite_numbers(L"£20, €100 and ¥500") == L"£20, €100 and ¥500");
+    CHECK(rewrite_numbers(L"$3.50 or -$5") == L"$3.50 or -$5");
+    CHECK(rewrite_numbers(L"5 $ and # 12") == L"five $ and # twelve");   // only right before the number
+    CHECK(rewrite_numbers(L"5$ left") == L"five$ left");                 // after it, as before
+}
+
 TEST_CASE("three-digit runs with a leading zero read digit by digit; numbers outside the word range too") {
     CHECK(three_digit_words(L"034") == L"zero three four");
     CHECK(three_digit_words(L"007") == L"zero zero seven");

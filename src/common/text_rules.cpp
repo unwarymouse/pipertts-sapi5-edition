@@ -118,6 +118,11 @@ std::wstring group_words(const NumberGroup& g, bool digit_by_digit) {
 
 // What may not touch a number: a letter, a digit, ':' or '/' (x86, MP3, 1st, 10:30, 1/2).
 bool blocks_number(wchar_t c) { return is_alnum(c) || c == L':' || c == L'/'; }
+// What may not stand right before one either: '#' or a currency sign, dollar, pound (U+00A3), euro (U+20AC) or yen
+// (U+00A5): "$5" and "#1" are an amount and a number sign the voice reads itself.
+bool blocks_number_after(wchar_t c) {
+    return blocks_number(c) || c == L'$' || c == L'#' || c == 0x00A3 || c == 0x20AC || c == 0x00A5;
+}
 
 // ---- links ----
 
@@ -356,7 +361,7 @@ std::wstring rewrite_numbers(std::wstring_view text) {
         const bool minus = i > 0 && text[i - 1] == L'-' && (i == 1 || is_text_space(text[i - 2]) || text[i - 2] == L'(');
         const size_t begin = minus ? i - 1 : i;
         const bool readable = std::all_of(chain.begin(), chain.end(), [](const NumberGroup& g) { return g.readable; });
-        const bool alone = (begin == 0 || !blocks_number(text[begin - 1])) && (end == text.size() || !blocks_number(text[end]));
+        const bool alone = (begin == 0 || !blocks_number_after(text[begin - 1])) && (end == text.size() || !blocks_number(text[end]));
         if (readable && alone) {
             const bool by_digit = std::any_of(chain.begin(), chain.end(), [](const NumberGroup& g) { return g.integer.size() >= 4; });
             out.append(text.substr(copied, begin - copied));

@@ -8,10 +8,14 @@
 #include <oleacc.h>
 #include <UIAutomation.h>
 #include <algorithm>
+#include <atomic>
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
+#include "host_client.h"
 #include "lexicon.h"
 #include "paths.h"
 #include "resource.h"
@@ -27,6 +31,8 @@ namespace {
 constexpr wchar_t kTitle[] = L"Piper TTS";
 constexpr wchar_t kTestSentence[] = L"Hello, I am Piper TTS, a free neural voice for Windows.";
 constexpr UINT kRelayout = WM_APP + 1;   // posted after a DPI change: places the pages once the dialog has rescaled
+constexpr UINT kCheckDone = WM_APP + 2;  // posted by the voice check's thread as its last act
+constexpr DWORD kCheckTimeoutMs = 20000; // the voice check waits this long for the host's HELLO_OK (a first model load)
 
 std::wstring join(const std::vector<std::wstring>& lines) {
     std::wstring text;
@@ -45,6 +51,8 @@ public:
     void destroy();
     bool owns(HWND window) const { return window == hwnd_ || IsChild(hwnd_, window); }
     void cycle_page(int step);   // Ctrl+Tab and Ctrl+Shift+Tab, from the message filter
+    void check_done();           // kCheckDone: the voice check's result, on the UI thread
+    int checks_started() const { return checks_started_; }   // for the self-test
 
     VoicePage voice;
     TextPage text;
@@ -53,6 +61,10 @@ private:
     void show_page(int index, bool focus_first);
     bool apply(bool with_default_voice);
     void speak();
+    void say(const std::wstring& sentence);   // through SAPI, asynchronously
+    void start_check();
+    void stop_check();
+    void report(const std::wstring& line);
     void close(int result);
     void on_change() { if (ready_) update_apply(); }
     void update_apply();
@@ -69,6 +81,20 @@ private:
     int page_ = 0;
     bool default_saved_ = false;   // the default-voice check box as last read from or written to the registry
     bool ready_ = false;           // set up: page notifications may recompute Apply
+
+    // The voice check (spec 3.4: the window's health check): HostClient::connect to the active voice's host on a thread
+    // of its own, when the window opens and before each Speak. The host it starts is the one the engine then uses.
+    std::thread check_thread_;
+    std::atomic<bool> check_abort_{false};
+    bool check_running_ = false;       // UI thread: a check was started and its kCheckDone not handled yet
+    std::wstring checking_voice_;      // UI thread: the voice that check connects to
+    bool check_ok_ = false;            // written by the check's thread before it posts kCheckDone, read after the join
+    std::wstring check_error_;         // the same
+    bool speak_after_check_ = false;   // Speak waits for the check, then says sentence_
+    std::wstring sentence_;
+    bool ready_said_ = false;          // "Voice ready." is said once (and again after a failure)
+    std::wstring start_problems_;      // the Speech text tab's problems at start, said again with the first check's result
+    int checks_started_ = 0;
 };
 
 MainDialog* g_dialog = nullptr;   // the settings window, for the message filter (one per process)
@@ -128,24 +154,30 @@ BOOL MainDialog::init(HWND hwnd) {
         SetWindowTextW(page_window(i), names[i]);   // the page's accessible name: its tab's text, as a property page has
     }
     layout_pages();
-    std::vector<std::wstring> problems;
-    voice.load(problems);
-    text.load(problems);
+    std::vector<std::wstring> voice_problems, text_problems;
+    voice.load(voice_problems);
+    text.load(text_problems);
+    const bool voice_files_ok = voice_problems.empty();
+    start_problems_ = join(text_problems);
     SetDlgItemTextW(hwnd, IDC_TEST_TEXT, kTestSentence);
     default_saved_ = default_voice_is_piper();
     CheckDlgButton(hwnd, IDC_DEFAULT_VOICE, default_saved_ ? BST_CHECKED : BST_UNCHECKED);
     make_live_region(item(IDC_STATUS));
-    set_status(join(problems));
+    voice_problems.insert(voice_problems.end(), text_problems.begin(), text_problems.end());
+    set_status(join(voice_problems));
     show_page(0, false);
     ready_ = true;
     update_apply();
     g_dialog = this;
     filter_ = SetWindowsHookExW(WH_MSGFILTER, message_filter, nullptr, GetCurrentThreadId());
     if (interactive()) SetFocus(GetDlgItem(voice.hwnd(), IDC_VOICE_LIST));   // what the window is about comes first
+    // The voice's files first (load() said what is wrong with them), then its host: never one for a model that is not there.
+    if (ctx_.check_voice && voice_files_ok) start_check();
     return FALSE;   // the focus is set
 }
 
 void MainDialog::destroy() {
+    stop_check();
     if (filter_) UnhookWindowsHookEx(filter_);
     filter_ = nullptr;
     if (g_dialog == this) g_dialog = nullptr;
@@ -200,7 +232,10 @@ INT_PTR MainDialog::notify(const NMHDR* header) {
 INT_PTR MainDialog::command(int id, int code) {
     switch (id) {
         case IDC_SPEAK: speak(); return TRUE;
-        case IDC_STOP: tester_.stop(); return TRUE;
+        case IDC_STOP:
+            speak_after_check_ = false;   // a Speak still waiting for the voice check says nothing either
+            tester_.stop();
+            return TRUE;
         case IDC_DEFAULT_VOICE:
             if (code == BN_CLICKED) update_apply();
             return TRUE;
@@ -262,7 +297,8 @@ bool MainDialog::apply(bool with_default_voice) {
 
 // Applies the pages first: the engine reads the settings and the speech text rules at its next Speak, so the test says
 // what the window shows. The default-voice check box waits for Apply or OK: a test never changes the default Windows
-// voice.
+// voice. Then the voice check, as when the window opens: the voice's files, then its host. SAPI speaks asynchronously
+// and keeps an engine's failure to itself, so a voice that cannot start is reported here, before anything is said.
 void MainDialog::speak() {
     apply(false);
     const std::wstring sentence = window_text(item(IDC_TEST_TEXT));
@@ -270,8 +306,95 @@ void MainDialog::speak() {
         set_status(L"Type a sentence to speak first.");
         return;
     }
+    const std::wstring problem = voice.files_problem();   // no host is started for a model that is not there
+    if (!problem.empty()) {
+        set_status(problem);
+        return;
+    }
+    if (!ctx_.check_voice) {
+        say(sentence);
+        return;
+    }
+    sentence_ = sentence;
+    speak_after_check_ = true;
+    start_check();   // check_done says the sentence, or why the voice could not start
+}
+
+void MainDialog::say(const std::wstring& sentence) {
     std::wstring error;
     if (!tester_.speak(sentence, error)) set_status(error);
+}
+
+// One check at a time: a Speak during a check waits for that one (check_done starts another when the active voice
+// changed meanwhile). The window stays responsive: the connect runs on the check's own thread, which posts kCheckDone.
+void MainDialog::start_check() {
+    if (check_running_) return;
+    HostLocation where;
+    where.host_exe = join_path(join_path(ctx_.install_dir, L"bin"), L"PiperSapiHost.exe");
+    where.voices_dir = ctx_.voices_dir;
+    where.espeak_data = join_path(ctx_.install_dir, L"espeak-ng-data");
+    where.voice_id = voice.active_id();
+    checking_voice_ = where.voice_id;
+    check_abort_ = false;
+    check_ok_ = false;
+    check_error_.clear();
+    const HWND hwnd = hwnd_;
+    try {
+        check_thread_ = std::thread([this, where, hwnd] {
+            try {
+                HostClient client;
+                std::wstring error;
+                const auto result = client.connect(where, kCheckTimeoutMs, [this] { return check_abort_.load(); }, error);
+                check_ok_ = result == HostClient::ConnectResult::Ok;
+                if (!check_ok_) check_error_ = error.empty() ? std::wstring(L"the voice host did not answer") : error;
+            } catch (...) {   // nothing may leave the thread
+                check_ok_ = false;
+                check_error_ = L"the check failed unexpectedly";
+            }
+            PostMessageW(hwnd, kCheckDone, 0, 0);   // the connection is closed by now; the host stays for the engine
+        });
+    } catch (const std::system_error&) {
+        check_error_ = L"the check could not be started";
+        PostMessageW(hwnd_, kCheckDone, 0, 0);
+    }
+    check_running_ = true;
+    ++checks_started_;
+}
+
+void MainDialog::check_done() {
+    if (!check_running_) return;
+    if (check_thread_.joinable()) check_thread_.join();   // it has posted its last message: this returns at once
+    check_running_ = false;
+    const bool speak_now = speak_after_check_;
+    speak_after_check_ = false;
+    if (!check_ok_) {
+        ready_said_ = false;
+        report(L"The voice could not start: " + check_error_ + L". Check the logs in %LOCALAPPDATA%\\Piper TTS\\logs.");
+        return;
+    }
+    if (speak_now && checking_voice_ != voice.active_id()) {   // another voice became the active one meanwhile
+        speak_after_check_ = true;
+        start_check();
+        return;
+    }
+    if (!ready_said_) {
+        ready_said_ = true;
+        report(L"Voice ready.");
+    }
+    if (speak_now) say(sentence_);
+}
+
+// Closing the window ends a check that still runs: the connect polls check_abort_ every 50 ms.
+void MainDialog::stop_check() {
+    check_abort_ = true;
+    if (check_thread_.joinable()) check_thread_.join();
+    check_running_ = false;
+}
+
+// A line from the voice check; the Speech text tab's problems found at start go with the first one.
+void MainDialog::report(const std::wstring& line) {
+    set_status(start_problems_.empty() ? line : line + L" " + start_problems_);
+    start_problems_.clear();
 }
 
 void MainDialog::close(int result) {
@@ -419,6 +542,51 @@ std::wstring full_path(const std::wstring& path) {
     full.resize(length);
     return full;
 }
+
+// This thread's messages for `ms` milliseconds: what the windows post meanwhile (a voice check's result) is handled.
+void pump(DWORD ms) {
+    const ULONGLONG until = GetTickCount64() + ms;
+    for (ULONGLONG now = GetTickCount64(); now < until; now = GetTickCount64()) {
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, static_cast<DWORD>(until - now), QS_ALLINPUT);
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+// A pipe of that name exists (WaitNamedPipe connects to nothing).
+bool pipe_exists(const std::wstring& name) { return WaitNamedPipeW(name.c_str(), 1) || GetLastError() != ERROR_FILE_NOT_FOUND; }
+
+// The voice check as the window runs it, when it opens and on Speak, with an empty voices folder and an active voice
+// that is not there: the files come first, so the status line says what is wrong and no host is started.
+void check_missing_voice(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
+    constexpr wchar_t kMissing[] = L"selftest-no-such-voice";
+    DialogContext missing = ctx;   // the voice check on, as in the real window
+    missing.voices_dir = join_path(parent_directory(ctx.lexicon_path), L"no voices");
+    ensure_directory(missing.voices_dir);
+    UserSettings stored;
+    stored.active_voice = kMissing;
+    save_user_settings(stored, ctx.settings_key.c_str());
+    const HWND dlg = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&missing));
+    t.check(dlg != nullptr, L"a window on an empty voices folder is created");
+    if (!dlg) return;
+    const auto* d = reinterpret_cast<const MainDialog*>(GetWindowLongPtrW(dlg, DWLP_USER));
+    pump(1000);   // a voice check's result would arrive meanwhile
+    const std::wstring opened = window_text(GetDlgItem(dlg, IDC_STATUS));
+    SetDlgItemTextW(dlg, IDC_TEST_TEXT, L"Hello.");
+    click(dlg, IDC_SPEAK);
+    pump(500);
+    const std::wstring spoken = window_text(GetDlgItem(dlg, IDC_STATUS));
+    t.check(opened.starts_with(L"No voices found"),
+            L"an empty voices folder and a missing active voice: the status line says so when the window opens (" + opened + L")");
+    t.check(spoken.starts_with(L"No voices found"), L"and again on Speak (" + spoken + L")");
+    t.check(d && d->checks_started() == 0 && !pipe_exists(pipe_name_for_voice(kMissing)),
+            L"no voice host is started for a model that is not there");
+    DestroyWindow(dlg);
+    RemoveDirectoryW(missing.voices_dir.c_str());
+}
 } // namespace
 
 INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -437,6 +605,9 @@ INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
             case WM_DPICHANGED: PostMessageW(hwnd, kRelayout, 0, 0); return FALSE;   // the dialog manager rescales first
             case kRelayout:
                 if (dialog) dialog->layout_pages();
+                return TRUE;
+            case kCheckDone:
+                if (dialog) dialog->check_done();
                 return TRUE;
             case WM_DESTROY:
                 if (dialog) dialog->destroy();
@@ -466,7 +637,10 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     if (user_key || user_rules) return 2;
     delete_user_settings(ctx.settings_key.c_str());
     DeleteFileW(ctx.lexicon_path.c_str());
-    HWND dlg = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&ctx));
+    // This window starts no voice host (its voice check is off); check_missing_voice below runs the check itself.
+    DialogContext window_ctx = ctx;
+    window_ctx.check_voice = false;
+    HWND dlg = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&window_ctx));
     t.check(dlg != nullptr && !has_style(dlg, WS_VISIBLE), L"the dialog is created, hidden");
     if (!dlg) return 1;
     auto* d = reinterpret_cast<MainDialog*>(GetWindowLongPtrW(dlg, DWLP_USER));
@@ -538,6 +712,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     t.check(load_user_settings(ctx.settings_key.c_str()).speed == 0 && !has_replacement(ctx.lexicon_path, cancelled), L"Cancel writes nothing");
 
     if (IsWindow(dlg)) DestroyWindow(dlg);
+    check_missing_voice(instance, ctx, t);
     delete_user_settings(ctx.settings_key.c_str());
     DeleteFileW(ctx.lexicon_path.c_str());
     t.check(!key_exists(ctx.settings_key) && !file_exists(ctx.lexicon_path), L"the test settings and rules are deleted");

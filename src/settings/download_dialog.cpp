@@ -363,6 +363,10 @@ INT_PTR DownloadDialog::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                     if (HIWORD(wparam) == CBN_SELCHANGE) {
                         const int index = selected_index();
                         fill_list(index >= 0 ? voices_[static_cast<size_t>(index)].key : std::string());
+                    } else if (HIWORD(wparam) == CBN_SETFOCUS) {   // Enter on the language list closes, it never downloads
+                        SendMessageW(hwnd_, DM_SETDEFID, IDCANCEL, 0);
+                    } else if (HIWORD(wparam) == CBN_KILLFOCUS) {
+                        SendMessageW(hwnd_, DM_SETDEFID, IDC_DOWNLOAD, 0);
                     }
                     return TRUE;
                 case IDC_DOWNLOAD: start_download(); return TRUE;

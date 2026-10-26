@@ -45,8 +45,11 @@ function CheckStage {   # the stage, file by file (voices\ goes to ProgramData),
         -not (Test-Path -LiteralPath $dest) -or (Get-Item -LiteralPath $dest).Length -ne $_.Length
     } | ForEach-Object { $_.FullName.Substring($stage.Length + 1) })
     Check ($differ.Count -eq 0) "all $($staged.Count) staged files installed, same sizes$(if ($differ) { ': not so for ' + ($differ -join ', ') })"
-    $extra = @(Get-ChildItem $app -Recurse -File | Where-Object { $_.Name -notlike 'unins*' -and -not (Test-Path -LiteralPath (Join-Path $stage $_.FullName.Substring($app.Length + 1))) } | ForEach-Object { $_.FullName.Substring($app.Length + 1) })
+    $extra = @(Get-ChildItem $app -Recurse -File | Where-Object { $_.Name -notlike 'unins*' -and $_.FullName -notlike "$app\source\*" -and -not (Test-Path -LiteralPath (Join-Path $stage $_.FullName.Substring($app.Length + 1))) } | ForEach-Object { $_.FullName.Substring($app.Length + 1) })
     Check ($extra.Count -eq 0) "nothing installed that the stage lacks$(if ($extra) { ': ' + ($extra -join ', ') })"
+    # the source zip comes from dist\, not from the stage (build.py installer makes it first)
+    $zip = "$root\dist\PiperTTS-Source-$version.zip"
+    if (Test-Path $zip) { Check ((Test-Path "$app\source\PiperTTS-Source-$version.zip") -and (Get-Item "$app\source\PiperTTS-Source-$version.zip").Length -eq (Get-Item $zip).Length) "the source zip is installed in source\" }
 }
 function Install([string]$log) {
     # /NOCLOSEAPPLICATIONS: Setup must never close a program holding one of its files (NVDA holding PiperSapi.dll)

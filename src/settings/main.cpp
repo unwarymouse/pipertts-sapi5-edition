@@ -40,7 +40,8 @@ Options parse_command_line() {
     const std::wstring root = parent_directory(module_directory(nullptr));
     if (const auto machine = load_machine_settings()) {
         o.ctx.install_dir = machine->install_dir;
-        o.ctx.voices_dir = machine->voices_dir.empty() ? L"C:\\ProgramData\\Piper TTS\\voices" : machine->voices_dir;   // as the engine
+        o.ctx.voices_dir = machine->voices_dir.empty() ? join_path(join_path(program_data_dir(), L"Piper TTS"), L"voices")
+                                                       : machine->voices_dir;   // as the engine
         o.ctx.default_voice = machine->default_voice;
     } else {
         o.ctx.install_dir = root;

@@ -70,7 +70,7 @@ TokenPaths read_token_paths(ISpObjectToken* token) {
     out.voices_dir = token_string(token, L"VoicesDir");
     out.default_voice = token_string(token, L"DefaultVoice");
     if (out.install_dir.empty()) out.install_dir = parent_directory(parent_directory(dll_directory()));
-    if (out.voices_dir.empty()) out.voices_dir = join_path(L"C:\\ProgramData\\Piper TTS", L"voices");
+    if (out.voices_dir.empty()) out.voices_dir = join_path(join_path(program_data_dir(), L"Piper TTS"), L"voices");
     if (out.default_voice.empty()) out.default_voice = kDefaultVoiceId;
     return out;
 }

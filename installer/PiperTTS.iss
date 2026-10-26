@@ -1,7 +1,9 @@
 ; Piper TTS - SAPI 5 edition. Compiled by `python build.py installer`:
-;   ISCC /DMyAppVersion=<ver> /DStageDir=<dist\stage> /DOutputDir=<dist> installer\PiperTTS.iss
-; The [Files] list mirrors dist\stage file by file. A file that a SAPI program still held while `build.py stage`
-; ran is left there renamed to *.old: explicit names and Excludes: "*.old" keep those out of the setup.
+;   ISCC /DMyAppVersion=<ver> /DStageDir=<dist\stage> /DOutputDir=<dist> /DSourceZip=<dist\PiperTTS-Source-<ver>.zip>
+;        installer\PiperTTS.iss
+; The [Files] list mirrors dist\stage file by file, plus the source zip (made just before, outside the stage). A file
+; that a SAPI program still held while `build.py stage` ran is left there renamed to *.old: explicit names and
+; Excludes: "*.old" keep those out of the setup.
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
@@ -10,6 +12,9 @@
 #endif
 #ifndef OutputDir
   #define OutputDir "..\dist"
+#endif
+#ifndef SourceZip
+  #define SourceZip OutputDir + "\PiperTTS-Source-" + MyAppVersion + ".zip"
 #endif
 #define MyAppName "Piper TTS"
 #define EngineClsid "{{D845E8A9-1AB1-43D1-911B-81B81F7BCD0F}"
@@ -77,6 +82,8 @@ Source: "{#StageDir}\bin\vcruntime140.dll"; DestDir: "{app}\bin"; Flags: ignorev
 Source: "{#StageDir}\bin\vcruntime140_1.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\espeak-ng-data\*"; Excludes: "*.old"; DestDir: "{app}\espeak-ng-data"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\LICENSES\*"; Excludes: "*.old"; DestDir: "{app}\LICENSES"; Flags: ignoreversion
+; The GPL source offer (LICENSES\README.txt points here). `build.py source-zip` makes it from a git checkout only.
+Source: "{#SourceZip}"; DestDir: "{app}\source"; Flags: ignoreversion skipifsourcedoesntexist
 ; comparetimestamp: a newer copy of the bundled voice that the user put there is kept.
 Source: "{#StageDir}\voices\{#BundledVoice}.onnx"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp
 Source: "{#StageDir}\voices\{#BundledVoice}.onnx.json"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp

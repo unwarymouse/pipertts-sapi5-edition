@@ -19,10 +19,12 @@ bool is_line_break(wchar_t c) { return (c >= L'\n' && c <= L'\r') || c == 0x0085
 
 bool is_cjk_terminator(wchar_t c) { return c == 0x3002 || c == 0xFF01 || c == 0xFF1F; }
 bool is_terminator(wchar_t c) { return c == L'.' || c == L'!' || c == L'?' || c == 0x2026 || is_cjk_terminator(c); }
-// Closing quotes and brackets, the CJK U+300D U+300F U+3011 U+3009 U+300B U+FF09 U+FF63 included.
+// Closing quotes and brackets: the European closing quotes U+201C U+2018 (German) and U+00AB U+00BB (guillemets, which
+// close either way round) and the CJK U+300D U+300F U+3011 U+3009 U+300B U+FF09 U+FF63 included.
 bool is_closer(wchar_t c) {
-    return c == L'"' || c == L'\'' || c == L')' || c == L']' || c == 0x201D || c == 0x2019 || c == 0x300D ||
-           c == 0x300F || c == 0x3011 || c == 0x3009 || c == 0x300B || c == 0xFF09 || c == 0xFF63;
+    return c == L'"' || c == L'\'' || c == L')' || c == L']' || c == 0x201D || c == 0x2019 || c == 0x201C || c == 0x2018 ||
+           c == 0x00AB || c == 0x00BB || c == 0x300D || c == 0x300F || c == 0x3011 || c == 0x3009 || c == 0x300B ||
+           c == 0xFF09 || c == 0xFF63;
 }
 bool is_clause_mark(wchar_t c) { return c == L',' || c == L';' || c == L':' || c == L'-' || c == 0x2013 || c == 0x2014; }
 

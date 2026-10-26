@@ -8,9 +8,23 @@ It ships Microsoft's ONNX Runtime (onnxruntime-LICENSE.txt, MIT; the third-party
 onnxruntime.dll are listed in onnxruntime-ThirdPartyNotices.txt) and uses nlohmann/json
 (nlohmann-json-LICENSE.txt, MIT).
 
-Source code: the Piper TTS SAPI 5 edition repository (folder pipertts-sapi5-edition), distributed with every
-binary release as PiperTTS-Source-<version>.zip beside the installer; a public repository address will be
-added here when one exists.
+Source code
+-----------
+
+The complete source code of this version of Piper TTS (the SAPI engine, the voice host, the settings
+window, the installer script and the build script) is installed with it, in the "source" folder of the
+install folder (normally C:\Program Files\Piper TTS\source\PiperTTS-Source-<version>.zip), and is
+distributed with every binary release as PiperTTS-Source-<version>.zip beside the installer; a public
+repository address will be added here when one exists. Its build script (build.py) fetches and builds
+the exact sources of the components below:
+
+- Piper (libpiper, which builds piper.dll): OHF-Voice/piper1-gpl v1.8.0, commit
+  639388b6317fc4731e91d53da42aea68fd4166ff, https://github.com/OHF-Voice/piper1-gpl
+- eSpeak NG, built into piper.dll, as libpiper's libpiper/CMakeLists.txt pins it: commit
+  212928b394a96e8fd2096616bfd54e17845c48f6 (2025-03-22), https://github.com/espeak-ng/espeak-ng
+- ONNX Runtime 1.22.0 (onnxruntime.dll, onnxruntime_providers_shared.dll), the official Windows x64 release:
+  https://github.com/microsoft/onnxruntime/releases/tag/v1.22.0
+- nlohmann/json 3.11.2 (a single header, json.hpp, compiled into the programs): https://github.com/nlohmann/json
 
 The bundled voice "Northern English Male" (en_GB-northern_english_male-medium) is distributed with its
 model card (voice-en_GB-northern_english_male-medium-MODEL_CARD.txt); its training data is licensed

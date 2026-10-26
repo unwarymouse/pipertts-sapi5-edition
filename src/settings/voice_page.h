@@ -24,6 +24,9 @@ public:
     HWND hwnd() const { return hwnd_; }
     // Scans the voices folder and reads the stored settings into the controls; problems are appended to `problems`.
     void load(std::vector<std::wstring>& problems);
+    // What keeps the active voice from starting, judged by its files in the voices folder (looked at now): empty when
+    // its model and config are there. The window's voice check starts a host only then.
+    std::wstring files_problem() const;
     UserSettings read() const;                // the settings as the controls show them
     bool changed() const { return !(read() == saved_); }
     bool apply(std::wstring& error);          // writes the settings when they differ from the stored ones

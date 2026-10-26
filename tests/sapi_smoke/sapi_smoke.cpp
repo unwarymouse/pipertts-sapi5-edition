@@ -1,6 +1,7 @@
 // End-to-end through SAPI. Needs `python build.py register-dev` (elevated) first.
 // Runs as x64 and x86; each loads its own bitness of PiperSapi.dll.
 #include <windows.h>
+#include <tlhelp32.h>
 #include <sapi.h>
 #pragma warning(push)
 #pragma warning(disable : 4996)   // the SDK's sphelper.h calls the deprecated GetVersionExW
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <vector>
@@ -95,6 +97,65 @@ static bool speak_to_wav(ISpVoice* voice, const wchar_t* text, const std::wstrin
     voice->SetOutput(nullptr, TRUE);
     stream->Close();
     return SUCCEEDED(hr) && wav_info(path, info);
+}
+
+// The token's string value `name`; empty when it has none.
+static std::wstring token_string(ISpObjectToken* tok, const wchar_t* name) {
+    CSpDynamicString value;
+    if (!tok || FAILED(tok->GetStringValue(name, &value)) || !value.m_psz) return {};
+    return value.m_psz;
+}
+
+// The PiperSapiHost.exe processes of this session whose exe is in `dir` (the registered InstallDir's bin folder).
+static std::vector<DWORD> host_processes(const std::wstring& dir) {
+    std::vector<DWORD> found;
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return found;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof entry;
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+        DWORD process_session = 0;
+        if (_wcsicmp(entry.szExeFile, L"PiperSapiHost.exe") != 0 || !ProcessIdToSessionId(entry.th32ProcessID, &process_session) ||
+            process_session != session) continue;
+        const HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+        if (!p) continue;
+        wchar_t image[MAX_PATH * 2];
+        DWORD size = static_cast<DWORD>(std::size(image));
+        const bool named = QueryFullProcessImageNameW(p, 0, image, &size) != FALSE;
+        CloseHandle(p);
+        if (named && !dir.empty() && _wcsicmp(piper_sapi::parent_directory(image).c_str(), dir.c_str()) == 0)
+            found.push_back(entry.th32ProcessID);
+    }
+    CloseHandle(snapshot);
+    return found;
+}
+
+static uint64_t file_size(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return 0;
+    return (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+}
+
+// What a log gained after `offset` (all of it when it rotated meanwhile and is shorter now).
+static std::string read_from(const std::wstring& path, uint64_t offset) {
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER size{};
+    GetFileSizeEx(h, &size);
+    const uint64_t total = static_cast<uint64_t>(size.QuadPart);
+    const uint64_t from = offset <= total ? offset : 0;
+    LARGE_INTEGER seek{};
+    seek.QuadPart = static_cast<LONGLONG>(from);
+    SetFilePointerEx(h, seek, nullptr, FILE_BEGIN);
+    std::string text(static_cast<size_t>(total - from), '\0');
+    DWORD got = 0;
+    if (!text.empty()) ReadFile(h, text.data(), static_cast<DWORD>(text.size()), &got, nullptr);
+    CloseHandle(h);
+    text.resize(got);
+    return text;
 }
 
 static bool key_exists(const wchar_t* subkey) {
@@ -370,6 +431,46 @@ int part2() {
     const ULONGLONG stop_ms = GetTickCount64() - ta;
     std::printf("  stop took %llu ms\n", stop_ms);
     CHECK(stop_ms < 500, "purge stopped speech within 500 ms");
+
+    std::printf("  the voice host is killed in the middle of an utterance (plays on the default device)\n");
+    {
+        const std::wstring log = piper_sapi::join_path(piper_sapi::local_app_data_dir(), L"Piper TTS\\logs\\sapi.log");
+        const std::wstring hosts_dir = piper_sapi::join_path(token_string(tok, L"InstallDir"), L"bin");
+        const uint64_t log_before = file_size(log);
+        std::wstring four; for (int i = 0; i < 4; ++i) four += L"This sentence is here to make the utterance long enough to interrupt. ";
+        CHECK(SUCCEEDED(voice->Speak(four.c_str(), SPF_ASYNC, nullptr)), "async speak of four sentences started");
+        // Deterministic: the host is there (it may still be starting) and the voice is speaking before the kill.
+        const ULONGLONG kill_deadline = GetTickCount64() + 15000;
+        std::vector<DWORD> hosts;
+        bool speaking = false;
+        while (GetTickCount64() < kill_deadline && (hosts.empty() || !speaking)) {
+            hosts = host_processes(hosts_dir);
+            SPVOICESTATUS status{};
+            speaking = SUCCEEDED(voice->GetStatus(&status, nullptr)) && status.dwRunningState == SPRS_IS_SPEAKING;
+            Sleep(50);
+        }
+        Sleep(1000);   // a second into the first sentence: the next ones are on their way from the host
+        int killed = 0;
+        for (const DWORD pid : hosts) {
+            const HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+            if (p && TerminateProcess(p, 9)) { WaitForSingleObject(p, 5000); ++killed; }
+            if (p) CloseHandle(p);
+        }
+        std::printf("  %zu host(s) under %ls, %d killed\n", hosts.size(), hosts_dir.c_str(), killed);
+        CHECK(speaking && killed > 0, "the host was killed while the voice spoke");
+        const ULONGLONG tk = GetTickCount64();
+        const HRESULT done = voice->WaitUntilDone(30000);
+        const ULONGLONG rest_ms = GetTickCount64() - tk;
+        std::printf("  the utterance ended %llu ms after the kill (0x%08lX)\n", rest_ms, static_cast<unsigned long>(done));
+        CHECK(done == S_OK, "the utterance still ends (WaitUntilDone within 30 s)");
+        // Three more sentences are about ten seconds of speech; an engine that gave up would stop within a couple.
+        CHECK(rest_ms >= 5000, "the rest of the utterance was spoken through a new host (at least 5 s more)");
+        WavInfo after{};
+        CHECK(speak_to_wav(voice, text, base + L"_after_kill.wav", after) && after.seconds >= 1.0, "the next speak has at least 1 s of audio");
+        std::printf("  %.2f s after the kill\n", after.seconds);
+        const std::string added = read_from(log, log_before);
+        CHECK(added.find("reconnect") != std::string::npos, "sapi.log has a new line about reconnecting");
+    }
 
     std::printf("  two voices in one process\n");
     CComPtr<ISpVoice> v2; v2.CoCreateInstance(CLSID_SpVoice); v2->SetVoice(tok);

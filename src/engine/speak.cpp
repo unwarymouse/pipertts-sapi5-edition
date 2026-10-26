@@ -30,7 +30,7 @@ namespace {
 constexpr size_t kMaxPieceWeight = 200;      // no piece weighs more than 200 characters
 constexpr size_t kSliceSamples = 2205;       // 100 ms at 22050 Hz: the most one Write carries
 constexpr size_t kWindow = 2;                // SYNTH requests in flight
-constexpr DWORD kConnectTimeoutMs = 20000;   // a host's first start includes its model load
+constexpr DWORD kConnectTimeoutMs = 30000;   // a host's first start includes its model load (slow disks, antivirus scans)
 constexpr DWORD kDrainMs = 250;              // at the end: how long cancelled requests may take to answer
 constexpr DWORD kPieceTimeoutMs = 90000;     // a host that is alive but has not finished a piece by then counts as lost
 
@@ -328,7 +328,7 @@ void SpeakSession::rewrite_pieces() {
 }
 
 // Reuses the engine's connection when it serves this voice; otherwise finds or starts the voice's host and waits
-// for its HELLO_OK (up to 20 s for a first model load), polling for an abort.
+// for its HELLO_OK (up to 30 s for a first model load), polling for an abort.
 HRESULT SpeakSession::connect() {
     HostClient& client = engine_.client();
     if (client.connected() && engine_.client_voice() == voice_id_) return S_OK;

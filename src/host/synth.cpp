@@ -23,7 +23,9 @@ bool load_piper_dll(std::string& error) {
     module = LoadLibraryExW(L"piper.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (module) return true;
     const DWORD code = GetLastError();
-    error = "piper.dll or onnxruntime.dll is missing beside PiperSapiHost.exe (error " + std::to_string(code) + ")";
+    error = "piper.dll, onnxruntime.dll or one of the Visual C++ runtime DLLs they need (msvcp140.dll, msvcp140_1.dll, "
+            "vcruntime140.dll, vcruntime140_1.dll) is missing beside PiperSapiHost.exe or cannot be loaded (error " +
+            std::to_string(code) + "); running Setup again repairs them";
     return false;
 }
 

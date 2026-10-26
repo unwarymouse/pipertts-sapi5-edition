@@ -13,6 +13,9 @@ struct DialogContext {
     std::wstring lexicon_path;                        // the speech text rules file (lexicon_path() unless --lexicon)
     HWND parent = nullptr;                            // owner window (--parent from DisplayUI), or none
     bool selftest = false;
+    // The voice check: when the window opens and before each Speak, the active voice's files are looked at and then its
+    // host is connected to (started when none runs). The self-test's own window turns it off: it starts no host.
+    bool check_voice = true;
 };
 
 // IDD_MAIN's dialog procedure. WM_INITDIALOG's lParam is a const DialogContext*, copied by the dialog.
