@@ -12,8 +12,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
+#include "lexicon.h"
+#include "paths.h"
 
 static int g_failures = 0;
 #define CHECK(cond, what) do { if (cond) std::printf("  ok   %s\n", what); else { std::printf("  FAIL %s\n", what); ++g_failures; } } while (0)
@@ -92,6 +95,80 @@ static bool speak_to_wav(ISpVoice* voice, const wchar_t* text, const std::wstrin
     stream->Close();
     return SUCCEEDED(hr) && wav_info(path, info);
 }
+
+static bool key_exists(const wchar_t* subkey) {
+    HKEY h = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_READ, &h) != ERROR_SUCCESS) return false;
+    RegCloseKey(h);
+    return true;
+}
+
+static void delete_key_if_empty(const wchar_t* subkey) {
+    HKEY h = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_READ, &h) != ERROR_SUCCESS) return;
+    DWORD subkeys = 0, values = 0;
+    const bool empty = RegQueryInfoKeyW(h, nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr, &values, nullptr, nullptr,
+                                        nullptr, nullptr) == ERROR_SUCCESS && subkeys == 0 && values == 0;
+    RegCloseKey(h);
+    if (empty) RegDeleteKeyW(HKEY_CURRENT_USER, subkey);
+}
+
+static bool write_text_file(const std::wstring& path, const char* text) {
+    if (!piper_sapi::ensure_directory(piper_sapi::parent_directory(path))) return false;
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const DWORD size = static_cast<DWORD>(std::strlen(text));
+    DWORD written = 0;
+    const BOOL ok = WriteFile(h, text, size, &written, nullptr);
+    CloseHandle(h);
+    return ok && written == size;
+}
+
+// The volume boost and text rule checks change the user's real HKCU VolumeBoost value and lexicon file. This keeps
+// both (the lexicon copied to lexicon.json.smoke-bak and moved out of the way) and puts them back as they were, the
+// keys it had to create removed again, however the block that holds it ends.
+class UserStateGuard {
+public:
+    UserStateGuard() {
+        key_existed_ = key_exists(kKey);
+        parent_existed_ = key_exists(kParentKey);
+        DWORD value = 0, size = sizeof value;
+        if (RegGetValueW(HKEY_CURRENT_USER, kKey, L"VolumeBoost", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) boost_ = value;
+        lexicon_ = piper_sapi::lexicon_path();
+        backup_ = lexicon_ + L".smoke-bak";
+        had_lexicon_ = GetFileAttributesW(lexicon_.c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (had_lexicon_ && CopyFileW(lexicon_.c_str(), backup_.c_str(), FALSE)) {
+            if (DeleteFileW(lexicon_.c_str())) backed_up_ = true;
+            else DeleteFileW(backup_.c_str());
+        }
+    }
+    UserStateGuard(const UserStateGuard&) = delete;
+    UserStateGuard& operator=(const UserStateGuard&) = delete;
+    ~UserStateGuard() {
+        restore_boost();
+        if (lexicon_free()) {
+            DeleteFileW(lexicon_.c_str());
+            if (had_lexicon_) MoveFileExW(backup_.c_str(), lexicon_.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+    }
+    static bool set_boost(DWORD percent) {
+        return RegSetKeyValueW(HKEY_CURRENT_USER, kKey, L"VolumeBoost", REG_DWORD, &percent, static_cast<DWORD>(sizeof percent)) == ERROR_SUCCESS;
+    }
+    void restore_boost() const {
+        if (boost_) set_boost(*boost_);
+        else RegDeleteKeyValueW(HKEY_CURRENT_USER, kKey, L"VolumeBoost");
+        if (!key_existed_) delete_key_if_empty(kKey);
+        if (!parent_existed_) delete_key_if_empty(kParentKey);
+    }
+    bool lexicon_free() const { return !had_lexicon_ || backed_up_; }   // no user lexicon in the way: the test may write one
+    const std::wstring& lexicon() const { return lexicon_; }
+private:
+    static constexpr const wchar_t* kKey = L"Software\\Piper TTS\\SAPI";
+    static constexpr const wchar_t* kParentKey = L"Software\\Piper TTS";
+    bool key_existed_ = false, parent_existed_ = false, had_lexicon_ = false, backed_up_ = false;
+    std::optional<DWORD> boost_;
+    std::wstring lexicon_, backup_;
+};
 
 int part2() {
     std::printf("part 2: audio, rate, volume, events, abort, two voices (%zu-bit)\n", sizeof(void*) * 8);
@@ -179,6 +256,34 @@ int part2() {
         CHECK(marks == 1 && mark_name == L"1" && mark_at > 0 && mark_at < end_at, "one bookmark event, inside the sentence's audio");
         CHECK(word_at.size() == 8 && marks == 1 && mark_at == word_at[4], "the bookmark fires with the fifth word");
     }
+
+    std::printf("  volume boost and speech text rules (the user's VolumeBoost and lexicon are put back afterwards)\n");
+    {
+        UserStateGuard saved;
+        WavInfo b100{}, b200{}, b0{};
+        CHECK(UserStateGuard::set_boost(100) && speak_to_wav(voice, text, base + L"_boost100.wav", b100), "VolumeBoost 100 spoken");
+        CHECK(UserStateGuard::set_boost(200) && speak_to_wav(voice, text, base + L"_boost200.wav", b200), "VolumeBoost 200 spoken");
+        CHECK(UserStateGuard::set_boost(0) && speak_to_wav(voice, text, base + L"_boost0.wav", b0), "VolumeBoost 0 spoken");
+        saved.restore_boost();
+        std::printf("  rms at VolumeBoost 100 %.0f, 200 %.0f (x%.2f), 0 %.1f; lengths %.2f, %.2f, %.2f s\n", b100.rms, b200.rms,
+                    b100.rms > 0 ? b200.rms / b100.rms : 0.0, b0.rms, b100.seconds, b200.seconds, b0.seconds);
+        CHECK(b100.rms > 300 && b200.rms >= 1.3 * b100.rms, "VolumeBoost 200 is at least 1.3x the level of 100");
+        CHECK(b0.rms < 30 && b0.seconds > 1.0, "VolumeBoost 0 is silence (the audio still runs)");
+        CHECK(saved.lexicon_free(), "no user lexicon in the way (backed up when there is one)");
+        if (saved.lexicon_free()) {
+            // Five long words: "A zebra." alone varies from 0.8 to 1.25 s between runs (four words gave a worst ratio
+            // of 1.9, five 2.4; measured 2026-10-25).
+            WavInfo plain{}, replaced{};
+            CHECK(speak_to_wav(voice, L"A zebra.", base + L"_zebra.wav", plain), "\"A zebra.\" spoken without a lexicon");
+            CHECK(write_text_file(saved.lexicon(), "{\"version\": 1, \"replacements\": [{\"from\": \"zebra\", "
+                                                   "\"to\": \"elephant walrus hippopotamus rhinoceros crocodile\", \"whole_word\": true}]}"),
+                  "test lexicon written");
+            CHECK(speak_to_wav(voice, L"A zebra.", base + L"_zebra_lexicon.wav", replaced), "\"A zebra.\" spoken with the test lexicon");
+            std::printf("  \"A zebra.\" %.2f s without the lexicon, %.2f s with it (x%.2f)\n", plain.seconds, replaced.seconds,
+                        plain.seconds > 0 ? replaced.seconds / plain.seconds : 0.0);
+            CHECK(plain.seconds > 0.3 && replaced.seconds >= 1.6 * plain.seconds, "the lexicon's replacement is spoken (at least 1.6x as long)");
+        }
+    }   // VolumeBoost and the lexicon are back as they were
 
     std::printf("  abort\n");
     std::wstring longtext; for (int i = 0; i < 12; ++i) longtext += L"This sentence is here to make the utterance long enough to interrupt. ";

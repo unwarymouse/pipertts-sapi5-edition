@@ -1,0 +1,407 @@
+// Speech text rules (spec 3.4a): links, replacements, the swear filter and numbers. Each rule is described in
+// text_rules.h; everything here is a single left-to-right scan that copies the text it does not rewrite.
+#include "text_rules.h"
+#include <windows.h>
+#include <algorithm>
+#include <cwchar>
+#include <iterator>
+#include "text_split.h"
+
+namespace piper_sapi {
+
+// The default swear filter list: common English swear words with their usual forms, and slurs. Lower case; the
+// settings window shows it and lets the user edit it.
+static const wchar_t* const kDefaultCensorWords[] = {
+    L"fuck", L"fucks", L"fucking", L"fucked", L"fucker", L"fuckers", L"motherfucker", L"motherfucking",
+    L"shit", L"shits", L"shitty", L"bullshit", L"bitch", L"bitches", L"asshole", L"assholes", L"cunt", L"cunts",
+    L"cocksucker", L"dickhead", L"pussy", L"bastard", L"bastards", L"whore", L"slut", L"twat", L"wanker", L"prick",
+    L"nigger", L"niggers", L"nigga", L"faggot", L"faggots", L"fag", L"retard", L"retarded", L"spic", L"chink",
+    L"kike", L"tranny",
+};
+
+namespace {
+
+constexpr const wchar_t* kOnes[] = {L"zero", L"one", L"two", L"three", L"four", L"five", L"six", L"seven", L"eight",
+                                    L"nine", L"ten", L"eleven", L"twelve", L"thirteen", L"fourteen", L"fifteen",
+                                    L"sixteen", L"seventeen", L"eighteen", L"nineteen"};
+constexpr const wchar_t* kTens[] = {L"", L"", L"twenty", L"thirty", L"forty", L"fifty", L"sixty", L"seventy", L"eighty", L"ninety"};
+
+bool is_ascii_digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
+bool is_ascii_letter(wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z'); }
+unsigned digit_value(wchar_t c) { return static_cast<unsigned>(c - L'0'); }
+
+// A letter or a digit as GetStringTypeW classes them (ASCII without the call).
+bool is_alnum(wchar_t c) {
+    if (c < 0x80) return is_ascii_digit(c) || is_ascii_letter(c);
+    WORD type = 0;
+    return GetStringTypeW(CT_CTYPE1, &c, 1, &type) && (type & (C1_ALPHA | C1_DIGIT)) != 0;
+}
+
+bool is_one_of(wchar_t c, const wchar_t* set) { return c != 0 && std::wcschr(set, c) != nullptr; }
+
+std::wstring upper(std::wstring_view s) {
+    std::wstring u(s);
+    if (!u.empty()) CharUpperBuffW(u.data(), static_cast<DWORD>(u.size()));
+    return u;
+}
+
+std::wstring lower(std::wstring_view s) {
+    std::wstring l(s);
+    if (!l.empty()) CharLowerBuffW(l.data(), static_cast<DWORD>(l.size()));
+    return l;
+}
+
+// ---- numbers ----
+
+std::wstring small_number_words(unsigned v) {   // 0..99
+    if (v < 20) return kOnes[v];
+    std::wstring w = kTens[v / 10];
+    if (v % 10 != 0) {
+        w += L' ';
+        w += kOnes[v % 10];
+    }
+    return w;
+}
+
+size_t digits_end(std::wstring_view t, size_t i) {
+    while (i < t.size() && is_ascii_digit(t[i])) ++i;
+    return i;
+}
+
+// A digit run and the runs glued to it by '.' or ',' (each followed by a digit).
+struct NumberGroup {
+    size_t end = 0;            // one past its last digit
+    std::wstring integer;      // the integer part, thousands separators removed
+    std::wstring fraction;     // the decimal part; empty: none
+    bool readable = false;     // a whole number, a decimal or a thousands form; anything else is left alone
+};
+
+NumberGroup read_group(std::wstring_view t, size_t begin) {
+    std::vector<std::wstring_view> runs;
+    std::wstring separators;
+    size_t i = digits_end(t, begin);
+    runs.push_back(t.substr(begin, i - begin));
+    while (i + 1 < t.size() && (t[i] == L'.' || t[i] == L',') && is_ascii_digit(t[i + 1])) {
+        separators += t[i];
+        const size_t start = i + 1;
+        i = digits_end(t, start);
+        runs.push_back(t.substr(start, i - start));
+    }
+    NumberGroup g;
+    g.end = i;
+    const size_t commas = std::min(separators.find_first_not_of(L','), separators.size());
+    const std::wstring_view rest = std::wstring_view(separators).substr(commas);
+    if (!rest.empty() && rest != L".") return g;   // "1.2.3", "1.5,3"
+    if (commas > 0) {                               // thousands: 1-3 digits, then groups of exactly three
+        if (runs[0].size() > 3) return g;
+        for (size_t k = 1; k <= commas; ++k)
+            if (runs[k].size() != 3) return g;     // "3,14", "1,2345"
+    }
+    for (size_t k = 0; k <= commas; ++k) g.integer += runs[k];
+    if (!rest.empty()) g.fraction = runs.back();
+    g.readable = true;
+    return g;
+}
+
+std::wstring group_words(const NumberGroup& g, bool digit_by_digit) {
+    const std::wstring& d = g.integer;
+    std::wstring w;
+    if (digit_by_digit || d.size() >= 4) w = speak_digits(d);
+    else if (d.size() == 3) w = three_digit_words(d);
+    else w = small_number_words(d.size() == 1 ? digit_value(d[0]) : digit_value(d[0]) * 10 + digit_value(d[1]));
+    if (!g.fraction.empty()) w += L" point " + speak_digits(g.fraction);
+    return w;
+}
+
+// What may not touch a number: a letter, a digit, ':' or '/' (x86, MP3, 1st, 10:30, 1/2).
+bool blocks_number(wchar_t c) { return is_alnum(c) || c == L':' || c == L'/'; }
+
+// ---- links ----
+
+bool is_label_char(wchar_t c) { return is_ascii_letter(c) || is_ascii_digit(c) || c == L'-'; }     // bare domains
+bool is_host_char(wchar_t c) { return is_alnum(c) || c == L'-' || c == L'.'; }                    // after :// or www.
+bool is_local_char(wchar_t c) { return is_label_char(c) || is_one_of(c, L"._%+"); }               // e-mail local part
+bool is_trailing_punct(wchar_t c) { return is_one_of(c, L".,;:!?)"); }
+// What may follow a bare domain without a path: punctuation, a closing bracket or quote.
+bool ends_domain(wchar_t c) { return is_one_of(c, L".,;:!?)]}>\"'") || c == 0x2019 || c == 0x201D || c == 0x00BB; }
+
+// "http://", "https://" and "www." may start where the text before is not part of a word, a host or a path.
+bool free_start(std::wstring_view t, size_t i) { return i == 0 || !(is_alnum(t[i - 1]) || is_one_of(t[i - 1], L".-_@/\\")); }
+
+// The start of a word: start of text, whitespace, or an opening bracket or quote.
+bool word_start(std::wstring_view t, size_t i) {
+    if (i == 0) return true;
+    const wchar_t c = t[i - 1];
+    return is_text_space(c) || is_one_of(c, L"([{<\"'") || c == 0x201C || c == 0x2018 || c == 0x00AB;
+}
+
+bool starts_with_nocase(std::wstring_view t, size_t i, std::wstring_view lower_prefix) {
+    if (t.size() - i < lower_prefix.size()) return false;
+    for (size_t k = 0; k < lower_prefix.size(); ++k) {
+        wchar_t c = t[i + k];
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        if (c != lower_prefix[k]) return false;
+    }
+    return true;
+}
+
+// The end of a link that runs to the next whitespace, the punctuation that closes the sentence around it left out.
+size_t token_end(std::wstring_view t, size_t i) {
+    size_t end = i;
+    while (end < t.size() && !is_text_space(t[end])) ++end;
+    while (end > i && is_trailing_punct(t[end - 1])) --end;
+    return end;
+}
+
+// The host of an address that starts at t[from] (after "://", or at "www."): up to the first '/', '?' or '#', after
+// a user ("user@"), and only its letters, digits, '-' and '.' (no port).
+std::wstring_view host_at(std::wstring_view t, size_t from, size_t end) {
+    std::wstring_view s = t.substr(from, end > from ? end - from : 0);
+    s = s.substr(0, std::min(s.find_first_of(L"/?#"), s.size()));
+    if (const size_t at = s.rfind(L'@'); at != std::wstring_view::npos) s.remove_prefix(at + 1);
+    size_t n = 0;
+    while (n < s.size() && is_host_char(s[n])) ++n;
+    s = s.substr(0, n);
+    while (!s.empty() && s.back() == L'.') s.remove_suffix(1);
+    return s;
+}
+
+// The host's last two labels, or three for example.co.uk, lower case and joined by " dot ".
+std::wstring site_name(std::wstring_view host) {
+    std::vector<std::wstring_view> labels;
+    for (size_t i = 0; i <= host.size();) {
+        const size_t dot = std::min(host.find(L'.', i), host.size());
+        if (dot > i) labels.push_back(host.substr(i, dot - i));
+        i = dot + 1;
+    }
+    if (labels.empty()) return {};
+    size_t take = std::min<size_t>(2, labels.size());
+    if (labels.size() >= 3) {
+        static constexpr std::wstring_view kSecondLevel[] = {L"co", L"com", L"org", L"net", L"ac", L"gov", L"edu"};
+        const std::wstring second = lower(labels[labels.size() - 2]);
+        if (std::find(std::begin(kSecondLevel), std::end(kSecondLevel), second) != std::end(kSecondLevel)) take = 3;
+    }
+    std::wstring site;
+    for (size_t k = labels.size() - take; k < labels.size(); ++k) {
+        if (!site.empty()) site += L" dot ";
+        site += labels[k];
+    }
+    return lower(site);
+}
+
+struct Link { size_t end = 0; std::wstring_view host; };
+
+// [A-Za-z0-9._%+-]+ @ a domain whose last label is 2 or more letters; the local part starts at t[i].
+bool email_at(std::wstring_view t, size_t i, Link& link) {
+    if (!is_local_char(t[i]) || (i > 0 && is_local_char(t[i - 1]))) return false;
+    size_t at = i;
+    while (at < t.size() && is_local_char(t[at])) ++at;
+    if (at >= t.size() || t[at] != L'@') return false;
+    size_t end = at + 1;
+    while (end < t.size() && (is_label_char(t[end]) || t[end] == L'.')) ++end;
+    while (end > at + 1 && (t[end - 1] == L'.' || t[end - 1] == L'-')) --end;   // a full stop after the address
+    const std::wstring_view domain = t.substr(at + 1, end - at - 1);
+    const size_t dot = domain.rfind(L'.');
+    if (dot == std::wstring_view::npos || dot == 0) return false;
+    const std::wstring_view tld = domain.substr(dot + 1);
+    if (tld.size() < 2 || !std::all_of(tld.begin(), tld.end(), is_ascii_letter)) return false;
+    link.end = end;
+    link.host = domain;
+    return true;
+}
+
+// label(.label)+ at the start of a word, the last label 2-6 letters of one case, then a path, the end, whitespace or
+// punctuation.
+bool bare_domain_at(std::wstring_view t, size_t i, Link& link) {
+    if (!is_label_char(t[i]) || !word_start(t, i)) return false;
+    size_t end = i, last = i, labels = 0;
+    for (;;) {
+        last = end;
+        while (end < t.size() && is_label_char(t[end])) ++end;
+        ++labels;
+        if (end + 1 < t.size() && t[end] == L'.' && is_label_char(t[end + 1])) {
+            ++end;
+            continue;
+        }
+        break;
+    }
+    const std::wstring_view tld = t.substr(last, end - last);
+    if (labels < 2 || tld.size() < 2 || tld.size() > 6 || !std::all_of(tld.begin(), tld.end(), is_ascii_letter)) return false;
+    const bool lower_case = std::all_of(tld.begin(), tld.end(), [](wchar_t c) { return c >= L'a'; });
+    const bool upper_case = std::all_of(tld.begin(), tld.end(), [](wchar_t c) { return c <= L'Z'; });
+    if (!lower_case && !upper_case) return false;   // "end.Then", "Mr.Smith": a missing space, not a site
+    link.host = t.substr(i, end - i);
+    if (end < t.size() && t[end] == L'/') end = token_end(t, i);
+    else if (end < t.size() && !is_text_space(t[end]) && !ends_domain(t[end])) return false;
+    link.end = end;
+    return true;
+}
+
+bool link_at(std::wstring_view t, size_t i, Link& link) {
+    if (free_start(t, i)) {
+        for (const std::wstring_view scheme : {std::wstring_view(L"https://"), std::wstring_view(L"http://")}) {
+            if (!starts_with_nocase(t, i, scheme)) continue;
+            link.end = token_end(t, i);
+            link.host = host_at(t, i + scheme.size(), link.end);
+            return true;
+        }
+        if (starts_with_nocase(t, i, L"www.") && i + 4 < t.size() && is_alnum(t[i + 4])) {
+            link.end = token_end(t, i);
+            link.host = host_at(t, i, link.end);
+            return true;
+        }
+    }
+    return email_at(t, i, link) || bare_domain_at(t, i, link);
+}
+
+// ---- replacements and the swear filter ----
+
+struct Pattern { std::wstring upper; std::wstring_view to; bool whole_word; };
+
+// The pass apply_replacements and apply_censor share: longest pattern first (stable), one left-to-right pass.
+std::wstring replace_patterns(std::wstring_view text, std::vector<Pattern>& patterns) {
+    if (patterns.empty() || text.empty()) return std::wstring(text);
+    std::stable_sort(patterns.begin(), patterns.end(), [](const Pattern& a, const Pattern& b) { return a.upper.size() > b.upper.size(); });
+    const std::wstring up = upper(text);
+    const size_t n = text.size();
+    std::wstring out;
+    out.reserve(n);
+    for (size_t i = 0; i < n;) {
+        const Pattern* hit = nullptr;
+        for (const Pattern& p : patterns) {
+            const size_t len = p.upper.size();
+            if (len > n - i || up[i] != p.upper[0] || up.compare(i, len, p.upper) != 0) continue;
+            if (p.whole_word && ((i > 0 && is_alnum(text[i - 1])) || (i + len < n && is_alnum(text[i + len])))) continue;
+            hit = &p;
+            break;
+        }
+        if (hit) {
+            out += hit->to;
+            i += hit->upper.size();
+        } else {
+            out += text[i++];
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+const std::vector<std::wstring>& default_censor_words() {
+    static const std::vector<std::wstring> words(std::begin(kDefaultCensorWords), std::end(kDefaultCensorWords));
+    return words;
+}
+
+std::wstring number_to_words(int value) {
+    const bool negative = value < 0;
+    const unsigned magnitude = negative ? 0u - static_cast<unsigned>(value) : static_cast<unsigned>(value);
+    std::wstring w = magnitude < 100 ? small_number_words(magnitude) : speak_digits(std::to_wstring(magnitude));
+    return negative ? L"minus " + w : w;
+}
+
+std::wstring speak_digits(std::wstring_view digits) {
+    std::wstring w;
+    for (const wchar_t c : digits) {
+        if (!is_ascii_digit(c)) continue;
+        if (!w.empty()) w += L' ';
+        w += kOnes[digit_value(c)];
+    }
+    return w;
+}
+
+std::wstring three_digit_words(std::wstring_view d3) {
+    if (d3.size() != 3 || !std::all_of(d3.begin(), d3.end(), is_ascii_digit) || d3[0] == L'0') return speak_digits(d3);
+    std::wstring w = kOnes[digit_value(d3[0])];
+    const unsigned tens = digit_value(d3[1]), units = digit_value(d3[2]);
+    if (tens == 0 && units == 0) return w + L" hundred";
+    if (tens == 0) return w + L" oh " + kOnes[units];
+    return w + L' ' + small_number_words(tens * 10 + units);
+}
+
+std::wstring rewrite_numbers(std::wstring_view text) {
+    std::wstring out;
+    size_t copied = 0;   // text[copied, ...) is not in out yet
+    for (size_t i = 0; i < text.size();) {
+        if (!is_ascii_digit(text[i])) {
+            ++i;
+            continue;
+        }
+        std::vector<NumberGroup> chain{read_group(text, i)};   // groups joined by a '-' with a digit on each side
+        while (chain.back().end + 1 < text.size() && text[chain.back().end] == L'-' && is_ascii_digit(text[chain.back().end + 1]))
+            chain.push_back(read_group(text, chain.back().end + 1));
+        const size_t end = chain.back().end;
+        const bool minus = i > 0 && text[i - 1] == L'-' && (i == 1 || is_text_space(text[i - 2]) || text[i - 2] == L'(');
+        const size_t begin = minus ? i - 1 : i;
+        const bool readable = std::all_of(chain.begin(), chain.end(), [](const NumberGroup& g) { return g.readable; });
+        const bool alone = (begin == 0 || !blocks_number(text[begin - 1])) && (end == text.size() || !blocks_number(text[end]));
+        if (readable && alone) {
+            const bool by_digit = std::any_of(chain.begin(), chain.end(), [](const NumberGroup& g) { return g.integer.size() >= 4; });
+            out.append(text.substr(copied, begin - copied));
+            if (minus) out += L"minus ";
+            for (size_t k = 0; k < chain.size(); ++k) {
+                if (k > 0) out += L'-';
+                out += group_words(chain[k], by_digit);
+            }
+            copied = end;
+        }
+        i = end;
+    }
+    out.append(text.substr(copied));
+    return out;
+}
+
+std::wstring rewrite_links(std::wstring_view text, LinkMode mode) {
+    if (mode == LinkMode::Full) return std::wstring(text);
+    std::wstring out;
+    size_t copied = 0;
+    for (size_t i = 0; i < text.size();) {
+        Link link;
+        if (!link_at(text, i, link)) {
+            ++i;
+            continue;
+        }
+        size_t keep = i;               // text[copied, keep) goes out before what the link becomes
+        size_t resume = link.end;
+        if (mode == LinkMode::Skip) {  // one adjacent space goes with it: the one before, else the one after
+            if (i > copied && is_text_space(text[i - 1])) --keep;
+            else if (link.end < text.size() && is_text_space(text[link.end])) ++resume;
+        }
+        out.append(text.substr(copied, keep - copied));
+        if (mode == LinkMode::Site) {
+            const std::wstring site = site_name(link.host);
+            out += site.empty() ? std::wstring(L"link") : L"link to " + site;
+        } else if (mode == LinkMode::Link) {
+            out += L"link";
+        }
+        copied = i = resume;
+    }
+    out.append(text.substr(copied));
+    return out;
+}
+
+std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules) {
+    std::vector<Pattern> patterns;
+    for (const Replacement& r : rules)
+        if (!r.from.empty()) patterns.push_back({upper(r.from), r.to, r.whole_word});
+    return replace_patterns(text, patterns);
+}
+
+std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement) {
+    std::vector<Pattern> patterns;
+    for (const std::wstring& w : words)
+        if (!w.empty()) patterns.push_back({upper(w), replacement, true});
+    return replace_patterns(text, patterns);
+}
+
+std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice) {
+    std::wstring said = rewrite_links(text, rules.links);
+    said = apply_replacements(said, rules.replacements);
+    if (rules.censor_enabled) {
+        const std::vector<std::wstring>& words = rules.censor_words.empty() ? default_censor_words() : rules.censor_words;
+        said = apply_censor(said, words, rules.censor_replacement.empty() ? std::wstring_view(L"bleep") : std::wstring_view(rules.censor_replacement));
+    }
+    if (english_voice && rules.numbers) said = rewrite_numbers(said);
+    return said;
+}
+
+} // namespace piper_sapi

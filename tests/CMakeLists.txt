@@ -1,5 +1,6 @@
 add_executable(unit_tests
   unit/main.cpp
+  unit/test_lexicon.cpp
   unit/test_paths.cpp
   unit/test_pipe_io.cpp
   unit/test_protocol.cpp
@@ -7,6 +8,7 @@ add_executable(unit_tests
   unit/test_resample.cpp
   unit/test_settings.cpp
   unit/test_speak_plan.cpp
+  unit/test_text_rules.cpp
   unit/test_text_split.cpp
   unit/test_utf.cpp
   unit/test_voice_config.cpp

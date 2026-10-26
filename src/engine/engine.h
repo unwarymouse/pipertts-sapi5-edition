@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 #include "host_client.h"
+#include "lexicon.h"
 #include "settings.h"
 
 namespace piper_sapi::engine {
@@ -33,10 +34,11 @@ public:
     STDMETHODIMP IsUISupported(LPCWSTR type, void* extra, ULONG extra_size, IUnknown* obj, BOOL* supported) override;
     STDMETHODIMP DisplayUI(HWND parent, LPCWSTR title, LPCWSTR type, void* extra, ULONG extra_size, ISpObjectToken* token, IUnknown* obj) override;
 
-    // Used by Speak (Task 6). paths() copies under mutex_; client_ and client_voice_ are Speak's alone.
+    // Used by Speak. paths() copies under mutex_; client_, client_voice_ and lexicon_ are Speak's alone.
     TokenPaths paths();
     HostClient& client() { return client_; }
     std::wstring& client_voice() { return client_voice_; }
+    LexiconCache& lexicon() { return lexicon_; }
 private:
     ~CPiperEngine();
     std::atomic<long> ref_{1};
@@ -45,6 +47,7 @@ private:
     TokenPaths paths_;
     HostClient client_;              // only Speak touches it (SAPI serializes Speak per instance)
     std::wstring client_voice_;      // the voice client_ is connected to
+    LexiconCache lexicon_;           // the speech text rules (spec 3.4a), re-read when the file changes; Speak's alone
 };
 
 HRESULT run_settings_ui(HWND parent, const std::wstring& install_dir);

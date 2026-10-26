@@ -1,8 +1,9 @@
 // ISpTTSEngine::Speak (spec 3.4): the fragment list becomes steps (speak_plan.h): sentence pieces cut from runs of
-// fragments that share their rate and volume, with the bookmarks placed inside them, and silences. The voice host
-// synthesizes the pieces, two requests in flight, and the audio goes to SAPI in slices of at most 100 ms with
-// GetActions polled before each one. Everything here lives for one Speak call; only the host connection
-// (CPiperEngine::client) outlives it.
+// fragments that share their rate and volume, with the bookmarks placed inside them, and silences. What a piece says
+// goes through the speech text rules first (spec 3.4a: links, the lexicon's replacements, the swear filter, numbers);
+// its events keep the original text. The voice host synthesizes the pieces, two requests in flight, and the audio goes
+// to SAPI in slices of at most 100 ms with GetActions polled before each one. Everything here lives for one Speak
+// call; only the host connection (CPiperEngine::client) and the lexicon (CPiperEngine::lexicon) outlive it.
 #include "engine.h"
 #include <algorithm>
 #include <climits>
@@ -17,6 +18,7 @@
 #include "rate_map.h"
 #include "resample.h"
 #include "speak_plan.h"
+#include "text_rules.h"
 #include "text_split.h"
 #include "utf.h"
 #include "voice_config.h"
@@ -59,7 +61,9 @@ private:
     enum class Outcome { Done, Aborted, Failed };   // Failed: hr_ says why
     enum class Flow { Go, Abort, Skip, Fail };       // how a write ended
     enum class PieceResult { Ok, Cancelled, Error, Lost, Aborted };
-    struct Piece { size_t step = 0; uint32_t request_id = 0; bool skipped = false; };   // a Piece step on its way
+    // A Piece step on its way. text: what it says (the text rules applied), as sent; silent: nothing but whitespace
+    // is left of it, so it is never sent and has no audio, pause or sentence event (its bookmarks still fire).
+    struct Piece { size_t step = 0; uint32_t request_id = 0; bool skipped = false; std::string text; bool silent = false; };
 
     // SAPI side
     DWORD actions();                                  // GetActions; re-reads rate and volume when they changed
@@ -76,6 +80,7 @@ private:
     void complete_skip(size_t first, long current);
     // host side
     Outcome prepare();
+    void rewrite_pieces();
     HRESULT connect();                                // S_FALSE: aborted while connecting
     void drop_connection();
     bool send_piece(Piece& piece);
@@ -177,7 +182,8 @@ std::vector<SPEVENT> SpeakSession::piece_events(const SpeakStep& p, uint64_t pie
 // skip, rate, volume), then the events that fall inside the slice, so each is queued before the Write that carries
 // its audio and none for audio that is never written; after the last slice, the events at its end. A skip drops the
 // rest of the audio with its word events, but its bookmarks still fire, where the audio stopped. The volume is the
-// one of the moment: the program's times the step's. Bytes are counted as asked; pcbWritten is not to be trusted.
+// one of the moment: the program's times the step's times the user's VolumeBoost, through the soft limiter (spec
+// 3.4a). Bytes are counted as asked; pcbWritten is not to be trusted.
 SpeakSession::Flow SpeakSession::write_samples(const int16_t* pcm, size_t count, ULONG step_volume,
                                                std::vector<SPEVENT>* events) {
     static const int16_t kZeros[kSliceSamples] = {};
@@ -207,10 +213,11 @@ SpeakSession::Flow SpeakSession::write_samples(const int16_t* pcm, size_t count,
         const int16_t* data = kZeros;
         if (pcm) {
             data = pcm + pos;
-            const float gain = (static_cast<float>(volume_) / 100.0f) * (static_cast<float>(step_volume) / 100.0f);
+            const float gain = (static_cast<float>(volume_) / 100.0f) * (static_cast<float>(step_volume) / 100.0f)
+                             * (static_cast<float>(settings_.volume_boost) / 100.0f);
             if (gain != 1.0f) {
                 slice_.assign(data, data + n);
-                apply_gain(slice_, gain);
+                apply_gain_limited(slice_, gain);
                 data = slice_.data();
             }
         }
@@ -259,13 +266,13 @@ bool SpeakSession::take_skip() {
 // Ends the skip take_skip() took. `current` (0 or 1) counts the piece whose audio, pause or following silence was
 // cut short; then the pieces from `first` on are dropped until skip_count_ sentences are skipped or the plan ends.
 // Dropped requests in flight are cancelled and move from the window to cancelled_ (their frames are passed over when
-// they come, and the end of the Speak waits for their DONE). Silences are not sentences and stay; the bookmarks of
-// dropped pieces still fire. SAPI hears how many sentences were really skipped.
+// they come, and the end of the Speak waits for their DONE). Silences and silent pieces are not sentences and stay;
+// the bookmarks of dropped pieces still fire. SAPI hears how many sentences were really skipped.
 void SpeakSession::complete_skip(size_t first, long current) {
     long skipped = current;
     for (size_t i = first; i < pieces_.size() && skipped < skip_count_; ++i) {
         Piece& p = pieces_[i];
-        if (p.skipped) continue;
+        if (p.skipped || p.silent) continue;
         p.skipped = true;
         ++skipped;
         const auto it = std::find(in_flight_.begin(), in_flight_.end(), p.request_id);
@@ -279,8 +286,8 @@ void SpeakSession::complete_skip(size_t first, long current) {
     skip_count_ = 0;
 }
 
-// The voice (the user's choice, else the token's default when the choice's files are gone), its config, and a
-// connection to its host.
+// The voice (the user's choice, else the token's default when the choice's files are gone), its config, what each
+// piece says, and a connection to its host (none when the text rules left nothing to say).
 SpeakSession::Outcome SpeakSession::prepare() {
     paths_ = engine_.paths();
     voice_id_ = settings_.active_voice.empty() ? paths_.default_voice : settings_.active_voice;
@@ -293,9 +300,31 @@ SpeakSession::Outcome SpeakSession::prepare() {
         engine_log().log("voice %ls: %s", voice_id_.c_str(), error.c_str());
         return fail(E_FAIL);
     }
+    rewrite_pieces();
+    if (std::all_of(pieces_.begin(), pieces_.end(), [](const Piece& p) { return p.silent; })) return Outcome::Done;
     const HRESULT hr = connect();
     if (hr == S_FALSE) return Outcome::Aborted;
     return FAILED(hr) ? fail(hr) : Outcome::Done;
+}
+
+// What each piece says (spec 3.4a), worked out once per Speak with one look at the lexicon file: links, the user's
+// replacements, the swear filter and, for an English voice, numbers. A piece left with nothing but whitespace is
+// silent; the last piece that is heard ends the utterance (no sentence pause after it).
+void SpeakSession::rewrite_pieces() {
+    const TextRules& rules = engine_.lexicon().current();
+    const bool english = config_.language_family.empty() ? voice_id_.starts_with(L"en_") : config_.language_family == "en";
+    for (Piece& piece : pieces_) {
+        const std::wstring& original = steps_[piece.step].text;
+        const std::wstring said = apply_text_rules(original, rules, english);
+        piece.silent = std::all_of(said.begin(), said.end(), is_text_space);
+        piece.text = to_utf8(said);
+        if (settings_.debug && said != original) engine_log().log("text: %ls -> %ls", original.c_str(), said.c_str());
+    }
+    for (auto it = pieces_.rbegin(); it != pieces_.rend(); ++it) {
+        if (it->silent) continue;
+        steps_[it->step].last_in_plan = true;
+        break;
+    }
 }
 
 // Reuses the engine's connection when it serves this voice; otherwise finds or starts the voice's host and waits
@@ -338,19 +367,19 @@ bool SpeakSession::send_piece(Piece& piece) {
     r.length_scale = length_scale_for(config_.length_scale, settings_.speed, static_cast<int>(rate_) + p.rate_adj);
     r.noise_scale = settings_.noise_scale.value_or(config_.noise_scale);
     r.noise_w = settings_.noise_w.value_or(config_.noise_w);
-    r.text = to_utf8(p.text);
+    r.text = piece.text;   // a copy: recover() may send it again
     if (!client.send_synth(r)) return false;
     piece.request_id = r.request_id;
     in_flight_.push_back(r.request_id);
     return true;
 }
 
-// Keeps kWindow requests in flight, so the host synthesizes the next piece while this one plays. False: a send
-// failed (the host is gone).
+// Keeps kWindow requests in flight, so the host synthesizes the next piece while this one plays. Skipped and silent
+// pieces are passed over. False: a send failed (the host is gone).
 bool SpeakSession::top_up() {
     while (send_next_ < pieces_.size() && in_flight_.size() < kWindow) {
         Piece& p = pieces_[send_next_];
-        if (!p.skipped && !send_piece(p)) return false;
+        if (!p.skipped && !p.silent && !send_piece(p)) return false;
         ++send_next_;
     }
     return true;
@@ -458,7 +487,7 @@ SpeakSession::Outcome SpeakSession::execute() {
             continue;
         }
         const size_t k = next_piece++;
-        if (pieces_[k].skipped) {
+        if (pieces_[k].skipped || pieces_[k].silent) {   // nothing to say: its bookmarks fire here
             add_bookmarks_here(step);
             continue;
         }

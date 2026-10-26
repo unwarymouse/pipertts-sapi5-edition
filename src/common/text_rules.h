@@ -1,0 +1,70 @@
+#pragma once
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace piper_sapi {
+
+// Speech text rules (spec 3.4a): what a sentence piece says, rewritten just before it goes to the voice; the events
+// keep the original text. Pure functions on UTF-16 text. "Letter" and "digit" for word boundaries and neighbours are
+// GetStringTypeW's C1_ALPHA and C1_DIGIT; the digits of a number are ASCII 0-9.
+
+enum class LinkMode { Site, Link, Skip, Full };
+struct Replacement { std::wstring from; std::wstring to; bool whole_word = true; bool operator==(const Replacement&) const = default; };
+
+struct TextRules {
+    std::vector<Replacement> replacements;
+    bool censor_enabled = true;
+    std::wstring censor_replacement = L"bleep";
+    std::vector<std::wstring> censor_words;     // empty = use default_censor_words()
+    LinkMode links = LinkMode::Site;
+    bool numbers = true;
+    bool operator==(const TextRules&) const = default;
+};
+
+const std::vector<std::wstring>& default_censor_words();   // common English swear words and slurs, lower case
+
+// Outside -99..99 the digits one by one ("one zero zero", "minus one two zero"). Tens and units are joined by a space.
+std::wstring number_to_words(int value);                 // -99..99: "zero", "seventeen", "ninety nine", "minus five"
+// One word per ASCII digit, joined by spaces; any other character is skipped.
+std::wstring speak_digits(std::wstring_view digits);     // "4435" -> "four four three five" ("0" -> "zero")
+// A leading 0 reads digit by digit ("034" -> "zero three four", "007" -> "zero zero seven", "000" -> "zero zero
+// zero"), as does anything that is not exactly three ASCII digits.
+std::wstring three_digit_words(std::wstring_view d3);     // "934" -> "nine thirty four", "105" -> "one oh five", "900" -> "nine hundred", "110" -> "one ten"
+// Spec §3.4a number rule on standalone digit runs (optional leading '-', thousands separators ',', decimal '.').
+// A group is a digit run with the runs glued to it by '.' or ',' (each followed by a digit). It is rewritten when it
+// is a whole number, a decimal (one '.') or a thousands form (1-3 digits, then ",ddd" groups, then maybe a decimal
+// part); any other group ("1.2.3", "192.168.1.1", "3,14", "1,2345") is left to espeak-ng whole. The integer part
+// (separators removed): 1-2 digits -> number_to_words, exactly 3 -> three_digit_words, 4 or more -> speak_digits; a
+// decimal part -> " point " + speak_digits. Groups joined by a '-' that has a digit on each side form a chain
+// ("555-1234", "10-20"): the hyphens stay, and every group of a chain in which one integer part has 4 or more digits
+// reads digit by digit (phone numbers and ISO dates: "1-800-555-1234" -> "one-eight zero zero-five five five-one two
+// three four"), while other chains go group by group ("10-20" -> "ten-twenty", "100-200" -> "one hundred-two
+// hundred"). A '-' right before the first group is "minus " when start of text, whitespace or '(' precedes it. A
+// chain is left alone, whole, when a letter, a digit, ':' or '/' touches it on either side (x86, MP3, 1st, 10:30,
+// 1/2, dates with slashes).
+std::wstring rewrite_numbers(std::wstring_view text);
+// Links, left to right: "http://" or "https://" (any case) not glued to a letter, digit or one of . - _ @ / \, up to the
+// next whitespace; "www." with the same rule; an e-mail address ([A-Za-z0-9._%+-]+ "@" a domain ending in "." and
+// 2 or more letters); and a bare domain: label(.label)+ of [A-Za-z0-9-] labels at the start of a word (start of text,
+// whitespace or an opening bracket or quote before it) whose last label is 2-6 letters, all lower or all upper case
+// ("end.Then", "Mr.Smith" and "C:\dir\file.txt" stay text), followed by a '/' and a path up to the next whitespace, or
+// by the end, whitespace or punctuation. Trailing . , ; : ! ? ) stay outside a link. The site is the host's last two
+// labels, or its last three when there are three or more and the second-last is co, com, org, net, ac, gov or edu
+// ("example.co.uk"), lower case and joined by " dot " (a user, port, path or query is not part of the host).
+// Site -> "link to <site>" ("link" when no host is found), Link -> "link", Skip -> removed with one adjacent
+// whitespace character (the one before it, else the one after), Full -> the text unchanged.
+std::wstring rewrite_links(std::wstring_view text, LinkMode mode);   // http(s)://, www., name.tld/path, e-mail
+// One left-to-right pass over the text: at each position the first rule (longest `from` first, equal lengths in list
+// order) whose `from` matches there, compared on CharUpperBuffW copies, is replaced by its `to` as written, and the
+// pass goes on after the matched text (each source span once; the output is not searched again). A whole-word rule
+// matches only where neither neighbour in the original text is a letter or digit. Rules with an empty `from` are
+// ignored.
+std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules);  // longest `from` first, case-insensitive
+// The same pass with every (non-empty) word as a whole-word rule whose replacement is `replacement`.
+std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement);  // whole word, case-insensitive
+// links -> replacements -> censor -> numbers (numbers only when english_voice && rules.numbers; censor only when rules.censor_enabled)
+// The censor uses default_censor_words() when rules.censor_words is empty, and "bleep" when rules.censor_replacement is.
+std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice);
+
+} // namespace piper_sapi

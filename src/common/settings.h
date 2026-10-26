@@ -17,11 +17,12 @@ struct UserSettings {
     std::optional<float> noise_w;
     int sentence_pause_ms = 200;
     bool debug = false;
+    int volume_boost = 100;             // percent, 0..200: multiplies the engine's gain (spec 3.4a)
     bool operator==(const UserSettings&) const = default;
 };
 
 // Never fails: a missing key or value yields the defaults above. Out-of-range values are clamped
-// (speed to -10..10, sentence_pause_ms to 0..5000, speaker_id to >= 0).
+// (speed to -10..10, sentence_pause_ms to 0..5000, speaker_id to >= 0, volume_boost to 0..200).
 UserSettings load_user_settings(const wchar_t* subkey = kUserSettingsKey, HKEY root = HKEY_CURRENT_USER);
 bool save_user_settings(const UserSettings& s, const wchar_t* subkey = kUserSettingsKey, HKEY root = HKEY_CURRENT_USER);
 bool delete_user_settings(const wchar_t* subkey, HKEY root = HKEY_CURRENT_USER);

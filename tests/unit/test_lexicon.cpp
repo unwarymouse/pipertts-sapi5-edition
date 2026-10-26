@@ -1,0 +1,121 @@
+#include <doctest.h>
+#include <windows.h>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include "lexicon.h"
+#include "paths.h"
+
+using namespace piper_sapi;
+
+namespace {
+std::wstring test_lexicon_path() {
+    const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests";
+    std::filesystem::create_directories(dir);
+    return (dir / L"lexicon.json").wstring();
+}
+
+std::string read_all(const std::wstring& path) {
+    std::ifstream in(std::filesystem::path(path), std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+void write_all(const std::wstring& path, const std::string& text) {
+    std::ofstream(std::filesystem::path(path), std::ios::binary | std::ios::trunc) << text;
+}
+
+TextRules custom_rules() {
+    TextRules r;
+    r.replacements = {{L"NVDA", L"N V D A", true}, {L"café", L"caffay", false}};
+    r.censor_enabled = false;
+    r.censor_replacement = L"beep";
+    r.censor_words = {L"darn", L"heck"};
+    r.links = LinkMode::Skip;
+    r.numbers = false;
+    return r;
+}
+} // namespace
+
+TEST_CASE("the lexicon lives in %LOCALAPPDATA%\\Piper TTS") {
+    CHECK(lexicon_path() == join_path(join_path(local_app_data_dir(), L"Piper TTS"), L"lexicon.json"));
+}
+
+TEST_CASE("lexicon round trip") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    REQUIRE_MESSAGE(save_lexicon(path, custom_rules(), err), err);
+    TextRules back;
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK(back == custom_rules());
+    const std::string text = read_all(path);
+    CHECK(text.find("\"version\": 1") != std::string::npos);
+    CHECK(text.find("\"links\": \"skip\"") != std::string::npos);
+    CHECK(text.find("\"from\": \"caf\xC3\xA9\"") != std::string::npos);   // UTF-8 in the file
+    CHECK(text.find("\"version\"") < text.find("\"replacements\""));     // the spec's key order
+    CHECK(text.find("\"censor\"") < text.find("\"links\""));
+}
+
+TEST_CASE("default rules write the default censor list out and read back as TextRules{}") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    REQUIRE_MESSAGE(save_lexicon(path, TextRules{}, err), err);
+    const std::string text = read_all(path);
+    CHECK(text.find("\"words\"") != std::string::npos);
+    CHECK(text.find("\"shit\"") != std::string::npos);
+    TextRules back = custom_rules();   // load replaces everything
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK(back == TextRules{});
+    CHECK(back.censor_words.empty());
+}
+
+TEST_CASE("missing, malformed and partial lexicon files") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    DeleteFileW(path.c_str());
+    TextRules back = custom_rules();
+    CHECK(load_lexicon(path, back, err));
+    CHECK(back == TextRules{});
+    write_all(path, "{");
+    back = custom_rules();
+    err.clear();
+    CHECK_FALSE(load_lexicon(path, back, err));
+    CHECK_FALSE(err.empty());
+    CHECK(back == TextRules{});
+    write_all(path, "[1, 2]");   // JSON, but not an object
+    CHECK_FALSE(load_lexicon(path, back, err));
+    // Unknown keys, wrong types and incomplete entries: what can be read is, the rest keeps its default.
+    write_all(path, "\xEF\xBB\xBF{ // a hand-edited file\n \"future\": 1, \"links\": \"full\", \"numbers\": \"yes\","
+                    " \"replacements\": [ {\"from\": \"a\", \"to\": \"b\"}, {\"to\": \"no from\"}, 7, {\"from\": \"\", \"to\": \"x\"} ],"
+                    " \"censor\": { \"enabled\": false, \"words\": [\"darn\", 3, \"\"] } }");
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    TextRules expected;
+    expected.links = LinkMode::Full;
+    expected.replacements = {{L"a", L"b", true}};
+    expected.censor_enabled = false;
+    expected.censor_words = {L"darn"};
+    CHECK(back == expected);
+    DeleteFileW(path.c_str());
+}
+
+TEST_CASE("LexiconCache follows the file") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    REQUIRE_MESSAGE(save_lexicon(path, custom_rules(), err), err);
+    LexiconCache cache(path);
+    CHECK(cache.current() == custom_rules());
+    CHECK(cache.current() == custom_rules());
+    Sleep(20);   // so the last-write time differs
+    TextRules changed = custom_rules();
+    changed.links = LinkMode::Full;
+    REQUIRE_MESSAGE(save_lexicon(path, changed, err), err);
+    CHECK(cache.current() == changed);
+    Sleep(20);
+    write_all(path, "{");   // malformed: the rules in use stay
+    CHECK(cache.current() == changed);
+    DeleteFileW(path.c_str());   // gone: the defaults
+    CHECK(cache.current() == TextRules{});
+    REQUIRE_MESSAGE(save_lexicon(path, changed, err), err);   // back again
+    CHECK(cache.current() == changed);
+    DeleteFileW(path.c_str());
+}

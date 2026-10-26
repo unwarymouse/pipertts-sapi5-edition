@@ -46,4 +46,14 @@ void apply_gain(std::vector<int16_t>& pcm, float gain) {
     for (int16_t& s : pcm) s = clip16(static_cast<float>(s) * gain);
 }
 
+void apply_gain_limited(std::vector<int16_t>& pcm, float gain) {
+    constexpr float kKnee = 0.8f, kRoom = 1.0f - kKnee;
+    for (int16_t& s : pcm) {
+        float y = static_cast<float>(s) / 32768.0f * gain;
+        const float a = std::fabs(y);
+        if (a > kKnee) y = std::copysign(kKnee + kRoom * std::tanh((a - kKnee) / kRoom), y);
+        s = clip16(y * 32768.0f);   // 1.0 lands on 32767; NaN is silence
+    }
+}
+
 } // namespace piper_sapi
