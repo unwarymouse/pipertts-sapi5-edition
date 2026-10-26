@@ -24,6 +24,7 @@
 **Files:**
 - Create: `src/settings/theme.h`, `src/settings/theme.cpp`, `tests/unit/test_theme.cpp`
 - Modify: `src/settings/main.cpp` (`--theme` option, `theme::init`), `src/settings/main_dialog.cpp` (apply + forward messages + self-test checks), `src/settings/voice_page.cpp`, `src/settings/text_page.cpp`, `src/settings/download_dialog.cpp` (apply + forward), `src/settings/settings.rc` (tab control gets `TCS_OWNERDRAWFIXED`; nothing else), `src/settings/CMakeLists.txt` (link `uxtheme dwmapi`), `tests/CMakeLists.txt` (x64: `theme.cpp` + `test_theme.cpp` as sources of `unit_tests`; link `uxtheme dwmapi` there too), `VERSION` → `1.1.0`, `README.md` (a "What's new in 1.1.0" line: dark theme follows Windows; High Contrast respected; `--theme` override), `HANDOFF.md` (state table + a checklist item: switch Windows to Dark, open the window, both tabs, the download dialog; then High Contrast on → the window uses the system colours).
+- As built (2026-10-26, `.superpowers/sdd/review-task12-report.md`): `settings.rc` is unchanged (`TCS_OWNERDRAWFIXED` is set at run time in dark mode only, since in the template it makes the light window classic); VERSION, README and HANDOFF moved to the release step; check boxes, group boxes, spin buttons, disabled labels, list headers, multi-line edit borders and the pages' background are painted by the theme module itself because Windows 10 has no dark classes for them (spec §3.3a describes the result).
 
 **Interfaces:**
 

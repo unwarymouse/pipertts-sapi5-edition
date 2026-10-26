@@ -315,21 +315,31 @@ Replacement, Swear words) follows the Windows app mode with no setting of its ow
   `AllowDarkModeForWindow` (133), `RefreshImmersiveColorPolicyState` (104), `FlushMenuThemes` (136). When
   any is missing the window still paints dark through the messages below but some control chrome stays
   light; nothing fails.
-- **Painting** (one module, `theme.*`, used by every dialog procedure): `WM_CTLCOLORDLG`, `WM_CTLCOLORSTATIC`,
-  `WM_CTLCOLORBTN`, `WM_CTLCOLOREDIT`, `WM_CTLCOLORLISTBOX` return the palette's brushes and set text
-  colours; `SetWindowTheme` per control class: buttons and check boxes `DarkMode_Explorer`, edit boxes and
-  scroll bars `DarkMode_Explorer`, drop-down combo boxes `DarkMode_CFD`, list views `DarkMode_Explorer` with
-  `LVM_SETBKCOLOR`/`LVM_SETTEXTCOLOR`/`LVM_SETTEXTBKCOLOR` and their header `DarkMode_ItemsView` plus
-  `NM_CUSTOMDRAW` for the header text; group boxes get theming switched off (`SetWindowTheme(h, L"", L"")`)
-  so their caption takes the `WM_CTLCOLORSTATIC` text colour; progress bars switch theming off and use
-  `PBM_SETBKCOLOR`/`PBM_SETBARCOLOR`; trackbars are painted through `NM_CUSTOMDRAW` (channel and thumb in
-  palette colours, focus rectangle kept); the tab control uses `TCS_OWNERDRAWFIXED` items drawn by
-  `WM_DRAWITEM` (the item text stays in the control, so screen readers read it unchanged) over a dark
-  pane. Message boxes keep the system look.
+- **Painting** (one module, `theme.*`, used by every dialog procedure; as built in 1.1 after probing
+  Windows 10 19045): `WM_CTLCOLORDLG`, `WM_CTLCOLORSTATIC`, `WM_CTLCOLORBTN`, `WM_CTLCOLOREDIT`,
+  `WM_CTLCOLORLISTBOX` return the palette's brushes and set text colours; `SetWindowTheme` per control
+  class where a dark class exists: push buttons, scroll bars and tooltips `DarkMode_Explorer`, single-line
+  edit boxes and drop-down combo boxes `DarkMode_CFD`, multi-line edit boxes `DarkMode_Explorer` with
+  their client edge painted in `WM_NCPAINT`, list views `DarkMode_Explorer` with
+  `LVM_SETBKCOLOR`/`LVM_SETTEXTCOLOR`/`LVM_SETTEXTBKCOLOR` and rows custom-drawn for the selection colours,
+  their header `DarkMode_ItemsView` with the text colour answered by a list-view subclass; progress bars
+  switch theming off and use `PBM_SETBKCOLOR`/`PBM_SETBARCOLOR`; trackbars are painted through
+  `NM_CUSTOMDRAW` (channel and thumb in palette colours, tics and focus rectangle kept). Windows 10 has no
+  dark class for check boxes, group boxes, tab controls or spin buttons, and themed check-box labels,
+  disabled labels and header text ignore the `WM_CTLCOLOR*` colours, so the module paints those itself
+  (check boxes through `NM_CUSTOMDRAW`; group boxes, spin buttons, disabled labels, the pages' background
+  and the tab strip through a window subclass; tab items through `WM_DRAWITEM`, the `TCS_OWNERDRAWFIXED`
+  style being set at run time in dark mode only, because in the template it would make the light window
+  classic). Every control stays the standard control with its text, state and keyboard handling. A window
+  that was never dark is never touched, so light mode is the 1.0 window pixel for pixel; a window that
+  was dark gets everything restored (styles, themes, subclasses, `CLR_DEFAULT` list colours) when the
+  decision changes to light, and the top-level dialogs forward `WM_SYSCOLORCHANGE` to their controls so
+  that a High Contrast switch while the window is open takes effect. Message boxes keep the system look.
 - **Palette** (fixed): window `#202020`, controls `#2B2B2B`, borders `#3C3C3C`, text `#F0F0F0`, disabled
   text `#9A9A9A`, selection `#0A5BBF` on white text, slider channel `#3C3C3C`, thumb `#C8C8C8`.
 - **Accessibility unchanged**: every control stays a standard control with the same names, roles, values
-  and keyboard behaviour; contrast of text on backgrounds ≥ 7:1.
+  and keyboard behaviour; contrast of text on its background ≥ 7:1 for ordinary text and ≥ 4.5:1 for
+  selection highlights (white on `#0A5BBF` is 6.4:1; decided 2026-10-26).
 
 ### 3.4 Speak: from SAPI fragments to audio
 
