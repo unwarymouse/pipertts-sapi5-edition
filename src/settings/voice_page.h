@@ -36,6 +36,7 @@ private:
     INT_PTR on_notify(const NMHDR* header);
     void on_scroll(HWND control);
     void fill_list(const std::wstring& select_id);
+    void reload_voices(const std::wstring& select_id);   // scans the voices folder again, then fill_list
     void mark_active();
     void show_active(int speaker_id);
     void fill_speakers(const InstalledVoice* voice, int speaker_id);
@@ -45,6 +46,7 @@ private:
     void show_boost();
     void update_buttons();
     void use_selected();
+    void get_voices();
     void add_voice();
     void remove_selected();
     void open_folder();

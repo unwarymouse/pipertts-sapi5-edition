@@ -34,19 +34,6 @@ std::wstring join(const std::vector<std::wstring>& lines) {
     return text;
 }
 
-// A polite live region (UI Automation's LiveSetting, set through Dynamic Annotation): screen readers that follow live
-// regions announce the text whenever set_status raises EVENT_OBJECT_LIVEREGIONCHANGED.
-void make_live_region(HWND control) {
-    IAccPropServices* services = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&services)))) return;
-    VARIANT value;
-    VariantInit(&value);
-    value.vt = VT_I4;
-    value.lVal = Polite;
-    services->SetHwndProp(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, LiveSetting_Property_GUID, value);
-    services->Release();
-}
-
 class MainDialog {
 public:
     explicit MainDialog(const DialogContext& ctx) : ctx_(ctx) {}
@@ -579,6 +566,17 @@ void annotate(HWND control, const MSAAPROPID& property, const wchar_t* text) {
 
 void set_accessible_name(HWND control, const wchar_t* name) { annotate(control, PROPID_ACC_NAME, name); }
 void set_accessible_value(HWND control, const wchar_t* value) { annotate(control, PROPID_ACC_VALUE, value); }
+
+void make_live_region(HWND control) {
+    IAccPropServices* services = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&services)))) return;
+    VARIANT value;
+    VariantInit(&value);
+    value.vt = VT_I4;
+    value.lVal = Polite;
+    services->SetHwndProp(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, LiveSetting_Property_GUID, value);
+    services->Release();
+}
 
 void add_list_column(HWND list, int index, const wchar_t* title, int width) {
     LVCOLUMNW column{};

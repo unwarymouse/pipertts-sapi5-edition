@@ -11,6 +11,7 @@
 #include <iterator>
 #include <optional>
 #include <utility>
+#include "download_dialog.h"
 #include "main_dialog.h"
 #include "paths.h"
 #include "rate_map.h"
@@ -203,9 +204,7 @@ bool VoicePage::apply(std::wstring& error) {
 INT_PTR VoicePage::on_command(int id, int code) {
     switch (id) {
         case IDC_USE_VOICE: use_selected(); break;
-        case IDC_GET_VOICES:
-            MessageBoxW(GetAncestor(hwnd_, GA_ROOT), L"Coming in the next step.", kTitle, MB_OK | MB_ICONINFORMATION);
-            break;
+        case IDC_GET_VOICES: get_voices(); break;
         case IDC_ADD_VOICE: add_voice(); break;
         case IDC_REMOVE_VOICE: remove_selected(); break;
         case IDC_OPEN_FOLDER: open_folder(); break;
@@ -288,6 +287,11 @@ void VoicePage::fill_list(const std::wstring& select_id) {
         ListView_EnsureVisible(list, select, FALSE);
     }
     update_buttons();
+}
+
+void VoicePage::reload_voices(const std::wstring& select_id) {
+    voices_ = scan_voices(ctx_->voices_dir);
+    fill_list(select_id);
 }
 
 // The "(active)" marker follows active_id_ without rebuilding the list (a screen reader keeps its place).
@@ -373,6 +377,18 @@ void VoicePage::use_selected() {
     events_.changed();
 }
 
+// The Get more voices dialog; a voice it downloaded is listed and selected, and can become the active voice at once.
+void VoicePage::get_voices() {
+    const HWND root = GetAncestor(hwnd_, GA_ROOT);
+    std::wstring id;
+    if (!show_download_dialog(root, ctx_->voices_dir, id)) return;
+    reload_voices(id);
+    const InstalledVoice* downloaded = find(id);
+    if (!downloaded) return;   // the folder no longer lists it (removed from outside meanwhile)
+    const std::wstring question = L"Use " + downloaded->display_name + L" now?";
+    if (MessageBoxW(root, question.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) use_selected();
+}
+
 void VoicePage::add_voice() {
     const HWND root = GetAncestor(hwnd_, GA_ROOT);
     std::wstring file(32768, L'\0');
@@ -391,8 +407,7 @@ void VoicePage::add_voice() {
         MessageBoxW(root, error.c_str(), kTitle, MB_OK | MB_ICONWARNING);
         return;
     }
-    voices_ = scan_voices(ctx_->voices_dir);
-    fill_list(id);
+    reload_voices(id);
     const InstalledVoice* added = find(id);
     const std::wstring question = L"The voice " + (added ? added->display_name : id) + L" was added. Use this voice now?";
     if (MessageBoxW(root, question.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) use_selected();
@@ -422,8 +437,7 @@ void VoicePage::remove_selected() {
         removed = remove_voice(ctx_->voices_dir, voice.id, error);
     }
     SetCursor(cursor ? cursor : LoadCursorW(nullptr, IDC_ARROW));
-    voices_ = scan_voices(ctx_->voices_dir);
-    fill_list(active_id_);
+    reload_voices(active_id_);
     events_.status(L"The voice " + voice.display_name + (removed ? L" was removed." : L" could not be removed."));
     if (!removed) MessageBoxW(root, error.c_str(), kTitle, MB_OK | MB_ICONWARNING);
 }

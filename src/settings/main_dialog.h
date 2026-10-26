@@ -25,7 +25,7 @@ INT_PTR CALLBACK MainDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
 // parent's console.
 int run_selftest(HINSTANCE instance, const DialogContext& ctx);
 
-// Helpers the pages share.
+// Helpers the pages and the Get more voices dialog share.
 // Enables or disables a control. A control that is disabled while it has the focus first hands the focus on to the
 // next control in the Tab order, so a keyboard or screen reader user is never left on a dead control.
 void enable_control(HWND control, bool enable);
@@ -33,6 +33,9 @@ void enable_control(HWND control, bool enable);
 void set_accessible_name(HWND control, const wchar_t* name);
 // The accessible value a screen reader reads for a control (Dynamic Annotation of PROPID_ACC_VALUE).
 void set_accessible_value(HWND control, const wchar_t* value);
+// A polite live region (UI Automation's LiveSetting, set through Dynamic Annotation): screen readers that follow live
+// regions announce the control's text whenever NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED) is raised for it.
+void make_live_region(HWND control);
 // A report-view column `width` pixels wide at 96 DPI, scaled to the list's DPI.
 void add_list_column(HWND list, int index, const wchar_t* title, int width);
 std::wstring window_text(HWND window);

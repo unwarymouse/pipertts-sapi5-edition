@@ -1,5 +1,8 @@
-add_executable(PiperVoiceSettings WIN32 main.cpp voices_model.cpp main_dialog.cpp voice_page.cpp text_page.cpp speak_test.cpp settings.rc app.manifest)
+add_executable(PiperVoiceSettings WIN32 main.cpp voices_model.cpp main_dialog.cpp voice_page.cpp text_page.cpp speak_test.cpp
+               catalog.cpp downloader.cpp download_dialog.cpp settings.rc app.manifest)
 target_include_directories(PiperVoiceSettings PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-# uxtheme: EnableThemeDialogTexture for the tab pages; oleacc: Dynamic Annotation (accessible name, live status line)
-target_link_libraries(PiperVoiceSettings PRIVATE piper_common sapi ole32 oleaut32 comctl32 shell32 shlwapi user32 gdi32 comdlg32 uxtheme oleacc)
+# uxtheme: EnableThemeDialogTexture for the tab pages; oleacc: Dynamic Annotation (accessible name, live status line);
+# winhttp: Get more voices downloads; bcrypt: their MD5 check; normaliz: NormalizeString for the voice file names
+target_link_libraries(PiperVoiceSettings PRIVATE piper_common sapi ole32 oleaut32 comctl32 shell32 shlwapi user32 gdi32 comdlg32 uxtheme oleacc
+                      winhttp bcrypt normaliz)
 target_link_options(PiperVoiceSettings PRIVATE /ENTRY:wWinMainCRTStartup)
