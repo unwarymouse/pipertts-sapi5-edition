@@ -118,11 +118,11 @@ std::wstring group_words(const NumberGroup& g, bool digit_by_digit) {
 
 // What may not touch a number: a letter, a digit, ':' or '/' (x86, MP3, 1st, 10:30, 1/2).
 bool blocks_number(wchar_t c) { return is_alnum(c) || c == L':' || c == L'/'; }
-// What may not stand right before one either: '#' or a currency sign, dollar, pound (U+00A3), euro (U+20AC) or yen
-// (U+00A5): "$5" and "#1" are an amount and a number sign the voice reads itself.
-bool blocks_number_after(wchar_t c) {
-    return blocks_number(c) || c == L'$' || c == L'#' || c == 0x00A3 || c == 0x20AC || c == 0x00A5;
-}
+// '#' and the currency signs dollar, pound (U+00A3), euro (U+20AC) and yen (U+00A5): "$5" and "#1" are an amount and a
+// number sign the voice reads itself.
+constexpr wchar_t kAmountSigns[] = L"$#\u00A3\u20AC\u00A5";
+// What may not stand right before a number either: one of those.
+bool blocks_number_after(wchar_t c) { return blocks_number(c) || is_one_of(c, kAmountSigns); }
 
 // ---- links ----
 
@@ -315,8 +315,25 @@ std::wstring replace_patterns(std::wstring_view text, std::vector<Pattern>& patt
 
 // ---- symbol runs ----
 
-bool is_high_surrogate(wchar_t c) { return c >= 0xD800 && c <= 0xDBFF; }
-bool is_low_surrogate(wchar_t c) { return c >= 0xDC00 && c <= 0xDFFF; }
+// The Unicode ranges the rule goes by (text_rules.h, trim_symbol_runs).
+struct CodeRange {
+    char32_t first, last;
+    constexpr bool holds(char32_t cp) const { return cp >= first && cp <= last; }
+};
+// Beyond U+FFFF, where GetStringTypeW classes nothing, the emoji and pictograph blocks (Mahjong Tiles to Symbols and
+// Pictographs Extended-A) are the symbols; every other code point there is taken for a letter or digit.
+constexpr CodeRange kEmojiBlocks{0x1F000, 0x1FAFF};
+constexpr CodeRange kRegionalIndicators{0x1F1E6, 0x1F1FF};   // two of them are one flag
+constexpr CodeRange kSkinTones{0x1F3FB, 0x1F3FF};            // emoji modifiers: part of the emoji before them
+constexpr CodeRange kTags{0xE0020, 0xE007F};                 // tag characters: subdivision flags such as Scotland's
+constexpr CodeRange kVariationSelectors17To256{0xE0100, 0xE01EF};
+// In the BMP, where Windows' character table (CT_CTYPE1) is older than Unicode and has no class at all for the code
+// points added since, such a code point is a symbol only in the punctuation and symbol blocks (General Punctuation to
+// Miscellaneous Symbols and Arrows, where the newer emoji such as U+2705 and U+274C live, and Supplemental
+// Punctuation); anywhere else it is a letter of a script or an addition newer than the table.
+constexpr CodeRange kSymbolBlocks[] = {{0x2000, 0x2BFF}, {0x2E00, 0x2E7F}};
+constexpr char32_t kZeroWidthNonJoiner = 0x200C, kZeroWidthJoiner = 0x200D;
+constexpr char32_t kFirstCombiningMark = 0x0300;   // Combining Diacritical Marks: no mark comes before them
 
 // The code point at t[i] and its length in UTF-16 units: 2 for a surrogate pair, else 1 (a lone surrogate is one).
 char32_t code_point_at(std::wstring_view t, size_t i, size_t& length) {
@@ -329,26 +346,31 @@ char32_t code_point_at(std::wstring_view t, size_t i, size_t& length) {
 }
 
 // Neither whitespace nor a letter or digit. GetStringTypeW classes UTF-16 units, so beyond U+FFFF (every surrogate is
-// just C1_DEFINED) only the emoji and pictograph blocks count as symbols.
+// just C1_DEFINED) only the emoji and pictograph blocks count as symbols. In the BMP, a code point newer than Windows'
+// table (CT_CTYPE1 gives it no class at all) is a symbol only in the punctuation and symbol blocks, else a letter.
 bool is_symbol(char32_t cp) {
-    if (cp > 0xFFFF) return cp >= 0x1F000 && cp <= 0x1FAFF;
+    if (cp > 0xFFFF) return kEmojiBlocks.holds(cp);
     const auto c = static_cast<wchar_t>(cp);
-    return !is_text_space(c) && !is_alnum(c);
+    if (is_text_space(c) || is_alnum(c)) return false;
+    WORD type = 0;
+    if (c >= 0x80 && GetStringTypeW(CT_CTYPE1, &c, 1, &type) && type == 0)
+        return std::any_of(std::begin(kSymbolBlocks), std::end(kSymbolBlocks), [cp](const CodeRange& r) { return r.holds(cp); });
+    return true;
 }
 
-// What belongs to the character before it: a combining mark (no letter, digit or space class; nonspacing or a vowel
-// sign: diacritics, VS1-VS16, the keycap U+20E3), ZWNJ, ZWJ, an emoji skin tone, a tag or VS17-VS256.
+// What belongs to the character before it: a combining mark (is_combining_mark), ZWNJ, ZWJ, an emoji skin tone, a tag
+// or VS17-VS256.
 bool extends_character(char32_t cp) {
-    if (cp > 0xFFFF) return (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0020 && cp <= 0xE007F) || (cp >= 0xE0100 && cp <= 0xE01EF);
-    if (cp == 0x200C || cp == 0x200D) return true;
-    if (cp < 0x0300) return false;   // the combining marks start at U+0300
-    const auto c = static_cast<wchar_t>(cp);
-    WORD type1 = 0, type3 = 0;
-    return GetStringTypeW(CT_CTYPE1, &c, 1, &type1) && (type1 & (C1_ALPHA | C1_DIGIT | C1_SPACE)) == 0 &&
-           GetStringTypeW(CT_CTYPE3, &c, 1, &type3) && (type3 & (C3_NONSPACING | C3_VOWELMARK)) != 0;
+    if (cp > 0xFFFF) return kSkinTones.holds(cp) || kTags.holds(cp) || kVariationSelectors17To256.holds(cp);
+    if (cp == kZeroWidthNonJoiner || cp == kZeroWidthJoiner) return true;
+    return cp >= kFirstCombiningMark && is_combining_mark(static_cast<wchar_t>(cp));
 }
 
-bool is_regional_indicator(char32_t cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; }
+// A sign glued to a number: minus, plus, '#' or a currency sign the number rule knows (kAmountSigns) right before an
+// ASCII digit ("-5", "$2.50", "#1"). It ends a symbol run and is never counted or dropped: the number keeps its sign.
+bool sign_of_number(std::wstring_view t, size_t i) {
+    return i + 1 < t.size() && (t[i] == L'-' || t[i] == L'+' || is_one_of(t[i], kAmountSigns)) && is_ascii_digit(t[i + 1]);
+}
 
 // The character that starts at t[i] (text_rules.h, trim_symbol_runs): one past its end, and whether it is a symbol.
 struct Character { size_t end = 0; bool symbol = false; };
@@ -357,19 +379,20 @@ Character character_at(std::wstring_view t, size_t i) {
     size_t length = 0;
     const char32_t first = code_point_at(t, i, length);
     Character c{i + length, is_symbol(first)};
-    if (is_regional_indicator(first) && c.end < t.size()) {   // two regional indicators are one flag
+    if (kRegionalIndicators.holds(first) && c.end < t.size()) {   // two regional indicators are one flag
         const char32_t second = code_point_at(t, c.end, length);
-        if (is_regional_indicator(second)) c.end += length;
+        if (kRegionalIndicators.holds(second)) c.end += length;
     }
     while (c.end < t.size()) {
         const char32_t next = code_point_at(t, c.end, length);
         if (!extends_character(next)) break;
         c.end += length;
-        if (next == 0x200D && c.symbol && c.end < t.size()) {   // an emoji ZWJ sequence goes on with the symbol after the ZWJ
+        if (next == kZeroWidthJoiner && c.symbol && c.end < t.size()) {   // an emoji ZWJ sequence goes on with the symbol after it
             const char32_t joined = code_point_at(t, c.end, length);
             if (is_symbol(joined) && !extends_character(joined)) c.end += length;
         }
     }
+    if (c.symbol && c.end == i + 1 && sign_of_number(t, i)) c.symbol = false;   // a bare sign, nothing joined to it
     return c;
 }
 
@@ -467,16 +490,17 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode) {
     return out;
 }
 
-std::wstring trim_symbol_runs(std::wstring_view text, size_t keep) {
+std::wstring trim_symbol_runs(std::wstring_view text, size_t keep, size_t* run) {
     std::wstring out;
     out.reserve(text.size());
-    size_t run = 0;   // the symbols of the run so far, this one included
+    size_t symbols = run ? *run : 0;   // the symbols of the run so far (one the text goes on with), this one included
     for (size_t i = 0; i < text.size();) {
         const Character c = character_at(text, i);
-        run = c.symbol ? run + 1 : 0;
-        if (run <= keep) out.append(text.substr(i, c.end - i));
+        symbols = c.symbol ? symbols + 1 : 0;
+        if (symbols <= keep) out.append(text.substr(i, c.end - i));
         i = c.end;
     }
+    if (run) *run = symbols;
     return out;
 }
 
@@ -494,9 +518,10 @@ std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring
     return replace_patterns(text, patterns);
 }
 
-std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice) {
+std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, size_t* run) {
     std::wstring said = rewrite_links(text, rules.links);
-    if (rules.symbols) said = trim_symbol_runs(said);
+    if (rules.symbols) said = trim_symbol_runs(said, 3, run);
+    else if (run) *run = 0;
     said = apply_replacements(said, rules.replacements);
     if (rules.censor_enabled) {
         const std::vector<std::wstring>& words = rules.censor_words.empty() ? default_censor_words() : rules.censor_words;

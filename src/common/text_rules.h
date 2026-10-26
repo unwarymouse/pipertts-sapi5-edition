@@ -71,8 +71,14 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode);   // http(s):
 // one flag. So an emoji sequence counts once and stacked diacritics stay with their letter. Its first code point says
 // what a character is: whitespace (is_text_space), a letter or digit (C1_ALPHA or C1_DIGIT; beyond U+FFFF, where
 // GetStringTypeW classes nothing, every code point outside the emoji and pictograph blocks U+1F000-U+1FAFF: CJK
-// extensions, mathematical letters and digits, other scripts) or a symbol (anything else).
-std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3);
+// extensions, mathematical letters and digits, other scripts) or a symbol (anything else). Windows' character table is
+// older than Unicode: a BMP code point it gives no class at all is a symbol only in U+2000-U+2BFF and U+2E00-U+2E7F
+// (punctuation, arrows, dingbats: the newer emoji such as U+2705), elsewhere a letter (Georgian capitals, Javanese,
+// newer Han). A sign glued to a number, - + # $ U+00A3 U+20AC U+00A5 right before an ASCII digit, is no symbol: it ends
+// a run and stays ("Coffee.........$2.50" -> "Coffee...$2.50"). `run`, when given, is the length of the run the text
+// goes on with (0: none; a piece cut hard from the same run, spoken_texts) and comes back as the length of the run the
+// text ends in (0 when it ends in a letter, digit or whitespace).
+std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3, size_t* run = nullptr);
 // One left-to-right pass over the text: at each position the first rule (longest `from` first, equal lengths in list
 // order) whose `from` matches there, compared on CharUpperBuffW copies, is replaced by its `to` as written, and the
 // pass goes on after the matched text (each source span once; the output is not searched again). A whole-word rule
@@ -84,6 +90,7 @@ std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring
 // links -> symbols -> replacements -> censor -> numbers (symbols only when rules.symbols; censor only when
 // rules.censor_enabled; numbers only when english_voice && rules.numbers)
 // The censor uses default_censor_words() when rules.censor_words is empty, and "bleep" when rules.censor_replacement is.
-std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice);
+// `run` goes to trim_symbol_runs; with the symbol rule off it comes back 0.
+std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, size_t* run = nullptr);
 
 } // namespace piper_sapi

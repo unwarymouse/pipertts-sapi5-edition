@@ -247,3 +247,47 @@ TEST_CASE("build_steps: bookmarks between pieces, before the text and around sil
     CHECK(order[1].bookmarks[0].name == L"2"); CHECK(order[1].bookmarks[0].char_offset == 0);
     CHECK(order[1].bookmarks[1].name == L"3"); CHECK(order[1].bookmarks[1].char_offset == 3);
 }
+
+// What the pieces say, as the engine works it out (spec 3.4a): a symbol run longer than a piece is cut hard by the
+// splitter, and the pieces cut from it keep three symbols in all, not three each ('=' weighs 4, an emoji 8: 50 '=' or
+// 25 emoji fill a piece of 200). A cut at a space ends the run as the space does.
+TEST_CASE("spoken_texts: a symbol run cut into pieces keeps three symbols in all") {
+    const std::wstring equals(80, L'=');
+    const auto steps = build_steps({text_item(equals.c_str(), 0)}, 200);
+    REQUIRE(steps.size() == 2);
+    CHECK(steps[1].src_offset == steps[0].src_offset + steps[0].src_length);   // a hard cut: the second goes on from the first
+    const auto said = spoken_texts(steps, TextRules{}, true);
+    REQUIRE(said.size() == 2);
+    CHECK(said[0] == L"===");
+    CHECK(said[1].empty());   // all of it the same run: silent
+    std::wstring laughing = L"lol ";
+    for (int i = 0; i < 100; ++i) laughing += L"\U0001F602";
+    laughing += L" ok";
+    const auto emoji = build_steps({text_item(laughing.c_str(), 0)}, 200);
+    REQUIRE(emoji.size() == 6);   // "lol", four pieces of 25 emoji, "ok"
+    const auto emoji_said = spoken_texts(emoji, TextRules{}, true);
+    REQUIRE(emoji_said.size() == 6);
+    CHECK(emoji_said[0] == L"lol");
+    CHECK(emoji_said[1] == L"\U0001F602\U0001F602\U0001F602");
+    CHECK(emoji_said[2].empty());
+    CHECK(emoji_said[3].empty());
+    CHECK(emoji_said[4].empty());
+    CHECK(emoji_said[5] == L"ok");
+    // Two runs a space apart, cut at that space: each keeps its own three.
+    const std::wstring two = std::wstring(40, L'=') + L" " + std::wstring(40, L'=');
+    const auto spaced = build_steps({text_item(two.c_str(), 0)}, 200);
+    REQUIRE(spaced.size() == 2);
+    const auto spaced_said = spoken_texts(spaced, TextRules{}, true);
+    CHECK(spaced_said[0] == L"===");
+    CHECK(spaced_said[1] == L"===");
+    // The rule off, or a silence between: nothing goes on.
+    TextRules off;
+    off.symbols = false;
+    CHECK(spoken_texts(steps, off, true)[1] == std::wstring(30, L'='));
+    const auto broken = build_steps({text_item(L"!!!!", 0), silence_item(100), text_item(L"!!!!", 4)}, 200);
+    REQUIRE(broken.size() == 3);
+    const auto broken_said = spoken_texts(broken, TextRules{}, true);
+    CHECK(broken_said[0] == L"!!!");
+    CHECK(broken_said[1].empty());   // the silence says nothing
+    CHECK(broken_said[2] == L"!!!");
+}

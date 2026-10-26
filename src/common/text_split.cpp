@@ -8,10 +8,13 @@ namespace piper_sapi {
 
 bool is_text_space(wchar_t c) { return std::iswspace(c) || c == 0x00A0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200A); }
 
-namespace {
+bool is_combining_mark(wchar_t c) {
+    WORD type1 = 0, type3 = 0;
+    return GetStringTypeW(CT_CTYPE1, &c, 1, &type1) && (type1 & (C1_ALPHA | C1_DIGIT | C1_SPACE)) == 0 &&
+           GetStringTypeW(CT_CTYPE3, &c, 1, &type3) && (type3 & (C3_NONSPACING | C3_VOWELMARK)) != 0;
+}
 
-bool is_high_surrogate(wchar_t c) { return c >= 0xD800 && c <= 0xDBFF; }
-bool is_low_surrogate(wchar_t c) { return c >= 0xDC00 && c <= 0xDFFF; }
+namespace {
 
 // Unicode's mandatory line breaks: LF VT FF CR, U+0085 (next line), U+2028 (line separator),
 // U+2029 (paragraph separator). All of them are whitespace too.
@@ -117,9 +120,7 @@ int char_weight(wchar_t c, wchar_t /*next: unused, kept for callers walking text
     if (type & (C1_ALPHA | C1_SPACE | C1_CNTRL | C1_BLANK)) return 1;
     if (c < 0x80) return std::wcschr(L".,;:'\"-()?!", c) ? 1 : 4;  // ASCII punctuation and symbols
     if (type & C1_PUNCT) return 1;                               // curly quotes, dashes, ellipsis: prose punctuation
-    WORD marks = 0;
-    GetStringTypeW(CT_CTYPE3, &c, 1, &marks);
-    if (marks & (C3_NONSPACING | C3_VOWELMARK)) return 1;        // a combining mark: part of its letter
+    if (is_combining_mark(c)) return 1;                          // part of its letter
     return 8;                                                    // other symbols
 }
 

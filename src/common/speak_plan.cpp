@@ -17,8 +17,7 @@ std::wstring spelled(const std::wstring& text) {
         if (std::iswspace(text[i])) continue;
         if (!out.empty()) out += L", ";
         out += text[i];
-        const bool pair = text[i] >= 0xD800 && text[i] <= 0xDBFF && i + 1 < text.size() && text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF;
-        if (pair) out += text[++i];
+        if (is_high_surrogate(text[i]) && i + 1 < text.size() && is_low_surrogate(text[i + 1])) out += text[++i];
     }
     return out;
 }
@@ -238,6 +237,28 @@ std::vector<SpeakStep> build_steps(const std::vector<PlanItem>& plan, size_t max
     StepBuilder builder(max_weight);
     for (const PlanItem& item : plan) builder.add(item);
     return builder.finish();
+}
+
+namespace {
+// `step` starts exactly where `before`, the step before it, ended: both pieces of one run (no spell-out between, the
+// same rate and volume) and its first character right after the other's last. True for a hard cut of the splitter
+// (no space or clause mark within the budget); false for a cut at whitespace or after a clause mark, which skips the
+// whitespace, and between runs, which markup separates.
+bool continues(const SpeakStep& before, const SpeakStep& step) {
+    return before.kind == SpeakStep::Kind::Piece && step.kind == SpeakStep::Kind::Piece && !before.spell_out && !step.spell_out &&
+           before.rate_adj == step.rate_adj && before.volume == step.volume && before.src_offset + before.src_length == step.src_offset;
+}
+} // namespace
+
+std::vector<std::wstring> spoken_texts(const std::vector<SpeakStep>& steps, const TextRules& rules, bool english_voice) {
+    std::vector<std::wstring> said(steps.size());
+    size_t run = 0;   // the symbol run the piece before ended in
+    for (size_t i = 0; i < steps.size(); ++i) {
+        if (steps[i].kind != SpeakStep::Kind::Piece) continue;
+        if (i == 0 || !continues(steps[i - 1], steps[i])) run = 0;
+        said[i] = apply_text_rules(steps[i].text, rules, english_voice, &run);
+    }
+    return said;
 }
 
 SourceRange source_range(const SpeakStep& piece, size_t char_offset, size_t length) {

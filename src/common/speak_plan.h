@@ -3,6 +3,7 @@
 #include <sapiddk.h>
 #include <string>
 #include <vector>
+#include "text_rules.h"
 
 namespace piper_sapi {
 
@@ -65,5 +66,11 @@ std::vector<SpeakStep> build_steps(const std::vector<PlanItem>& plan, size_t max
 // them. A space build_steps put between fragments maps to the end of the fragment before it.
 struct SourceRange { ULONG offset = 0; ULONG length = 0; };
 SourceRange source_range(const SpeakStep& piece, size_t char_offset, size_t length);
+
+// What each step says (spec 3.4a), one string per step (empty for a Silence): a Piece's text through apply_text_rules.
+// A piece that starts exactly where the piece before it ended (the same run, its first character right after the
+// other's last: a hard cut of the splitter, as in a run of 50 or more symbols) goes on with that piece's symbol run, so a
+// run cut into pieces keeps three symbols in all; any other piece, and every Speak, starts with none.
+std::vector<std::wstring> spoken_texts(const std::vector<SpeakStep>& steps, const TextRules& rules, bool english_voice);
 
 } // namespace piper_sapi

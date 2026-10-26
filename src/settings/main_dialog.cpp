@@ -808,7 +808,7 @@ void check_symbols_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog
     const bool written = load_lexicon(ctx.lexicon_path, back, error) && back.symbols;
     DestroyWindow(dlg);
     const std::pair<bool, const wchar_t*> parts[] = {
-        {inside, L"inside"}, {name == L"Shorten runs of symbols to three characters (!!!!!! becomes !!!)", L"name"},
+        {inside, L"inside"}, {name == L"Shorten runs of symbols to three characters", L"name"},
         {key != 0 && same_key == 1, L"access key"}, {shows_off, L"shows off"}, {enables_apply, L"enables Apply"}, {written, L"written"}};
     std::wstring failed;
     for (const auto& [ok, what] : parts)

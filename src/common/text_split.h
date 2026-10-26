@@ -21,6 +21,15 @@ size_t text_weight(std::wstring_view text);
 // Whitespace, here and in split_words: iswspace, U+00A0, U+3000 and U+2000-U+200A.
 bool is_text_space(wchar_t c);
 
+// UTF-16 surrogates: a high one and the low one after it are one code point beyond U+FFFF.
+inline bool is_high_surrogate(wchar_t c) { return c >= 0xD800 && c <= 0xDBFF; }
+inline bool is_low_surrogate(wchar_t c) { return c >= 0xDC00 && c <= 0xDFFF; }
+
+// A combining mark as GetStringTypeW classes it: no letter, digit or space class (CT_CTYPE1, which gives the marks
+// none), nonspacing or a vowel mark (CT_CTYPE3): diacritics, vowel signs, VS1-VS16, the keycap U+20E3. It belongs to
+// the character before it (char_weight: it costs 1; text_rules: it extends a character).
+bool is_combining_mark(wchar_t c);
+
 // Sentence pieces. A sentence ends at . ! ? U+2026 U+3002 U+FF01 U+FF1F (plus any directly following
 // terminators and closing quotes or brackets: " ' ) ] U+2019 U+201D and the CJK U+300D U+300F U+3011
 // U+3009 U+300B U+FF09 U+FF63) when followed by whitespace or the end (a run holding one of the CJK

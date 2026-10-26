@@ -219,3 +219,82 @@ TEST_CASE("a symbol run counts characters: an emoji sequence is one, marks go wi
     CHECK(trim_symbol_runs(std::wstring(L"ok") + L'\xD83D') == std::wstring(L"ok") + L'\xD83D');
     CHECK(trim_symbol_runs(L"a!!!!b", 1) == L"a!b");
 }
+
+// Windows' character table (GetStringTypeW, CT_CTYPE1) is older than current Unicode: it gives about 1,300 letters of the
+// BMP no class at all. Outside the punctuation and symbol blocks U+2000-U+2BFF and U+2E00-U+2E7F, where the newer emoji
+// live, such a code point is a letter (review fix, Task 13 I1).
+TEST_CASE("letters newer than Windows' character table are no symbols; the newer emoji still are") {
+    const std::wstring mtavruli = L"\u1CA1\u1C90\u1CA5\u1C90\u1CA0\u1C97\u1C95\u1C94\u1C9A\u1C9D";   // SAKARTVELO, Georgian capitals
+    CHECK(trim_symbol_runs(mtavruli) == mtavruli);
+    const std::wstring javanese = L"\uA9B2\uA9A4\uA995\uA9AB\uA98F";
+    CHECK(trim_symbol_runs(javanese) == javanese);
+    CHECK(trim_symbol_runs(L"\u9FD0\u9FD1\u9FD2\u9FD3") == L"\u9FD0\u9FD1\u9FD2\u9FD3");   // Han ideographs added after the table
+    CHECK(trim_symbol_runs(L"\u2705\u2705\u2705\u2705\u2705") == L"\u2705\u2705\u2705");   // check marks: unknown to the table too
+    CHECK(trim_symbol_runs(L"\u274C\u274C\u274C\u274C") == L"\u274C\u274C\u274C");         // crosses
+}
+
+// The engine applies the rules piece by piece; a run longer than a piece is cut hard into several (spec 3.4a): the
+// run's length so far goes into the next piece's call and comes out of each (review fix, Task 13 I2).
+TEST_CASE("a symbol run goes on in the next text: its length goes in and comes out") {
+    size_t run = 3;
+    CHECK(trim_symbol_runs(L"==== ok", 3, &run) == L" ok");   // the run had its three: all four go
+    CHECK(run == 0);                                         // the text ends in a letter
+    run = 1;
+    CHECK(trim_symbol_runs(L"=====", 3, &run) == L"==");
+    CHECK(run == 6);
+    run = 0;
+    CHECK(trim_symbol_runs(L"ab ", 3, &run) == L"ab ");
+    CHECK(run == 0);
+    CHECK(trim_symbol_runs(L"=====", 3, nullptr) == L"===");   // no run before it
+    TextRules rules;
+    run = 3;
+    CHECK(apply_text_rules(L"!!!! go", rules, true, &run) == L" go");   // apply_text_rules passes it through
+    CHECK(run == 0);
+    CHECK(apply_text_rules(L"go ====", rules, true, &run) == L"go ===");
+    CHECK(run == 4);
+    rules.symbols = false;
+    CHECK(apply_text_rules(L"!!!!", rules, true, &run) == L"!!!!");    // the rule off: no run is counted
+    CHECK(run == 0);
+}
+
+// A sign or currency glued to a digit ends a run before it and is kept, so a price after a dot leader keeps its sign
+// (review fix, Task 13 M1).
+TEST_CASE("a sign or currency glued to a digit ends a symbol run and is never dropped") {
+    CHECK(trim_symbol_runs(L"Coffee.........$2.50") == L"Coffee...$2.50");
+    CHECK(trim_symbol_runs(L"(((-5)") == L"(((-5)");
+    CHECK(trim_symbol_runs(L"Go!!!!#1") == L"Go!!!#1");
+    CHECK(trim_symbol_runs(L"Tea.......\u00A33 or \u20AC4 or \u00A55 or +6") == L"Tea...\u00A33 or \u20AC4 or \u00A55 or +6");
+    CHECK(trim_symbol_runs(L"$$$$$5") == L"$$$$5");         // the run before it is cut; the sign itself stays
+    CHECK(trim_symbol_runs(L"!!!!$ and ----x") == L"!!! and ---x");   // no digit after it: a symbol like any other
+    // The number rule leaves "$2.50" to the voice, which reads it as a price, as without the symbol rule.
+    CHECK(apply_text_rules(L"Coffee.........$2.50", TextRules{}, true) == L"Coffee...$2.50");
+    CHECK(apply_text_rules(L"(((-5)", TextRules{}, true) == L"(((minus five)");
+    CHECK(apply_text_rules(L"Go!!!!#1", TextRules{}, true) == L"Go!!!#1");
+}
+
+// What the rule does at its edges, pinned (review, Task 13 M10); the spec records the Full links and the replacements.
+TEST_CASE("symbol runs at the edges: surrogates, keep 0, marks, joiners, flags, line breaks, links, the later rules") {
+    CHECK(trim_symbol_runs(std::wstring(L"!!!") + L'\xDE00') == L"!!!");       // a lone low surrogate: a symbol of its own, the fourth
+    CHECK(trim_symbol_runs(L"a!b!!c\U0001F600d", 0) == L"abcd");               // keep 0: every symbol goes
+    CHECK(trim_symbol_runs(L"\u0301!!!!") == L"\u0301!!");                     // a mark at the start is a symbol of its own
+    CHECK(trim_symbol_runs(L"\u0301\u0301\u0301\u0301") == L"\u0301\u0301\u0301\u0301");   // the others join it: one character
+    CHECK(trim_symbol_runs(L"!!! \u0301!!!!") == L"!!! \u0301!!!");            // after a space it joins the space, which ends the run
+    CHECK(trim_symbol_runs(L"!!!\u200D") == L"!!!\u200D");                     // ZWJ at the end stays with the symbol before it
+    CHECK(trim_symbol_runs(L"!!!!\u200D") == L"!!!");
+    CHECK(trim_symbol_runs(L"\U0001F1EC") == L"\U0001F1EC");                   // one regional indicator: one character
+    const std::wstring flag_and_one = L"\U0001F1EC\U0001F1E7\U0001F1FA";       // a flag (GB) and a lone indicator: two characters
+    CHECK(trim_symbol_runs(flag_and_one) == flag_and_one);
+    CHECK(trim_symbol_runs(L"a\uFE0F!!!!") == L"a\uFE0F!!!");                  // VS16 after a letter goes with the letter
+    CHECK(trim_symbol_runs(L"!!!\r\n!!!\t!!!") == L"!!!\r\n!!!\t!!!");         // CR, LF and TAB end a run
+    CHECK(trim_symbol_runs(L"!!\r!!!!\n") == L"!!\r!!!\n");
+    TextRules full;
+    full.links = LinkMode::Full;
+    CHECK(apply_text_rules(L"https://a.b/////", full, true) == L"https://a.b///");   // a link read in full is shortened like any text
+    CHECK(apply_text_rules(L"shit!!!!!!", TextRules{}, true) == L"bleep!!!");         // the swear filter runs after the rule
+    CHECK(apply_text_rules(L"!!!!!!shit", TextRules{}, true) == L"!!!bleep");
+    TextRules wow;
+    wow.replacements = {{L"!!!!", L"wow", false}};
+    CHECK(apply_text_rules(L"Go!!!! now", wow, true) == L"Go!!! now");   // four symbols in a row: never there while the rule is on
+    wow.symbols = false;
+    CHECK(apply_text_rules(L"Go!!!! now", wow, true) == L"Gowow now");
+}
