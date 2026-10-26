@@ -7,7 +7,16 @@ control panel, screen readers such as NVDA, reading programs such as Balabolka, 
 is spoken by Piper, a neural text-to-speech system that runs on your own computer and needs no internet
 connection, and Piper TTS is free software under the GNU GPL v3.
 
-## What's new in 1.1.0
+## What's new
+
+**1.2.0**
+
+- Two more speech text rules, both on at first: "Shorten runs of the same letter to three" turns "wwww" into
+  "www" and "aaaaaaaaaaaaaaaa" into "aaa"; "Skip long words" leaves out any word longer than the number of
+  characters you set (20 at first; 10 to 100), so keyboard mash such as `laksjdhasd090a980sadasda` is never
+  read out. Untick either box on the Speech text tab to hear everything.
+
+**1.1.0**
 
 - Piper TTS Voice Settings follows the Windows app mode: dark when Windows is set to Dark (Settings →
   Personalization → Colors), light otherwise, and it switches when Windows does, even while the window is
@@ -22,7 +31,7 @@ You need 64-bit Windows 10 or Windows 11 and about 100 MB of disk space, plus 20
 you add later (most voices are about 63 MB). Nothing else has to be installed first, and the first voice
 needs no internet connection.
 
-1. Download `PiperTTS-Setup-1.1.0.exe`.
+1. Download `PiperTTS-Setup-1.2.0.exe`.
 2. Run it. When Windows asks whether the app may make changes to your device, answer Yes: the voice is
    installed for everyone who uses the computer.
 3. Click Next on each page. On the licence page, choose "I accept the agreement" first. The suggested
@@ -136,6 +145,15 @@ These rules change what Piper TTS says, never the text a program shows. They are
   fewer, words and numbers are left alone. Ratings such as ★★★★☆ are shortened too; untick the box to
   hear every character. While it is on, a replacement or swear word written with four or more symbols in
   a row cannot match: write its shortened form instead.
+- **Shorten runs of the same letter to three** (on at first; all voices): "wwww" is spoken as "www",
+  "aaaaaaaaaaaaaaaa" as "aaa" and "soooooo" as "sooo". Capital and small letters count as the same letter;
+  digits and symbols are left to their own rules.
+- **Skip long words** (on at first; all voices): a word longer than the number in the "longer than" box (20
+  characters at first; 10 to 100) is left out, so keyboard mash such as `laksjdhasd090a980sadasda` or a
+  pasted hash is never read out. A word is a run of letters and digits with nothing else inside, so
+  `state-of-the-art` is four short words. Long real words go too (`antidisestablishmentarianism` has 28
+  letters): raise the number or untick the box for languages with long compound words, or add a replacement
+  for a word you want to hear, since replacements are applied first.
 
 ### Below the tabs
 
@@ -233,9 +251,9 @@ the voice from your other programs.
 closes after 10 minutes without use, to free memory. The first sentence after that takes about a second
 longer while the voice loads.
 
-**The voice reads numbers digit by digit, says "bleep", says "link to ..." or skips repeated
-punctuation.** These are the rules on the Speech text tab of Piper TTS Voice Settings; change or switch
-them off there.
+**The voice reads numbers digit by digit, says "bleep", says "link to ...", skips repeated punctuation
+or leaves out a long word.** These are the rules on the Speech text tab of Piper TTS Voice Settings;
+change or switch them off there.
 
 **The settings window is dark (or light) when you expected the other.** It follows the Windows app mode
 (Settings → Personalization → Colors → "Choose your default app mode"), and a High Contrast theme always
