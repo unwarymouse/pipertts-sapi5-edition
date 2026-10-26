@@ -7,13 +7,22 @@ control panel, screen readers such as NVDA, reading programs such as Balabolka, 
 is spoken by Piper, a neural text-to-speech system that runs on your own computer and needs no internet
 connection, and Piper TTS is free software under the GNU GPL v3.
 
+## What's new in 1.1.0
+
+- Piper TTS Voice Settings follows the Windows app mode: dark when Windows is set to Dark (Settings →
+  Personalization → Colors), light otherwise, and it switches when Windows does, even while the window is
+  open. A High Contrast theme always wins: the window then uses the system colours, as in 1.0.
+- A new speech text rule, "Shorten runs of symbols to three characters" (on at first): `!@$@$!@!@%$` is
+  spoken as `!@$` and `Wow!!!!!!!!` as `Wow!!!`, so long strings of punctuation or emoji do not drag on.
+  Untick it on the Speech text tab to hear every character.
+
 ## Install
 
 You need 64-bit Windows 10 or Windows 11 and about 100 MB of disk space, plus 20 to 140 MB for each voice
 you add later (most voices are about 63 MB). Nothing else has to be installed first, and the first voice
 needs no internet connection.
 
-1. Download `PiperTTS-Setup-1.0.0.exe`.
+1. Download `PiperTTS-Setup-1.1.0.exe`.
 2. Run it. When Windows asks whether the app may make changes to your device, answer Yes: the voice is
    installed for everyone who uses the computer.
 3. Click Next on each page. On the licence page, choose "I accept the agreement" first. The suggested
@@ -73,7 +82,8 @@ voice says. Open it from:
 Changes take effect from the next thing a program says; nothing needs restarting. Your settings
 belong to your Windows user account; the voices are shared by everyone on the computer. OK saves and
 closes, Apply saves, Cancel closes without saving. Ctrl+Tab switches between the two tabs, Voice and
-Speech text.
+Speech text. The window is dark when Windows is set to Dark (Settings → Personalization → Colors) and
+light otherwise; a High Contrast theme always wins.
 
 ### Voice tab
 
@@ -119,6 +129,12 @@ These rules change what Piper TTS says, never the text a program shows. They are
   is "two zero two six"; decimals digit by digit after "point". Untick it to let the voice read numbers
   its own way. Numbers joined to letters (MP3), times (10:30), ordinals (1st) and dates with slashes are
   always read the voice's own way.
+- **Shorten runs of symbols to three characters** (on at first; all voices): a run of more than three
+  characters that are neither letters, digits nor spaces is spoken as its first three, so
+  `Wow!!!!!!!! Really????????` becomes "Wow!!! Really???" and a line of `--------` or a row of emoji does
+  not drag on. Each emoji counts as one character, however many parts it is made of; runs of three or
+  fewer, words and numbers are left alone. Ratings such as ★★★★☆ are shortened too; untick the box to
+  hear every character.
 
 ### Below the tabs
 
@@ -216,8 +232,17 @@ the voice from your other programs.
 closes after 10 minutes without use, to free memory. The first sentence after that takes about a second
 longer while the voice loads.
 
-**The voice reads numbers digit by digit, says "bleep" or says "link to ...".** These are the rules on
-the Speech text tab of Piper TTS Voice Settings; change or switch them off there.
+**The voice reads numbers digit by digit, says "bleep", says "link to ..." or skips repeated
+punctuation.** These are the rules on the Speech text tab of Piper TTS Voice Settings; change or switch
+them off there.
+
+**The settings window is dark (or light) when you expected the other.** It follows the Windows app mode
+(Settings → Personalization → Colors → "Choose your default app mode"), and a High Contrast theme always
+wins. To force one look, start it from a command prompt with `--theme light` or `--theme dark`:
+
+```
+"C:\Program Files\Piper TTS\bin\PiperVoiceSettings.exe" --theme light
+```
 
 **An antivirus program warns about Piper TTS.** The programs are not code-signed, so some antivirus
 products may flag the installer or `PiperSapiHost.exe`. If you trust where the installer came from,
