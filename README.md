@@ -147,7 +147,8 @@ These rules change what Piper TTS says, never the text a program shows. They are
   a row cannot match: write its shortened form instead.
 - **Shorten runs of the same letter to three** (on at first; all voices): "wwww" is spoken as "www",
   "aaaaaaaaaaaaaaaa" as "aaa" and "soooooo" as "sooo". Capital and small letters count as the same letter;
-  digits and symbols are left to their own rules.
+  digits and symbols are left to their own rules, and a word with a digit in it (a hex number such as
+  `0xFFFFFFFF`, a product code) is left alone.
 - **Skip long words** (on at first; all voices): a word longer than the number in the "longer than" box (20
   characters at first; 10 to 100) is left out, so keyboard mash such as `laksjdhasd090a980sadasda` or a
   pasted hash is never read out. A word is a run of letters and digits with nothing else inside, so
