@@ -153,7 +153,8 @@ These rules change what Piper TTS says, never the text a program shows. They are
   pasted hash is never read out. A word is a run of letters and digits with nothing else inside, so
   `state-of-the-art` is four short words. Long real words go too (`antidisestablishmentarianism` has 28
   letters): raise the number or untick the box for languages with long compound words, or add a replacement
-  for a word you want to hear, since replacements are applied first.
+  for a word you want to hear, since replacements are applied first. Chinese, Japanese and Thai text, which
+  has no spaces between words, is never treated as a long word.
 
 ### Below the tabs
 
