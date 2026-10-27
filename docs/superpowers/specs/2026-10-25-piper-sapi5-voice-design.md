@@ -466,7 +466,9 @@ the settings window and re-read by the engine when its modification time changes
   the same letter, compared case-insensitively, each letter with its extenders as in the symbol rule, is cut
   to its first three: `wwww` → `www`, `aaaaaaaaaaaaaaaaaaaaaaaaa` → `aaa`, `soooooo` → `sooo`, `AAAAAaaaa` →
   `AAA`, `Hellooooo!!!!!` → `Hellooo!!!` (the symbol rule cuts the `!`s). Runs of three or fewer are untouched
-  (`Schifffahrt`), as are digits (place value) and symbols (their own rule). Letters are what the symbol
+  (`Schifffahrt`), as are digits (place value), symbols (their own rule) and any word that contains a digit
+  (`0xFFFFFFFF`, `FFFF0000`: hex numbers and codes keep their value; decided 2026-10-26 after the Task 14
+  review). Letters are what the symbol
   rule calls letters. Language-neutral. Applied right after the symbol rule, before replacements.
 - **Long words** (1.2, user request 2026-10-26, approved design; on by default, `"long_words": true` with
   `"long_word_limit": 20`, 10 to 100; check box "Skip long words" and the number box "longer than … characters"
@@ -492,7 +494,8 @@ the settings window and re-read by the engine when its modification time changes
   letters are compared by their first code point, so an `e` with a separate combining accent joins a run
   of plain `e`s; German compounds and long camelCase identifiers over the limit are skipped by design (raise
   the limit, untick the box, or add a replacement). The limit box is named "longer than (characters):" for
-  screen readers.
+  screen readers. In "Say the site name" link mode a site label longer than the limit would be skipped
+  ("link to dot com"), so such an address is spoken as "link" instead (the link rule gets the limit).
 - **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
