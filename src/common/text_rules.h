@@ -73,9 +73,11 @@ std::wstring rewrite_numbers(std::wstring_view text);
 // "https://example.zip/x" and "www.example.md". Trailing . , ; : ! ? ) stay outside a link. The site is the host's
 // last two labels, or its last three when there are three or more and the second-last is co, com, org, net, ac, gov or
 // edu ("example.co.uk"), lower case and joined by " dot " (a user, port, path or query is not part of the host).
-// Site -> "link to <site>" ("link" when no host is found), Link -> "link", Skip -> removed with one adjacent
-// whitespace character (the one before it, else the one after), Full -> the text unchanged.
-std::wstring rewrite_links(std::wstring_view text, LinkMode mode);   // http(s)://, www., name.tld/path, e-mail
+// Site -> "link to <site>" ("link" when no host is found, or when `max_site_label` is not 0 and the site holds a word
+// longer than it, which skip_long_words would take out: apply_text_rules passes the long-word limit while that rule is
+// on, so a site is never said as "link to  dot com"), Link -> "link", Skip -> removed with one adjacent whitespace
+// character (the one before it, else the one after), Full -> the text unchanged.
+std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_site_label = 0);   // http(s)://, www., name.tld/path, e-mail
 // Spec §3.4a symbol runs: a run of more than `keep` consecutive characters that are neither letters, digits nor
 // whitespace keeps its first `keep` characters and loses the rest: "!@$@$!@!@%$" -> "!@$", "Wow!!!!!! Really???" ->
 // "Wow!!! Really???". A character is a code point (a surrogate pair is one) with what extends it: combining marks (no
@@ -99,8 +101,13 @@ std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3, RunState*
 // letter or digit, less the digits (C1_DIGIT; beyond U+FFFF the mathematical digits U+1D7CE-U+1D7FF). Two letters are
 // the same when their first code points are, case-insensitively: CharLowerW of each, which `letter` holds (beyond U+FFFF
 // the code point as it is). Digits (their place value), symbols (the other rule's), whitespace and a sign glued to a
-// number end a run and are never cut here. `run`, when given: its `letter` and `letters` are the run the text goes on
-// with (0 and 0: none) and come back as the run the text ends in (0 and 0 when it ends in anything but a letter).
+// number end a run and are never cut here. A word that holds a digit (a maximal run of letters and digits, as
+// skip_long_words counts words) is a number or a code and is left whole, its letters in no run: "0xFFFFFFFF",
+// "FFFF0000" and "1AAAA" keep their value, while "XXXXL" and "AAAA" are cut. Each word is looked through once before it
+// is walked (still linear), and only as far as this text shows it: the part of a word cut hard by the splitter that
+// does not hold its digit is walked as letters. `run`, when given: its `letter` and `letters` are the run the text goes
+// on with (0 and 0: none) and come back as the run the text ends in (0 and 0 when it ends in anything but a letter, or
+// in a word with a digit).
 std::wstring trim_letter_runs(std::wstring_view text, size_t keep = 3, RunState* run = nullptr);
 // Spec 3.4a long words: a word, a maximal run of letters and digits (characters and classes as in trim_letter_runs: a
 // letter with its marks counts once; whitespace, symbols, hyphens, apostrophes and underscores end it), of more than

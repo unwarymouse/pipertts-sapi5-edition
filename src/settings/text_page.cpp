@@ -248,7 +248,7 @@ TextRules TextPage::read() const {
     r.long_words = IsDlgButtonChecked(hwnd_, IDC_LONG_WORDS) == BST_CHECKED;
     BOOL ok = FALSE;
     const UINT limit = GetDlgItemInt(hwnd_, IDC_LONG_WORD_LIMIT, &ok, FALSE);
-    r.long_word_limit = ok ? std::clamp<unsigned>(limit, kMinLongWordLimit, kMaxLongWordLimit) : saved_.long_word_limit;   // blank: as saved
+    r.long_word_limit = ok ? std::clamp<unsigned>(limit, kMinLongWordLimit, kMaxLongWordLimit) : saved_.long_word_limit;   // blank or no number: as saved
     return r;
 }
 

@@ -359,7 +359,7 @@ TEST_CASE("repeated letters: other scripts, case, what ends a run, the edges and
           L"\U0001D7CF\U0001D7CE\U0001D7CE\U0001D7CE\U0001D7CE");                                  // mathematical bold 10000: digits keep their zeros
     CHECK(trim_letter_runs(L"\u0661\u0661\u0661\u0661") == L"\u0661\u0661\u0661\u0661");   // Arabic-Indic digits
     CHECK(trim_letter_runs(L"Brrrrr!!! Zzzzz zzz") == L"Brrr!!! Zzz zzz");
-    CHECK(trim_letter_runs(L"aaa-aaaa aaa\u00a0aaaa zzz2zzzz") == L"aaa-aaa aaa\u00a0aaa zzz2zzz");   // a symbol, whitespace or a digit ends a run
+    CHECK(trim_letter_runs(L"aaa-aaaa aaa\u00a0aaaa zzz2zzzz") == L"aaa-aaa aaa\u00a0aaa zzz2zzzz");   // a symbol or whitespace ends a run; a word with a digit is left whole
     CHECK(trim_letter_runs(L"aa\U0001F600aa") == L"aa\U0001F600aa");                          // so does an emoji
     CHECK(trim_letter_runs(L"Mississippi bookkeeper") == L"Mississippi bookkeeper");
     CHECK(trim_letter_runs(L"e\u0301eeee") == L"e\u0301ee");                            // first code points compared: e with a mark is an e
@@ -454,4 +454,58 @@ TEST_CASE("long words: Chinese, Japanese and Thai text stays whole; the letter r
     run.word = 18;
     CHECK(skip_long_words(L"abc\u6211", 20, &run) == L"\u6211");                     // the carried word ends at the ideograph: 21, skipped
     CHECK(run.word == 0);                                                                      // and the text ends in no word
+    // The rarer blocks of the same scripts (review fix, Task 14 m3): Bopomofo Extended, the Kana Supplement and CJK
+    // Extension H, which the range up to U+3FFFF covers.
+    std::wstring bopomofo_extended, kana_supplement, extension_h;
+    for (int i = 0; i < 21; ++i) {
+        bopomofo_extended += L'\u31A0';
+        kana_supplement += L"\U0001B001";
+        extension_h += L"\U00031350";
+    }
+    CHECK(skip_long_words(bopomofo_extended, 20) == bopomofo_extended);
+    CHECK(skip_long_words(kana_supplement, 20) == kana_supplement);
+    CHECK(skip_long_words(extension_h, 20) == extension_h);
+}
+
+// A word that holds a digit is a number or a code: the letter rule leaves it whole (review fix, Task 14 m2), so hex
+// numbers keep their value, while a word of letters alone is cut as before.
+TEST_CASE("repeated letters: a word that holds a digit is left whole") {
+    CHECK(trim_letter_runs(L"0xFFFFFFFF") == L"0xFFFFFFFF");
+    CHECK(trim_letter_runs(L"code FFFF0000 here") == L"code FFFF0000 here");
+    CHECK(trim_letter_runs(L"AAAA batteries") == L"AAA batteries");
+    CHECK(trim_letter_runs(L"woooow1") == L"woooow1");
+    CHECK(trim_letter_runs(L"1AAAA XXXXL #FFFF00 -5AAAA") == L"1AAAA XXXL #FFFF00 -5AAAA");   // the word after a sign holds its digit
+    CHECK(trim_letter_runs(L"woooow1 woooow") == L"woooow1 wooow");                           // the next word is a word of its own
+    CHECK(trim_letter_runs(L"AAAA-1 AAAA_1") == L"AAA-1 AAA_1");                               // hyphens and underscores end words
+    CHECK(trim_letter_runs(L"\u54c8\u54c8\u54c8\u54c8" L"1") == L"\u54c8\u54c8\u54c8" L"1");   // an ideograph is a word of its own
+    RunState run;
+    run.letter = U'a'; run.letters = 3;
+    CHECK(trim_letter_runs(L"aa1 bbbb", 3, &run) == L"aa1 bbb");   // a word with a digit stays whole though a run goes on into it
+    run.letter = U'a'; run.letters = 3;
+    CHECK(trim_letter_runs(L"aab1", 3, &run) == L"aab1");
+    CHECK(run.letter == 0); CHECK(run.letters == 0);               // and no run comes out of it
+    CHECK(trim_letter_runs(L"AAAAA", 3, &run) == L"AAA");          // only what the text shows counts: a digit after a cut is not seen
+    CHECK(trim_letter_runs(L"AA1", 3, &run) == L"AA1");            // the part with the digit stays whole
+}
+
+// A site name that the long-word rule would cut is said as "link" (review fix, Task 14 m1): never "link to  dot com".
+TEST_CASE("links: Site mode says link for a site name with a word longer than the limit") {
+    const std::wstring see = L"see royalcaribbeaninternational.com now";
+    CHECK(rewrite_links(see, LinkMode::Site) == L"see link to royalcaribbeaninternational dot com now");   // no limit
+    CHECK(rewrite_links(see, LinkMode::Site, 20) == L"see link now");
+    CHECK(rewrite_links(see, LinkMode::Site, 27) == L"see link to royalcaribbeaninternational dot com now");   // exactly the limit stays
+    CHECK(rewrite_links(see, LinkMode::Link, 20) == L"see link now");
+    CHECK(rewrite_links(see, LinkMode::Skip, 20) == L"see now");
+    CHECK(rewrite_links(see, LinkMode::Full, 20) == see);
+    CHECK(apply_text_rules(see, TextRules{}, true) == L"see link now");
+    CHECK(apply_text_rules(L"https://www.bundesfinanzministerium.de/a ok", TextRules{}, true) == L"link ok");
+    CHECK(apply_text_rules(L"mail me@royalcaribbeaninternational.com", TextRules{}, true) == L"mail link");
+    CHECK(apply_text_rules(L"see royal-caribbean-international.com now", TextRules{}, true) ==
+          L"see link to royal-caribbean-international dot com now");   // hyphens split words: the long-word rule would cut nothing
+    TextRules off;
+    off.long_words = false;
+    CHECK(apply_text_rules(see, off, true) == L"see link to royalcaribbeaninternational dot com now");
+    off.long_words = true;
+    off.long_word_limit = 30;
+    CHECK(apply_text_rules(see, off, true) == L"see link to royalcaribbeaninternational dot com now");
 }

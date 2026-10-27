@@ -21,7 +21,7 @@ public:
     // Reads the lexicon file into the controls: the defaults when it is missing; a malformed file adds its error to
     // `problems` and the page starts from the defaults (the file stays as it is until a change is applied).
     void load(std::vector<std::wstring>& problems);
-    // The rules as the controls show them; the long-word limit clamped to 10..100 (blank: as saved).
+    // The rules as the controls show them; the long-word limit clamped to 10..100 (blank or no number: as saved).
     TextRules read() const;
     bool changed() const { return !(read() == saved_); }
     // The limit box shows what read() gives (500 typed: 100); then save_lexicon when the rules differ from the file's.

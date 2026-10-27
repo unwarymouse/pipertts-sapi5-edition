@@ -106,11 +106,11 @@ BEGIN
     AUTOCHECKBOX "Speak &numbers the Piper TTS way: 0 to 99 as words, three digits split (934 = nine thirty four), four or more digit by digit. English voices only.", IDC_NUMBERS, 6, 144, 388, 20, BS_MULTILINE
     AUTOCHECKBOX "Shorten runs of &symbols to three characters", IDC_SYMBOLS, 6, 167, 388, 10
     AUTOCHECKBOX "Shorten runs of the same letter to &three", IDC_LETTERS, 6, 180, 388, 10
-    AUTOCHECKBOX "Skip lon&g words", IDC_LONG_WORDS, 6, 193, 66, 10
-    LTEXT "longer t&han:", IDC_LONG_WORD_LABEL, 76, 193, 46, 9
-    EDITTEXT IDC_LONG_WORD_LIMIT, 124, 191, 30, 13, ES_NUMBER | ES_RIGHT
-    CONTROL "", IDC_LONG_WORD_SPIN, UPDOWN_CLASS, UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT | UDS_NOTHOUSANDS, 154, 191, 10, 13
-    LTEXT "characters", IDC_LONG_WORD_UNIT, 160, 193, 60, 9
+    AUTOCHECKBOX "Skip lon&g words", IDC_LONG_WORDS, 6, 193, 72, 10
+    LTEXT "longer t&han:", IDC_LONG_WORD_LABEL, 82, 193, 46, 9
+    EDITTEXT IDC_LONG_WORD_LIMIT, 130, 191, 30, 13, ES_NUMBER | ES_RIGHT
+    CONTROL "", IDC_LONG_WORD_SPIN, UPDOWN_CLASS, UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT | UDS_NOTHOUSANDS, 160, 191, 10, 13
+    LTEXT "characters", IDC_LONG_WORD_UNIT, 166, 193, 60, 9
 END
 
 IDD_REPLACEMENT DIALOGEX 0, 0, 260, 84

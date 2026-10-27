@@ -303,17 +303,20 @@ TEST_CASE("spoken_texts: a letter run and a long word cut into pieces go on from
     REQUIRE(said.size() == 2);
     CHECK(said[0] == L"aaa");   // the long-word rule sees what the letter rule left: three letters
     CHECK(said[1].empty());
-    std::wstring token;          // 250 letters, none repeated: the letter rule leaves it to the long-word rule
-    for (int i = 0; i < 250; ++i) token += i % 2 ? L'y' : L'x';
+    // 210 letters, none repeated (the letter rule leaves it to the long-word rule): the 10 after the cut are within the
+    // limit on their own and go only because the word goes on from the piece before (review fix, Task 14 m4).
+    std::wstring token;
+    for (int i = 0; i < 210; ++i) token += i % 2 ? L'y' : L'x';
     const std::wstring ok_token = L"ok " + token + L" done";
     const auto cut = build_steps({text_item(ok_token.c_str(), 0)}, 200);
-    REQUIRE(cut.size() == 3);   // "ok" (cut at the space), 200 letters, then 50 letters and " done" (a hard cut)
+    REQUIRE(cut.size() == 3);   // "ok" (cut at the space), 200 letters, then 10 letters and " done" (a hard cut)
     CHECK(cut[2].src_offset == cut[1].src_offset + cut[1].src_length);
+    CHECK(cut[2].text == token.substr(200) + L" done");
     const auto cut_said = spoken_texts(cut, TextRules{}, true);
     REQUIRE(cut_said.size() == 3);
     CHECK(cut_said[0] == L"ok");
     CHECK(cut_said[1].empty());
-    CHECK(cut_said[2] == L" done");   // its last 50 letters go too; the space after them stays ("ok" + " done")
+    CHECK(cut_said[2] == L" done");   // its last 10 letters go too; the space after them stays ("ok" + " done")
     TextRules words_only;
     words_only.repeated_letters = false;
     const std::wstring ok_letters = L"ok " + letters;
@@ -323,6 +326,11 @@ TEST_CASE("spoken_texts: a letter run and a long word cut into pieces go on from
     CHECK(long_said[0] == L"ok");   // a 300-letter word: skipped in both pieces
     CHECK(long_said[1].empty());
     CHECK(long_said[2].empty());
+    const std::wstring ok_210 = L"ok " + std::wstring(210, L'a') + L" ok";
+    const auto tail = build_steps({text_item(ok_210.c_str(), 0)}, 200);
+    REQUIRE(tail.size() == 3);
+    const auto tail_said = spoken_texts(tail, words_only, true);
+    CHECK(tail_said[2] == L" ok");   // ten a's after the cut: skipped only through the carry
     // A silence between: each run starts afresh.
     const auto broken = build_steps({text_item(L"aaaa", 0), silence_item(100), text_item(L"aaaa", 4)}, 200);
     REQUIRE(broken.size() == 3);

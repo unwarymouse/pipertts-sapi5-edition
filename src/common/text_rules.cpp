@@ -347,12 +347,14 @@ constexpr CodeRange kUnspacedScripts[] = {
     {0x3040, 0x309F},     // Hiragana
     {0x30A0, 0x30FF},     // Katakana
     {0x3100, 0x312F},     // Bopomofo
+    {0x31A0, 0x31BF},     // Bopomofo Extended
     {0x31F0, 0x31FF},     // Katakana Phonetic Extensions
     {0x3400, 0x4DBF},     // CJK Unified Ideographs Extension A
     {0x4E00, 0x9FFF},     // CJK Unified Ideographs
     {0xF900, 0xFAFF},     // CJK Compatibility Ideographs
     {0xFF65, 0xFF9F},     // halfwidth Katakana
-    {0x20000, 0x3134F},   // the supplementary ideographs: CJK Extensions B to G and the compatibility supplement
+    {0x1B000, 0x1B16F},   // the kana supplements: Kana Supplement, Kana Extended-A, Small Kana Extension
+    {0x20000, 0x3FFFF},   // planes 2 and 3, all ideographs: CJK Extensions B to H and later, the compatibility supplement
 };
 constexpr char32_t kZeroWidthNonJoiner = 0x200C, kZeroWidthJoiner = 0x200D;
 constexpr char32_t kFirstCombiningMark = 0x0300;   // Combining Diacritical Marks: no mark comes before them
@@ -446,6 +448,20 @@ char32_t fold_case(char32_t cp) {
     return c;
 }
 
+// Where the word (a run of letters and digits, as skip_long_words counts them) that starts at t[i] ends when it holds a
+// digit; i when it holds none. The letter rule leaves such a word whole.
+size_t end_of_word_with_digit(std::wstring_view t, size_t i) {
+    bool digit = false;
+    size_t end = i;
+    while (end < t.size()) {
+        const Character c = character_at(t, end);
+        if (c.kind != CharClass::Letter && c.kind != CharClass::Digit) break;
+        digit = digit || c.kind == CharClass::Digit;
+        end = c.end;
+    }
+    return digit ? end : i;
+}
+
 } // namespace
 
 const std::vector<std::wstring>& default_censor_words() {
@@ -511,7 +527,7 @@ std::wstring rewrite_numbers(std::wstring_view text) {
     return out;
 }
 
-std::wstring rewrite_links(std::wstring_view text, LinkMode mode) {
+std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_site_label) {
     if (mode == LinkMode::Full) return std::wstring(text);
     std::wstring out;
     size_t copied = 0;
@@ -529,8 +545,10 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode) {
         }
         out.append(text.substr(copied, keep - copied));
         if (mode == LinkMode::Site) {
+            // A name the long-word rule would cut ("link to  dot com") is no name: "link", as when no host is found.
             const std::wstring site = site_name(link.host);
-            out += site.empty() ? std::wstring(L"link") : L"link to " + site;
+            const bool whole = max_site_label == 0 || skip_long_words(site, max_site_label) == site;
+            out += site.empty() || !whole ? std::wstring(L"link") : L"link to " + site;
         } else if (mode == LinkMode::Link) {
             out += L"link";
         }
@@ -559,13 +577,18 @@ std::wstring trim_letter_runs(std::wstring_view text, size_t keep, RunState* run
     out.reserve(text.size());
     char32_t letter = run ? run->letter : 0;   // the run so far (one the text goes on with): its letter, case-folded,
     size_t letters = run ? run->letters : 0;   // and its length, this one included
+    bool in_word = false;                      // the character before is a letter or digit of a word
+    size_t whole_until = 0;                    // text[..., whole_until) is a word that holds a digit: left whole
     for (size_t i = 0; i < text.size();) {
         const Character c = character_at(text, i);
-        if (c.kind == CharClass::Letter || c.kind == CharClass::Unspaced) {
+        const bool word = c.kind == CharClass::Letter || c.kind == CharClass::Digit;
+        if (word && !in_word) whole_until = end_of_word_with_digit(text, i);   // each word is looked through once more
+        in_word = word;
+        if (i >= whole_until && (c.kind == CharClass::Letter || c.kind == CharClass::Unspaced)) {
             const char32_t folded = fold_case(c.first);
             letters = folded == letter ? letters + 1 : 1;
             letter = folded;
-        } else {
+        } else {   // no letter, or one of a word with a digit: no run
             letter = 0;
             letters = 0;
         }
@@ -620,7 +643,7 @@ std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring
 }
 
 std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run) {
-    std::wstring said = rewrite_links(text, rules.links);
+    std::wstring said = rewrite_links(text, rules.links, rules.long_words ? rules.long_word_limit : 0);
     if (rules.symbols) said = trim_symbol_runs(said, 3, run);
     else if (run) run->symbols = 0;
     if (rules.repeated_letters) {
