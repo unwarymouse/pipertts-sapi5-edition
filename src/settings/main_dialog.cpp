@@ -866,11 +866,11 @@ void check_symbols_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog
 // The Speech text page's 1.2 rows (spec 3.4a), in windows opened on no stored settings (as check_symbols_box). On a
 // lexicon file that says "repeated_letters": false, "long_words": false, "long_word_limit": 35 both boxes show unticked
 // and the limit 35, disabled with its spin and labels. The rows lie inside the page; the two boxes and the limit are
-// named for screen readers (the limit by the static before it); their access keys (the label's for the limit) are used
-// by no other control of the page or of the window around the tabs; the spin is the limit's buddy, at its right edge
-// before the unit, and runs 10..100. Ticking Skip long words enables the limit, its spin and labels and Apply, and the
-// label's key leads to the limit; 500 typed and applied is written and shown as 100; unticking disables them again. A
-// window on a 1.1 file, without the keys, shows both boxes ticked and the limit 20.
+// named for screen readers (the limit with its unit, "longer than (characters):"); their access keys (the label's for
+// the limit) are used by no other control of the page or of the window around the tabs; the spin is the limit's buddy,
+// at its right edge before the unit, and runs 10..100. Ticking Skip long words enables the limit, its spin and labels
+// and Apply, and the label's key leads to the limit; 500 typed and applied is written and shown as 100; unticking
+// disables them again. A window on a 1.1 file, without the keys, shows both boxes ticked and the limit 20.
 void check_filter_boxes(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
     delete_user_settings(ctx.settings_key.c_str());
     TextRules off;
@@ -922,7 +922,8 @@ void check_filter_boxes(HINSTANCE instance, const DialogContext& ctx, SelfTestLo
         bottom = std::max(bottom, r.bottom);
     }
     const std::wstring names[] = {msaa_name(letters, CHILDID_SELF), msaa_name(long_words, CHILDID_SELF), msaa_name(limit, CHILDID_SELF)};
-    const bool named = names[0] == L"Shorten runs of the same letter to three" && names[1] == L"Skip long words" && names[2] == L"longer than:";
+    const bool named = names[0] == L"Shorten runs of the same letter to three" && names[1] == L"Skip long words" &&
+                       names[2] == L"longer than (characters):";
     const wchar_t keys[] = {access_key(letters), access_key(long_words), access_key(label)};
     const bool own_keys = std::all_of(std::begin(keys), std::end(keys), [&](wchar_t key) { return key != 0 && controls_with_key(dlg, page, key) == 1; });
     INT low = 0, high = 0;

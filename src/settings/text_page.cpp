@@ -201,12 +201,15 @@ void TextPage::init_controls() {
     for (const wchar_t* name : kLinkNames) ComboBox_AddString(links, name);
     // The check box in front of this box is no static label, so the box gets its name for screen readers here.
     set_accessible_name(item(IDC_CENSOR_WORD), L"Replace swear words with");
-    // The long-word limit (named by the static before it) takes three digits; its spin button takes it as its buddy,
-    // which puts the spin at the box's right edge (UDS_ALIGNRIGHT), and keeps to 10..100.
+    // The long-word limit takes three digits; its spin button takes it as its buddy, which puts the spin at the box's
+    // right edge (UDS_ALIGNRIGHT), and keeps to 10..100. Its name for screen readers carries the unit, which the static
+    // before it ("longer than:") would leave out and the static after it ("characters") cannot give.
+    const HWND limit = item(IDC_LONG_WORD_LIMIT);
     const HWND spin = item(IDC_LONG_WORD_SPIN);
-    SendMessageW(spin, UDM_SETBUDDY, reinterpret_cast<WPARAM>(item(IDC_LONG_WORD_LIMIT)), 0);
+    SendMessageW(spin, UDM_SETBUDDY, reinterpret_cast<WPARAM>(limit), 0);
     SendMessageW(spin, UDM_SETRANGE32, kMinLongWordLimit, kMaxLongWordLimit);
-    Edit_LimitText(item(IDC_LONG_WORD_LIMIT), 3);
+    Edit_LimitText(limit, 3);
+    set_accessible_name(limit, L"longer than (characters):");
 }
 
 void TextPage::load(std::vector<std::wstring>& problems) {

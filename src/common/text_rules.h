@@ -104,12 +104,15 @@ std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3, RunState*
 std::wstring trim_letter_runs(std::wstring_view text, size_t keep = 3, RunState* run = nullptr);
 // Spec 3.4a long words: a word, a maximal run of letters and digits (characters and classes as in trim_letter_runs: a
 // letter with its marks counts once; whitespace, symbols, hyphens, apostrophes and underscores end it), of more than
-// `limit` characters is removed with one adjacent whitespace character (the one before it, else the one after; the
-// same rule as LinkMode::Skip): "my key is laksjdhasd090a980sadasda ok" -> "my key is ok". `run`, when given: its
-// `word` is the length of the word the text goes on with (0: none), whose characters here count on from it, and comes
-// back as the length of the word the text ends in (0 when it ends in anything but a letter or digit). A word that goes
-// on past the end of the text is judged on what it has so far: a later text that takes it past the limit loses the
-// rest, while the part already given back stays.
+// `limit` characters is removed, the word alone: the whitespace around it stays, so its neighbours never run together
+// (two spaces are nothing to the voice): "my key is laksjdhasd090a980sadasda ok" -> "my key is  ok". A letter of a
+// script that writes no spaces between words (CJK ideographs, kana, bopomofo, Thai, Lao, Khmer, Myanmar, Tibetan) is a
+// word of its own and never skipped, so a Chinese clause stays whole while a long Latin token glued to it still goes;
+// Hangul is a letter like any other (Korean writes spaces). `run`, when given: its `word` is the length of the word the
+// text goes on with (0: none), whose characters here count on from it, and comes back as the length of the word the
+// text ends in (0 when it ends in anything but a letter or digit). A word that goes on past the end of the text is
+// judged on what it has so far: a later text that takes it past the limit loses the rest, while the part already given
+// back stays.
 std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run = nullptr);
 // One left-to-right pass over the text: at each position the first rule (longest `from` first, equal lengths in list
 // order) whose `from` matches there, compared on CharUpperBuffW copies, is replaced by its `to` as written, and the

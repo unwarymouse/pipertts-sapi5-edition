@@ -318,11 +318,11 @@ TEST_CASE("runs of the same letter longer than three are cut to three") {
     CHECK(run.letter == U'b'); CHECK(run.letters == 1);
     RunState end; CHECK(trim_letter_runs(L"xyzzzz", 3, &end) == L"xyzzz"); CHECK(end.letter == U'z'); CHECK(end.letters == 4);
 }
-TEST_CASE("words longer than the limit are skipped with one adjacent space") {
-    CHECK(skip_long_words(L"my key is laksjdhasd090a980sadasda ok", 20) == L"my key is ok");
+TEST_CASE("words longer than the limit are skipped; the whitespace around them stays") {
+    CHECK(skip_long_words(L"my key is laksjdhasd090a980sadasda ok", 20) == L"my key is  ok");   // two spaces: nothing to the voice
     CHECK(skip_long_words(L"laksjdhasd090a980sadasda", 20).empty());
-    CHECK(skip_long_words(L"see laksjdhasd090a980sadasda.", 20) == L"see.");
-    CHECK(skip_long_words(L"antidisestablishmentarianism is long", 20) == L"is long");
+    CHECK(skip_long_words(L"see laksjdhasd090a980sadasda.", 20) == L"see .");
+    CHECK(skip_long_words(L"antidisestablishmentarianism is long", 20) == L" is long");
     CHECK(skip_long_words(L"antidisestablishmentarianism is long", 30) == L"antidisestablishmentarianism is long");
     CHECK(skip_long_words(L"abcdefghijklmnopqrst", 20) == L"abcdefghijklmnopqrst");       // exactly the limit stays
     CHECK(skip_long_words(L"abcdefghijklmnopqrstu", 20).empty());                          // one more goes
@@ -332,18 +332,18 @@ TEST_CASE("words longer than the limit are skipped with one adjacent space") {
     CHECK(skip_long_words(ten, 10) == ten);                                                   // extenders count once: ten stays
     CHECK(skip_long_words(ten + L"e\u0301", 10).empty());                                // eleven goes
     RunState run; run.word = 200;
-    CHECK(skip_long_words(L"abc def", 20, &run) == L"def"); CHECK(run.word == 3);
+    CHECK(skip_long_words(L"abc def", 20, &run) == L" def"); CHECK(run.word == 3);
 }
 TEST_CASE("apply_text_rules: the 1.2 rules in order, their flags and defaults") {
     TextRules rules;                                                       // defaults: both on, limit 20
     CHECK(rules.repeated_letters); CHECK(rules.long_words); CHECK(rules.long_word_limit == 20);
-    CHECK(apply_text_rules(L"Hellooooo!!!!!! my key is laksjdhasd090a980sadasda ok", rules, true) == L"Hellooo!!! my key is ok");
+    CHECK(apply_text_rules(L"Hellooooo!!!!!! my key is laksjdhasd090a980sadasda ok", rules, true) == L"Hellooo!!! my key is  ok");
     rules.replacements = {{L"antidisestablishmentarianism", L"the long word", true}};
     CHECK(apply_text_rules(L"antidisestablishmentarianism", rules, true) == L"the long word");   // replacements run first
     rules.repeated_letters = false; rules.long_words = false;
     CHECK(apply_text_rules(L"wwww laksjdhasd090a980sadasda", rules, true) == L"wwww laksjdhasd090a980sadasda");
     rules.long_words = true; rules.long_word_limit = 10;
-    CHECK(apply_text_rules(L"extraordinary things", rules, true) == L"things");
+    CHECK(apply_text_rules(L"extraordinary things", rules, true) == L" things");
 }
 
 // The decisions taken where the brief left the 1.2 rules open (Task 14): which characters are letters, how case and
@@ -376,19 +376,19 @@ TEST_CASE("repeated letters: other scripts, case, what ends a run, the edges and
     CHECK(trim_letter_runs(L"", 3, &run).empty());
     CHECK(run.letter == U'q'); CHECK(run.letters == 3);                                         // an empty text goes on with the run
 }
-TEST_CASE("long words: what ends a word, which space goes, letters beyond U+FFFF and the carried length") {
+TEST_CASE("long words: what ends a word, the whitespace stays, letters beyond U+FFFF and the carried length") {
     CHECK(skip_long_words(L"state-of-the-art, don't, snake_case_and_more", 10) == L"state-of-the-art, don't, snake_case_and_more");   // hyphens, apostrophes, underscores
-    CHECK(skip_long_words(L"a\tbbbbbbbbbbbbbbbbbbbbbbbbb\nc", 20) == L"a\nc");                  // any whitespace: the tab before it goes
-    CHECK(skip_long_words(L"x aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbb y", 20) == L"x y");   // each takes the space before it
-    CHECK(skip_long_words(L"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbb", 20).empty());       // the first the space after it, the second none
-    CHECK(skip_long_words(L"key: aaaaaaaaaaaaaaaaaaaaaaaaa, ok (bbbbbbbbbbbbbbbbbbbbbbbbb)", 20) == L"key:, ok ()");   // punctuation around it stays
+    CHECK(skip_long_words(L"a\tbbbbbbbbbbbbbbbbbbbbbbbbb\nc", 20) == L"a\t\nc");                // any whitespace stays
+    CHECK(skip_long_words(L"x aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbb y", 20) == L"x   y");
+    CHECK(skip_long_words(L"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbb", 20) == L" ");
+    CHECK(skip_long_words(L"key: aaaaaaaaaaaaaaaaaaaaaaaaa, ok (bbbbbbbbbbbbbbbbbbbbbbbbb)", 20) == L"key: , ok ()");   // punctuation around it stays
     CHECK(skip_long_words(L"a\U0001F600bbbbbbbbbbbbbbbbbbbbbbbbb\U0001F600c", 20) == L"a\U0001F600\U0001F600c");     // symbols end a word too
     CHECK(skip_long_words(L"\U0001D400\U0001D401\U0001D402\U0001D403\U0001D404\U0001D405\U0001D406\U0001D407\U0001D408\U0001D409\U0001D40A ok", 10) ==
-          L"ok");                                                                                 // eleven letters beyond U+FFFF, each a surrogate pair
+          L" ok");                                                                                // eleven letters beyond U+FFFF, each a surrogate pair
     CHECK(skip_long_words(L"", 20).empty());
     RunState run;
     run.word = 15; run.symbols = 2; run.letter = U'x'; run.letters = 1;
-    CHECK(skip_long_words(L"abcdef ghi", 20, &run) == L"ghi");                                  // 15 before it and 6 here: the space after goes
+    CHECK(skip_long_words(L"abcdef ghi", 20, &run) == L" ghi");                                 // 15 before it and 6 here: 21
     CHECK(run.word == 3);
     CHECK(run.symbols == 2); CHECK(run.letter == U'x'); CHECK(run.letters == 1);                // the other rules' parts are left alone
     run.word = 15;
@@ -415,6 +415,43 @@ TEST_CASE("apply_text_rules: the 1.2 parts of the carried state, a rule that is 
     run.letter = U'z'; run.letters = 9; run.word = 99; run.symbols = 9;
     CHECK(apply_text_rules(L"zzzz", rules, true, &run) == L"zzzz");        // both off: nothing is cut and their parts are cleared
     CHECK(run.letter == 0); CHECK(run.letters == 0); CHECK(run.word == 0); CHECK(run.symbols == 0);
-    CHECK(apply_text_rules(L"call 1234567890123456789012 now", TextRules{}, true) == L"call now");   // skipped, not read digit by digit
+    CHECK(apply_text_rules(L"call 1234567890123456789012 now", TextRules{}, true) == L"call  now");   // skipped, not read digit by digit
     CHECK(apply_text_rules(L"call 12345 now", TextRules{}, true) == L"call one two three four five now");
+    // No neighbours run together: the whitespace around a skipped word stays, also after a sign or in a link read in full.
+    CHECK(apply_text_rules(L"call +1234567890123456789012345 now", TextRules{}, true) == L"call + now");
+    TextRules full;
+    full.links = LinkMode::Full;
+    CHECK(apply_text_rules(L"https://example.com/abcdefghijklmnopqrstuvwxyz ok", full, true) == L"https://example.com/ ok");
+}
+
+// Scripts that write no spaces between words (spec 3.4a, decided after Task 14): each of their letters is a word of its
+// own for the long-word rule, so a clause is never skipped, while a long Latin token glued to it still is. The letter rule
+// is not affected: a run of one ideograph is cut to three as before.
+TEST_CASE("long words: Chinese, Japanese and Thai text stays whole; the letter rule still cuts their runs") {
+    const std::wstring chinese = L"\u6211\u4eca\u5929\u53bb\u5546\u5e97\u4e70\u4e86\u5f88\u591a\u4e1c"
+                                 L"\u897f\u56e0\u4e3a\u660e\u5929\u662f\u6211\u5988\u5988\u7684\u751f";
+    REQUIRE(chinese.size() == 22);   // one clause of 22 ideographs, no punctuation
+    CHECK(skip_long_words(chinese, 20) == chinese);
+    CHECK(apply_text_rules(chinese, TextRules{}, false) == chinese);
+    const std::wstring thai = L"\u0e1c\u0e21\u0e0a\u0e2d\u0e1a\u0e01\u0e34\u0e19\u0e02\u0e49\u0e32"
+                              L"\u0e27\u0e1c\u0e31\u0e14\u0e01\u0e31\u0e1a\u0e44\u0e02\u0e48\u0e14"
+                              L"\u0e32\u0e27\u0e17\u0e38\u0e01\u0e27\u0e31\u0e19";   // "I like fried rice with a fried egg every day"
+    CHECK(skip_long_words(thai, 20) == thai);
+    CHECK(apply_text_rules(thai, TextRules{}, false) == thai);
+    const std::wstring japanese = L"\u4eca\u65e5\u306f\u3068\u3066\u3082\u826f\u3044\u5929\u6c17\u3067"
+                                  L"\u3059\u3057\u30b3\u30fc\u30d2\u30fc\u30b7\u30e7\u30c3\u30d7\u3078";
+    CHECK(skip_long_words(japanese, 20) == japanese);   // kanji, hiragana and katakana
+    CHECK(skip_long_words(L"abcdefghijklmnopqrstuvwxy" + chinese, 20) == chinese);           // a 25-letter Latin token glued to it still goes
+    CHECK(skip_long_words(L"\u6211\u7528laksjdhasd090a980sadasda\u6211", 20) == L"\u6211\u7528\u6211");
+    const std::wstring hangul(21, L'\uac00');                                               // Korean writes spaces: a normal letter script
+    CHECK(skip_long_words(hangul + L" ok", 20) == L" ok");
+    CHECK(skip_long_words(L"\u0e51\u0e52\u0e53\u0e54\u0e55\u0e51\u0e52\u0e53\u0e54\u0e55"
+                          L"\u0e51\u0e52\u0e53\u0e54\u0e55\u0e51\u0e52\u0e53\u0e54\u0e55\u0e51", 20).empty());   // Thai digits stay digits
+    CHECK(trim_letter_runs(L"\u54c8\u54c8\u54c8\u54c8\u54c8") == L"\u54c8\u54c8\u54c8");   // one ideograph five times: three
+    CHECK(trim_letter_runs(L"\u3059\u3054\u30fc\u30fc\u30fc\u30fc\u3044") == L"\u3059\u3054\u30fc\u30fc\u30fc\u3044");   // a drawn-out kana vowel
+    CHECK(trim_letter_runs(L"\u0e51\u0e51\u0e51\u0e51") == L"\u0e51\u0e51\u0e51\u0e51");   // Thai digits keep their place value
+    RunState run;
+    run.word = 18;
+    CHECK(skip_long_words(L"abc\u6211", 20, &run) == L"\u6211");                     // the carried word ends at the ideograph: 21, skipped
+    CHECK(run.word == 0);                                                                      // and the text ends in no word
 }

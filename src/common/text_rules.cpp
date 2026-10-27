@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cwchar>
 #include <iterator>
+#include <span>
 #include "text_split.h"
 
 namespace piper_sapi {
@@ -335,6 +336,24 @@ constexpr CodeRange kVariationSelectors17To256{0xE0100, 0xE01EF};
 // Miscellaneous Symbols and Arrows, where the newer emoji such as U+2705 and U+274C live, and Supplemental
 // Punctuation); anywhere else it is a letter of a script or an addition newer than the table.
 constexpr CodeRange kSymbolBlocks[] = {{0x2000, 0x2BFF}, {0x2E00, 0x2E7F}};
+// The scripts that write no spaces between words: a letter of theirs is a word of its own to the long-word rule, so a
+// clause of Chinese, Japanese or Thai is never one long word. Hangul is not among them: Korean writes spaces.
+constexpr CodeRange kUnspacedScripts[] = {
+    {0x0E00, 0x0E7F},     // Thai
+    {0x0E80, 0x0EFF},     // Lao
+    {0x0F00, 0x0FFF},     // Tibetan
+    {0x1000, 0x109F},     // Myanmar
+    {0x1780, 0x17FF},     // Khmer
+    {0x3040, 0x309F},     // Hiragana
+    {0x30A0, 0x30FF},     // Katakana
+    {0x3100, 0x312F},     // Bopomofo
+    {0x31F0, 0x31FF},     // Katakana Phonetic Extensions
+    {0x3400, 0x4DBF},     // CJK Unified Ideographs Extension A
+    {0x4E00, 0x9FFF},     // CJK Unified Ideographs
+    {0xF900, 0xFAFF},     // CJK Compatibility Ideographs
+    {0xFF65, 0xFF9F},     // halfwidth Katakana
+    {0x20000, 0x3134F},   // the supplementary ideographs: CJK Extensions B to G and the compatibility supplement
+};
 constexpr char32_t kZeroWidthNonJoiner = 0x200C, kZeroWidthJoiner = 0x200D;
 constexpr char32_t kFirstCombiningMark = 0x0300;   // Combining Diacritical Marks: no mark comes before them
 
@@ -348,28 +367,34 @@ char32_t code_point_at(std::wstring_view t, size_t i, size_t& length) {
     return t[i];
 }
 
-// What a character is, by its first code point (text_rules.h). A sign glued to a number (sign_of_number) is none of the
-// others: it ends a symbol run, a letter run and a word, and no rule drops it.
-enum class CharClass { Space, Letter, Digit, Symbol, Sign };
+// What a character is, by its first code point (text_rules.h). Unspaced: a letter of a script that writes no spaces
+// between words (kUnspacedScripts), a letter to the letter rule and a word of its own to the long-word rule. A sign glued
+// to a number (sign_of_number) is none of the others: it ends a symbol run, a letter run and a word, and no rule drops
+// it.
+enum class CharClass { Space, Letter, Unspaced, Digit, Symbol, Sign };
+
+bool in_ranges(char32_t cp, std::span<const CodeRange> ranges) {
+    return std::any_of(ranges.begin(), ranges.end(), [cp](const CodeRange& r) { return r.holds(cp); });
+}
 
 // The class of a code point: whitespace (is_text_space), a digit (C1_DIGIT), a letter (C1_ALPHA), else a symbol; ASCII
 // without the call. GetStringTypeW classes UTF-16 units, so beyond U+FFFF (every surrogate is just C1_DEFINED) only the
 // emoji and pictograph blocks are symbols and the mathematical digits digits; the rest are letters. In the BMP, a code
 // point newer than Windows' table (CT_CTYPE1 gives it no class at all) is a symbol only in the punctuation and symbol
-// blocks, else a letter.
+// blocks, else a letter. A letter in kUnspacedScripts is Unspaced; the digits and punctuation of those scripts keep
+// their classes.
 CharClass class_of(char32_t cp) {
-    if (cp > 0xFFFF)
-        return kEmojiBlocks.holds(cp) ? CharClass::Symbol : kMathematicalDigits.holds(cp) ? CharClass::Digit : CharClass::Letter;
+    const auto letter = [cp] { return in_ranges(cp, kUnspacedScripts) ? CharClass::Unspaced : CharClass::Letter; };
+    if (cp > 0xFFFF) return kEmojiBlocks.holds(cp) ? CharClass::Symbol : kMathematicalDigits.holds(cp) ? CharClass::Digit : letter();
     const auto c = static_cast<wchar_t>(cp);
     if (is_text_space(c)) return CharClass::Space;
     if (c < 0x80) return is_ascii_digit(c) ? CharClass::Digit : is_ascii_letter(c) ? CharClass::Letter : CharClass::Symbol;
     WORD type = 0;
     if (!GetStringTypeW(CT_CTYPE1, &c, 1, &type)) return CharClass::Symbol;
     if (type & C1_DIGIT) return CharClass::Digit;
-    if (type & C1_ALPHA) return CharClass::Letter;
+    if (type & C1_ALPHA) return letter();
     if (type != 0) return CharClass::Symbol;
-    const bool symbol_block = std::any_of(std::begin(kSymbolBlocks), std::end(kSymbolBlocks), [cp](const CodeRange& r) { return r.holds(cp); });
-    return symbol_block ? CharClass::Symbol : CharClass::Letter;
+    return in_ranges(cp, kSymbolBlocks) ? CharClass::Symbol : letter();
 }
 
 // What belongs to the character before it: a combining mark (is_combining_mark), ZWNJ, ZWJ, an emoji skin tone, a tag
@@ -536,7 +561,7 @@ std::wstring trim_letter_runs(std::wstring_view text, size_t keep, RunState* run
     size_t letters = run ? run->letters : 0;   // and its length, this one included
     for (size_t i = 0; i < text.size();) {
         const Character c = character_at(text, i);
-        if (c.kind == CharClass::Letter) {
+        if (c.kind == CharClass::Letter || c.kind == CharClass::Unspaced) {
             const char32_t folded = fold_case(c.first);
             letters = folded == letter ? letters + 1 : 1;
             letter = folded;
@@ -560,18 +585,13 @@ std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run
     size_t copied = 0;                   // text[copied, ...) is not in out yet
     size_t word = run ? run->word : 0;   // the word's characters so far (one the text goes on with), this one included
     size_t start = 0;                    // where the word's characters in this text begin
-    // The word text[start, end) goes, with one adjacent whitespace character: the one before, else the one after.
-    const auto skip = [&](size_t end) {
-        size_t keep = start;             // text[copied, keep) goes out before it
-        size_t resume = end;
-        if (start > copied && is_text_space(text[start - 1])) --keep;
-        else if (end < text.size() && is_text_space(text[end])) ++resume;
-        out.append(text.substr(copied, keep - copied));
-        copied = resume;
+    const auto skip = [&](size_t end) {  // the word text[start, end) goes; the whitespace around it stays
+        out.append(text.substr(copied, start - copied));
+        copied = end;
     };
     for (size_t i = 0; i < text.size();) {
         const Character c = character_at(text, i);
-        if (c.kind == CharClass::Letter || c.kind == CharClass::Digit) {
+        if (c.kind == CharClass::Letter || c.kind == CharClass::Digit) {   // an Unspaced letter is a word of its own: it ends one
             if (word++ == 0) start = i;
         } else {
             if (word > limit && i > start) skip(i);   // i == start: the word ended where the text starts

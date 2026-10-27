@@ -313,7 +313,7 @@ TEST_CASE("spoken_texts: a letter run and a long word cut into pieces go on from
     REQUIRE(cut_said.size() == 3);
     CHECK(cut_said[0] == L"ok");
     CHECK(cut_said[1].empty());
-    CHECK(cut_said[2] == L"done");   // its last 50 letters go too, with the space after them
+    CHECK(cut_said[2] == L" done");   // its last 50 letters go too; the space after them stays ("ok" + " done")
     TextRules words_only;
     words_only.repeated_letters = false;
     const std::wstring ok_letters = L"ok " + letters;
