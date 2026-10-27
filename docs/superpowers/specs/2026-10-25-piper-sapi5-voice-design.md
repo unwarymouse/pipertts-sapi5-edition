@@ -472,16 +472,27 @@ the settings window and re-read by the engine when its modification time changes
   `"long_word_limit": 20`, 10 to 100; check box "Skip long words" and the number box "longer than … characters"
   on the Speech text tab, the number box enabled only while the box is ticked): a word, i.e. a maximal run
   of letters and digits (each with its extenders; no whitespace or other character inside), of more
-  characters than the limit is removed together with one adjacent whitespace character (the one before it,
-  else the one after), as "Skip links" removes a link: `my key is laksjdhasd090a980sadasda ok` → `my key is
-  ok`. Exactly the limit stays; hyphens, apostrophes and underscores split words, so `state-of-the-art`
+  characters than the limit is removed; the whitespace around it stays, since two spaces are nothing to the
+  voice and removing one could glue neighbours (`call +… now` must not become `call +now`): `my key is
+  laksjdhasd090a980sadasda ok` → `my key is  ok`. Exactly the limit stays; hyphens, apostrophes and underscores split words, so `state-of-the-art`
   is untouched; `antidisestablishmentarianism` (28) is skipped at 20, so users of languages with long
   compounds raise the limit or untick the box. Applied after the replacements and the swear filter, so a
   replacement whose "Instead of" is a long word still rescues it (its "Say" text is spoken), and before
   the number rule (a digit run longer than the limit is skipped, not read digit by digit). A piece left
-  empty is silent, as with skipped links. Both 1.2 rules continue across the splitter's hard cuts like the
-  symbol rule: the carried state holds the symbol run, the current letter with its run, and the current
-  word's length, so a 300-letter run gives three letters once and a token cut in two stays skipped.
+  empty is silent, as with skipped links. Scripts that write no spaces between words (Han, Hiragana,
+  Katakana, Bopomofo, Thai, Lao, Khmer, Myanmar, Tibetan) never form a long word: each of their characters
+  is a word of its own, so a Chinese clause is left whole (decided 2026-10-26 after Task 14 found a
+  22-character clause skipped); Hangul writes spaces and stays a normal letter script. Both 1.2 rules
+  continue across the splitter's hard cuts like the symbol rule: the carried state holds the symbol run, the
+  current letter with its run, and the current word's length, so a 300-letter run gives three letters once
+  and a token cut in two stays skipped. Known and accepted: a replacement or swear word written with four
+  or more of the same letter in a row cannot match while the letter rule is on; a replacement whose "Say"
+  text is one word over the limit is skipped like any other; a word that the splitter cuts in two with its
+  first part within the limit has that part spoken (rare: only tokens over 200 characters are cut);
+  letters are compared by their first code point, so an `e` with a separate combining accent joins a run
+  of plain `e`s; German compounds and long camelCase identifiers over the limit are skipped by design (raise
+  the limit, untick the box, or add a replacement). The limit box is named "longer than (characters):" for
+  screen readers.
 - **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
