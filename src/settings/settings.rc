@@ -94,17 +94,23 @@ STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT "&Replacements (say the second instead of the first):", -1, 6, 4, 300, 9
-    CONTROL "", IDC_REPL_LIST, WC_LISTVIEW, LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 6, 14, 388, 90
-    PUSHBUTTON "&Add...", IDC_REPL_ADD, 6, 108, 50, 14
-    PUSHBUTTON "&Edit...", IDC_REPL_EDIT, 60, 108, 50, 14
-    PUSHBUTTON "Re&move", IDC_REPL_REMOVE, 114, 108, 50, 14
-    AUTOCHECKBOX "Replace s&wear words with:", IDC_CENSOR_ENABLE, 6, 132, 112, 10
-    EDITTEXT IDC_CENSOR_WORD, 120, 130, 80, 13, ES_AUTOHSCROLL
-    PUSHBUTTON "Edit word &list...", IDC_CENSOR_EDITLIST, 206, 129, 80, 14
-    LTEXT "Web l&inks:", IDC_LINKS_LABEL, 6, 152, 60, 9
-    COMBOBOX IDC_LINKS, 68, 150, 160, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX "Speak &numbers the Piper TTS way: 0 to 99 as words, three digits split (934 = nine thirty four), four or more digit by digit. English voices only.", IDC_NUMBERS, 6, 170, 388, 20, BS_MULTILINE
-    AUTOCHECKBOX "Shorten runs of &symbols to three characters", IDC_SYMBOLS, 6, 193, 388, 10
+    CONTROL "", IDC_REPL_LIST, WC_LISTVIEW, LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 6, 14, 388, 64
+    PUSHBUTTON "&Add...", IDC_REPL_ADD, 6, 82, 50, 14
+    PUSHBUTTON "&Edit...", IDC_REPL_EDIT, 60, 82, 50, 14
+    PUSHBUTTON "Re&move", IDC_REPL_REMOVE, 114, 82, 50, 14
+    AUTOCHECKBOX "Replace s&wear words with:", IDC_CENSOR_ENABLE, 6, 106, 112, 10
+    EDITTEXT IDC_CENSOR_WORD, 120, 104, 80, 13, ES_AUTOHSCROLL
+    PUSHBUTTON "Edit word &list...", IDC_CENSOR_EDITLIST, 206, 103, 80, 14
+    LTEXT "Web l&inks:", IDC_LINKS_LABEL, 6, 126, 60, 9
+    COMBOBOX IDC_LINKS, 68, 124, 160, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "Speak &numbers the Piper TTS way: 0 to 99 as words, three digits split (934 = nine thirty four), four or more digit by digit. English voices only.", IDC_NUMBERS, 6, 144, 388, 20, BS_MULTILINE
+    AUTOCHECKBOX "Shorten runs of &symbols to three characters", IDC_SYMBOLS, 6, 167, 388, 10
+    AUTOCHECKBOX "Shorten runs of the same letter to &three", IDC_LETTERS, 6, 180, 388, 10
+    AUTOCHECKBOX "Skip lon&g words", IDC_LONG_WORDS, 6, 193, 66, 10
+    LTEXT "longer t&han:", IDC_LONG_WORD_LABEL, 76, 193, 46, 9
+    EDITTEXT IDC_LONG_WORD_LIMIT, 124, 191, 30, 13, ES_NUMBER | ES_RIGHT
+    CONTROL "", IDC_LONG_WORD_SPIN, UPDOWN_CLASS, UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT | UDS_NOTHOUSANDS, 154, 191, 10, 13
+    LTEXT "characters", IDC_LONG_WORD_UNIT, 160, 193, 60, 9
 END
 
 IDD_REPLACEMENT DIALOGEX 0, 0, 260, 84

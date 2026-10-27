@@ -236,25 +236,26 @@ TEST_CASE("letters newer than Windows' character table are no symbols; the newer
 // The engine applies the rules piece by piece; a run longer than a piece is cut hard into several (spec 3.4a): the
 // run's length so far goes into the next piece's call and comes out of each (review fix, Task 13 I2).
 TEST_CASE("a symbol run goes on in the next text: its length goes in and comes out") {
-    size_t run = 3;
+    RunState run;
+    run.symbols = 3;
     CHECK(trim_symbol_runs(L"==== ok", 3, &run) == L" ok");   // the run had its three: all four go
-    CHECK(run == 0);                                         // the text ends in a letter
-    run = 1;
+    CHECK(run.symbols == 0);                                 // the text ends in a letter
+    run.symbols = 1;
     CHECK(trim_symbol_runs(L"=====", 3, &run) == L"==");
-    CHECK(run == 6);
-    run = 0;
+    CHECK(run.symbols == 6);
+    run.symbols = 0;
     CHECK(trim_symbol_runs(L"ab ", 3, &run) == L"ab ");
-    CHECK(run == 0);
+    CHECK(run.symbols == 0);
     CHECK(trim_symbol_runs(L"=====", 3, nullptr) == L"===");   // no run before it
     TextRules rules;
-    run = 3;
+    run.symbols = 3;
     CHECK(apply_text_rules(L"!!!! go", rules, true, &run) == L" go");   // apply_text_rules passes it through
-    CHECK(run == 0);
+    CHECK(run.symbols == 0);
     CHECK(apply_text_rules(L"go ====", rules, true, &run) == L"go ===");
-    CHECK(run == 4);
+    CHECK(run.symbols == 4);
     rules.symbols = false;
     CHECK(apply_text_rules(L"!!!!", rules, true, &run) == L"!!!!");    // the rule off: no run is counted
-    CHECK(run == 0);
+    CHECK(run.symbols == 0);
 }
 
 // A sign or currency glued to a digit ends a run before it and is kept, so a price after a dot leader keeps its sign
@@ -297,4 +298,123 @@ TEST_CASE("symbol runs at the edges: surrogates, keep 0, marks, joiners, flags, 
     CHECK(apply_text_rules(L"Go!!!! now", wow, true) == L"Go!!! now");   // four symbols in a row: never there while the rule is on
     wow.symbols = false;
     CHECK(apply_text_rules(L"Go!!!! now", wow, true) == L"Gowow now");
+}
+
+// Spec 3.4a repeated letters and long words (1.2, Task 14).
+TEST_CASE("runs of the same letter longer than three are cut to three") {
+    CHECK(trim_letter_runs(L"wwww") == L"www");
+    CHECK(trim_letter_runs(L"aaaaaaaaaaaaaaaaaaaaaaaaa") == L"aaa");
+    CHECK(trim_letter_runs(L"soooooo good") == L"sooo good");
+    CHECK(trim_letter_runs(L"Hellooooo!!!!!") == L"Hellooo!!!!!");      // symbols are the other rule's
+    CHECK(trim_letter_runs(L"AAAAAaaaa") == L"AAA");                     // case-insensitive, first three kept as written
+    CHECK(trim_letter_runs(L"Schifffahrt") == L"Schifffahrt");          // three is fine
+    CHECK(trim_letter_runs(L"1111111") == L"1111111");                  // digits keep their place value
+    CHECK(trim_letter_runs(L"\u00e9\u00e9\u00e9\u00e9\u00e9") == L"\u00e9\u00e9\u00e9");   // precomposed
+    CHECK(trim_letter_runs(L"e\u0301e\u0301e\u0301e\u0301e\u0301") == L"e\u0301e\u0301e\u0301");   // a letter with its mark is one character
+    CHECK(trim_letter_runs(L"aaaa bbbb") == L"aaa bbb");
+    CHECK(trim_letter_runs(L"").empty());
+    RunState run; run.letter = U'a'; run.letters = 3;
+    CHECK(trim_letter_runs(L"aab", 3, &run) == L"b");                   // continues the run: both a's are the 4th and 5th
+    CHECK(run.letter == U'b'); CHECK(run.letters == 1);
+    RunState end; CHECK(trim_letter_runs(L"xyzzzz", 3, &end) == L"xyzzz"); CHECK(end.letter == U'z'); CHECK(end.letters == 4);
+}
+TEST_CASE("words longer than the limit are skipped with one adjacent space") {
+    CHECK(skip_long_words(L"my key is laksjdhasd090a980sadasda ok", 20) == L"my key is ok");
+    CHECK(skip_long_words(L"laksjdhasd090a980sadasda", 20).empty());
+    CHECK(skip_long_words(L"see laksjdhasd090a980sadasda.", 20) == L"see.");
+    CHECK(skip_long_words(L"antidisestablishmentarianism is long", 20) == L"is long");
+    CHECK(skip_long_words(L"antidisestablishmentarianism is long", 30) == L"antidisestablishmentarianism is long");
+    CHECK(skip_long_words(L"abcdefghijklmnopqrst", 20) == L"abcdefghijklmnopqrst");       // exactly the limit stays
+    CHECK(skip_long_words(L"abcdefghijklmnopqrstu", 20).empty());                          // one more goes
+    CHECK(skip_long_words(L"a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q-r-s-t-u-v", 20) == L"a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q-r-s-t-u-v");   // hyphens split words
+    CHECK(skip_long_words(L"1234567890123456789012345", 20).empty());                      // digits count
+    const std::wstring ten(L"e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301");   // ten characters of two code units each
+    CHECK(skip_long_words(ten, 10) == ten);                                                   // extenders count once: ten stays
+    CHECK(skip_long_words(ten + L"e\u0301", 10).empty());                                // eleven goes
+    RunState run; run.word = 200;
+    CHECK(skip_long_words(L"abc def", 20, &run) == L"def"); CHECK(run.word == 3);
+}
+TEST_CASE("apply_text_rules: the 1.2 rules in order, their flags and defaults") {
+    TextRules rules;                                                       // defaults: both on, limit 20
+    CHECK(rules.repeated_letters); CHECK(rules.long_words); CHECK(rules.long_word_limit == 20);
+    CHECK(apply_text_rules(L"Hellooooo!!!!!! my key is laksjdhasd090a980sadasda ok", rules, true) == L"Hellooo!!! my key is ok");
+    rules.replacements = {{L"antidisestablishmentarianism", L"the long word", true}};
+    CHECK(apply_text_rules(L"antidisestablishmentarianism", rules, true) == L"the long word");   // replacements run first
+    rules.repeated_letters = false; rules.long_words = false;
+    CHECK(apply_text_rules(L"wwww laksjdhasd090a980sadasda", rules, true) == L"wwww laksjdhasd090a980sadasda");
+    rules.long_words = true; rules.long_word_limit = 10;
+    CHECK(apply_text_rules(L"extraordinary things", rules, true) == L"things");
+}
+
+// The decisions taken where the brief left the 1.2 rules open (Task 14): which characters are letters, how case and
+// marks compare, what ends a word, which space goes with it, and what each rule leaves in the carried state.
+TEST_CASE("repeated letters: other scripts, case, what ends a run, the edges and the carried run") {
+    CHECK(trim_letter_runs(L"\u54c8\u54c8\u54c8\u54c8\u54c8") == L"\u54c8\u54c8\u54c8");   // Chinese laughter: one ideograph five times
+    CHECK(trim_letter_runs(L"\u314b\u314b\u314b\u314b") == L"\u314b\u314b\u314b");   // Korean: the jamo khieukh
+    CHECK(trim_letter_runs(L"\u0e21\u0e32\u0e01\u0e01\u0e01\u0e01\u0e01") ==
+          L"\u0e21\u0e32\u0e01\u0e01\u0e01");                                  // Thai "maak" drawn out
+    CHECK(trim_letter_runs(L"\u039a\u03ba\u03ba\u03ba") == L"\u039a\u03ba\u03ba");   // Greek capital and small kappa: one letter
+    CHECK(trim_letter_runs(L"\U0001D428\U0001D428\U0001D428\U0001D428") == L"\U0001D428\U0001D428\U0001D428");   // mathematical bold o: letters beyond U+FFFF
+    CHECK(trim_letter_runs(L"\U0001D7CF\U0001D7CE\U0001D7CE\U0001D7CE\U0001D7CE") ==
+          L"\U0001D7CF\U0001D7CE\U0001D7CE\U0001D7CE\U0001D7CE");                                  // mathematical bold 10000: digits keep their zeros
+    CHECK(trim_letter_runs(L"\u0661\u0661\u0661\u0661") == L"\u0661\u0661\u0661\u0661");   // Arabic-Indic digits
+    CHECK(trim_letter_runs(L"Brrrrr!!! Zzzzz zzz") == L"Brrr!!! Zzz zzz");
+    CHECK(trim_letter_runs(L"aaa-aaaa aaa\u00a0aaaa zzz2zzzz") == L"aaa-aaa aaa\u00a0aaa zzz2zzz");   // a symbol, whitespace or a digit ends a run
+    CHECK(trim_letter_runs(L"aa\U0001F600aa") == L"aa\U0001F600aa");                          // so does an emoji
+    CHECK(trim_letter_runs(L"Mississippi bookkeeper") == L"Mississippi bookkeeper");
+    CHECK(trim_letter_runs(L"e\u0301eeee") == L"e\u0301ee");                            // first code points compared: e with a mark is an e
+    CHECK(trim_letter_runs(L"aaaa", 1) == L"a");
+    CHECK(trim_letter_runs(L"aaaa", 0).empty());
+    RunState run;
+    run.letter = U'a'; run.letters = 2; run.symbols = 7; run.word = 9;
+    CHECK(trim_letter_runs(L"AAA", 3, &run) == L"A");                                          // case-insensitive across texts too
+    CHECK(run.letter == U'a'); CHECK(run.letters == 5);
+    CHECK(run.symbols == 7); CHECK(run.word == 9);                                              // the other rules' parts are left alone
+    CHECK(trim_letter_runs(L"xy1", 3, &run) == L"xy1");
+    CHECK(run.letter == 0); CHECK(run.letters == 0);                                            // it ends in a digit: no run
+    run.letter = U'q'; run.letters = 3;
+    CHECK(trim_letter_runs(L"", 3, &run).empty());
+    CHECK(run.letter == U'q'); CHECK(run.letters == 3);                                         // an empty text goes on with the run
+}
+TEST_CASE("long words: what ends a word, which space goes, letters beyond U+FFFF and the carried length") {
+    CHECK(skip_long_words(L"state-of-the-art, don't, snake_case_and_more", 10) == L"state-of-the-art, don't, snake_case_and_more");   // hyphens, apostrophes, underscores
+    CHECK(skip_long_words(L"a\tbbbbbbbbbbbbbbbbbbbbbbbbb\nc", 20) == L"a\nc");                  // any whitespace: the tab before it goes
+    CHECK(skip_long_words(L"x aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbb y", 20) == L"x y");   // each takes the space before it
+    CHECK(skip_long_words(L"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbb", 20).empty());       // the first the space after it, the second none
+    CHECK(skip_long_words(L"key: aaaaaaaaaaaaaaaaaaaaaaaaa, ok (bbbbbbbbbbbbbbbbbbbbbbbbb)", 20) == L"key:, ok ()");   // punctuation around it stays
+    CHECK(skip_long_words(L"a\U0001F600bbbbbbbbbbbbbbbbbbbbbbbbb\U0001F600c", 20) == L"a\U0001F600\U0001F600c");     // symbols end a word too
+    CHECK(skip_long_words(L"\U0001D400\U0001D401\U0001D402\U0001D403\U0001D404\U0001D405\U0001D406\U0001D407\U0001D408\U0001D409\U0001D40A ok", 10) ==
+          L"ok");                                                                                 // eleven letters beyond U+FFFF, each a surrogate pair
+    CHECK(skip_long_words(L"", 20).empty());
+    RunState run;
+    run.word = 15; run.symbols = 2; run.letter = U'x'; run.letters = 1;
+    CHECK(skip_long_words(L"abcdef ghi", 20, &run) == L"ghi");                                  // 15 before it and 6 here: the space after goes
+    CHECK(run.word == 3);
+    CHECK(run.symbols == 2); CHECK(run.letter == U'x'); CHECK(run.letters == 1);                // the other rules' parts are left alone
+    run.word = 15;
+    CHECK(skip_long_words(L"abcde ghi", 20, &run) == L"abcde ghi");                             // 20 in all: exactly the limit stays
+    run.word = 30;
+    CHECK(skip_long_words(L" ok", 20, &run) == L" ok");                                         // the word ended where the text starts
+    CHECK(run.word == 2);
+    CHECK(skip_long_words(L"", 20, &run).empty());
+    CHECK(run.word == 2);                                                                       // an empty text goes on with the word
+    run.word = 18;
+    CHECK(skip_long_words(L"abc", 20, &run).empty());                                           // past the limit within this text
+    CHECK(run.word == 21);                                                                      // and its length goes on
+    CHECK(skip_long_words(L"ab, cd", 20, &run) == L", cd");
+    CHECK(run.word == 2);
+}
+TEST_CASE("apply_text_rules: the 1.2 parts of the carried state, a rule that is off, and long digit runs") {
+    TextRules rules;
+    RunState run;
+    run.letter = U'a'; run.letters = 3; run.word = 18;
+    CHECK(apply_text_rules(L"aaabc ok", rules, true, &run) == L"bc ok");   // the a's go on with the run and go; the word is 18 + "bc"
+    CHECK(run.letter == U'k'); CHECK(run.letters == 1); CHECK(run.word == 2); CHECK(run.symbols == 0);
+    rules.repeated_letters = false;
+    rules.long_words = false;
+    run.letter = U'z'; run.letters = 9; run.word = 99; run.symbols = 9;
+    CHECK(apply_text_rules(L"zzzz", rules, true, &run) == L"zzzz");        // both off: nothing is cut and their parts are cleared
+    CHECK(run.letter == 0); CHECK(run.letters == 0); CHECK(run.word == 0); CHECK(run.symbols == 0);
+    CHECK(apply_text_rules(L"call 1234567890123456789012 now", TextRules{}, true) == L"call now");   // skipped, not read digit by digit
+    CHECK(apply_text_rules(L"call 12345 now", TextRules{}, true) == L"call one two three four five now");
 }

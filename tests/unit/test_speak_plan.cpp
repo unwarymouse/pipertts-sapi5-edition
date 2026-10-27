@@ -291,3 +291,47 @@ TEST_CASE("spoken_texts: a symbol run cut into pieces keeps three symbols in all
     CHECK(broken_said[1].empty());   // the silence says nothing
     CHECK(broken_said[2] == L"!!!");
 }
+
+// The 1.2 rules go on across the same hard cuts (spec 3.4a): a run of one letter longer than a piece keeps three letters
+// in all, and a word cut in two by the splitter is skipped in both of its pieces ('a' weighs 1: 200 fill a piece).
+TEST_CASE("spoken_texts: a letter run and a long word cut into pieces go on from piece to piece") {
+    const std::wstring letters(300, L'a');
+    const auto steps = build_steps({text_item(letters.c_str(), 0)}, 200);
+    REQUIRE(steps.size() == 2);
+    CHECK(steps[1].src_offset == steps[0].src_offset + steps[0].src_length);
+    const auto said = spoken_texts(steps, TextRules{}, true);
+    REQUIRE(said.size() == 2);
+    CHECK(said[0] == L"aaa");   // the long-word rule sees what the letter rule left: three letters
+    CHECK(said[1].empty());
+    std::wstring token;          // 250 letters, none repeated: the letter rule leaves it to the long-word rule
+    for (int i = 0; i < 250; ++i) token += i % 2 ? L'y' : L'x';
+    const std::wstring ok_token = L"ok " + token + L" done";
+    const auto cut = build_steps({text_item(ok_token.c_str(), 0)}, 200);
+    REQUIRE(cut.size() == 3);   // "ok" (cut at the space), 200 letters, then 50 letters and " done" (a hard cut)
+    CHECK(cut[2].src_offset == cut[1].src_offset + cut[1].src_length);
+    const auto cut_said = spoken_texts(cut, TextRules{}, true);
+    REQUIRE(cut_said.size() == 3);
+    CHECK(cut_said[0] == L"ok");
+    CHECK(cut_said[1].empty());
+    CHECK(cut_said[2] == L"done");   // its last 50 letters go too, with the space after them
+    TextRules words_only;
+    words_only.repeated_letters = false;
+    const std::wstring ok_letters = L"ok " + letters;
+    const auto long_word = build_steps({text_item(ok_letters.c_str(), 0)}, 200);
+    REQUIRE(long_word.size() == 3);
+    const auto long_said = spoken_texts(long_word, words_only, true);
+    CHECK(long_said[0] == L"ok");   // a 300-letter word: skipped in both pieces
+    CHECK(long_said[1].empty());
+    CHECK(long_said[2].empty());
+    // A silence between: each run starts afresh.
+    const auto broken = build_steps({text_item(L"aaaa", 0), silence_item(100), text_item(L"aaaa", 4)}, 200);
+    REQUIRE(broken.size() == 3);
+    const auto broken_said = spoken_texts(broken, TextRules{}, true);
+    CHECK(broken_said[0] == L"aaa");
+    CHECK(broken_said[2] == L"aaa");
+    const auto halves = build_steps({text_item(L"abcdefghijklmno", 0), silence_item(100), text_item(L"pqrstuvwxyzabcd", 15)}, 200);
+    REQUIRE(halves.size() == 3);
+    const auto halves_said = spoken_texts(halves, TextRules{}, true);
+    CHECK(halves_said[0] == L"abcdefghijklmno");   // 15 and 15: no word of 30
+    CHECK(halves_said[2] == L"pqrstuvwxyzabcd");
+}

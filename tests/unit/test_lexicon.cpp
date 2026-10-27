@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include "lexicon.h"
 #include "paths.h"
 
@@ -34,6 +35,9 @@ TextRules custom_rules() {
     r.links = LinkMode::Skip;
     r.numbers = false;
     r.symbols = false;
+    r.repeated_letters = false;
+    r.long_words = false;
+    r.long_word_limit = 35;
     return r;
 }
 } // namespace
@@ -77,6 +81,37 @@ TEST_CASE("the symbols flag sits next to numbers, round-trips, and is on when th
     write_all(path, "{ \"symbols\": \"no\" }");   // the wrong type keeps the default
     REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
     CHECK(back.symbols);
+    DeleteFileW(path.c_str());
+}
+
+TEST_CASE("the 1.2 keys follow symbols, round-trip, are on / on / 20 when the file does not say, and the limit is clamped") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    REQUIRE_MESSAGE(save_lexicon(path, custom_rules(), err), err);
+    const std::string text = read_all(path);
+    CHECK(text.find("\"symbols\": false,\n  \"repeated_letters\": false,\n  \"long_words\": false,\n  \"long_word_limit\": 35\n}") !=
+          std::string::npos);   // right after "symbols", the last keys of the file
+    TextRules back;
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK_FALSE(back.repeated_letters);
+    CHECK_FALSE(back.long_words);
+    CHECK(back.long_word_limit == 35);
+    write_all(path, "{ \"version\": 1, \"links\": \"link\", \"numbers\": false, \"symbols\": false }");   // a 1.1 file: no 1.2 keys
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK(back.repeated_letters);
+    CHECK(back.long_words);
+    CHECK(back.long_word_limit == 20);
+    CHECK_FALSE(back.symbols);
+    const std::pair<const char*, unsigned> limits[] = {
+        {"5", 10}, {"10", 10}, {"100", 100}, {"1000", 100}, {"-5", 10}, {"18446744073709551615", 100}, {"0", 10},
+        {"\"20\"", 20}, {"\"35\"", 20}, {"35.5", 20}, {"true", 20}, {"null", 20}, {"[35]", 20}, {"57", 57}};
+    for (const auto& [value, expected] : limits) {
+        write_all(path, std::string("{ \"long_word_limit\": ") + value + ", \"repeated_letters\": 0, \"long_words\": \"no\" }");
+        REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+        CHECK_MESSAGE(back.long_word_limit == expected, value);   // integers clamped to 10..100; anything else: 20
+        CHECK(back.repeated_letters);                               // wrong types keep the defaults
+        CHECK(back.long_words);
+    }
     DeleteFileW(path.c_str());
 }
 

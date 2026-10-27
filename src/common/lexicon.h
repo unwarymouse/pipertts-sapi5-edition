@@ -5,11 +5,12 @@
 // The speech text rules in a per-user JSON file (spec 3.4a), written by the settings window and read by the engine:
 //   { "version": 1, "replacements": [ { "from": "NVDA", "to": "N V D A", "whole_word": true } ],
 //     "censor": { "enabled": true, "replacement": "bleep", "words": [ ... ] }, "links": "site", "numbers": true,
-//     "symbols": true }
+//     "symbols": true, "repeated_letters": true, "long_words": true, "long_word_limit": 20 }
 // Reading is lenient: a missing key, or one of the wrong type, keeps its default (so a 1.0 file, without "symbols",
-// reads it as true); a replacement without a non-empty "from" and empty or non-string censor words are skipped; "links"
-// is "site", "link", "skip" or "full" (anything else: "site"); comments and a UTF-8 BOM are allowed. Only a file that
-// cannot be read, or is not a JSON object, is malformed.
+// reads it as true, and a 1.0 or 1.1 file, without the 1.2 keys, reads them as true, true and 20); "long_word_limit"
+// is an integer, clamped to kMinLongWordLimit..kMaxLongWordLimit (10..100); a replacement without a non-empty "from"
+// and empty or non-string censor words are skipped; "links" is "site", "link", "skip" or "full" (anything else:
+// "site"); comments and a UTF-8 BOM are allowed. Only a file that cannot be read, or is not a JSON object, is malformed.
 namespace piper_sapi {
 std::wstring lexicon_path();                                                        // %LOCALAPPDATA%\Piper TTS\lexicon.json
 // Missing file -> defaults and true; malformed -> defaults, false and an error line; unknown keys ignored.

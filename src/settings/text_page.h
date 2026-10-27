@@ -7,8 +7,9 @@
 
 namespace piper_sapi::settings {
 
-// The Speech text tab (spec 3.4a): replacements, the swear filter, web links, numbers and symbol runs, stored in the
-// lexicon file. A child dialog (IDD_PAGE_TEXT) of the main dialog; it also runs the Replacement and Swear words dialogs.
+// The Speech text tab (spec 3.4a): replacements, the swear filter, web links, numbers, symbol runs, repeated letters and
+// long words, stored in the lexicon file. A child dialog (IDD_PAGE_TEXT) of the main dialog; it also runs the
+// Replacement and Swear words dialogs.
 class TextPage {
 public:
     struct Events {
@@ -20,9 +21,11 @@ public:
     // Reads the lexicon file into the controls: the defaults when it is missing; a malformed file adds its error to
     // `problems` and the page starts from the defaults (the file stays as it is until a change is applied).
     void load(std::vector<std::wstring>& problems);
-    TextRules read() const;                   // the rules as the controls show them
+    // The rules as the controls show them; the long-word limit clamped to 10..100 (blank: as saved).
+    TextRules read() const;
     bool changed() const { return !(read() == saved_); }
-    bool apply(std::wstring& error);          // save_lexicon when the rules differ from the file's
+    // The limit box shows what read() gives (500 typed: 100); then save_lexicon when the rules differ from the file's.
+    bool apply(std::wstring& error);
     // What the Add dialog does with its result: the rule goes to the end of the list, or replaces the rule for the same
     // text (compared without case), which could never apply after it. A rule without text is ignored.
     void add_replacement(const Replacement& replacement);
@@ -40,6 +43,8 @@ private:
     void remove_selected();
     void edit_word_list();
     void update_buttons();
+    void update_long_word_controls();   // the limit, its spin and its labels follow the Skip long words box
+    void show_long_word_limit();        // the limit box shows what read() gives (blank or out-of-range text becomes it)
     HWND item(int id) const { return GetDlgItem(hwnd_, id); }
 
     HINSTANCE instance_ = nullptr;

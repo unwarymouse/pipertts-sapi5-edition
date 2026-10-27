@@ -766,6 +766,57 @@ wchar_t access_key(HWND control) {
     return 0;
 }
 
+// How many controls of the window around the tabs and of `page` have access key `key`.
+int controls_with_key(HWND dialog, HWND page, wchar_t key) {
+    int same = 0;
+    for (const HWND parent : {dialog, page})
+        for (HWND child = GetWindow(parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
+            if (access_key(child) == key) ++same;
+    return same;
+}
+
+// A check line's tail naming the parts that failed: " (failed: a, b)"; empty when all of them hold.
+std::wstring failed_parts(std::initializer_list<std::pair<bool, const wchar_t*>> parts) {
+    std::wstring failed;
+    for (const auto& [ok, what] : parts)
+        if (!ok) failed += std::wstring(failed.empty() ? L" (failed: " : L", ") + what;
+    return failed.empty() ? failed : failed + L")";
+}
+
+// How much of a control's client width its text leaves over on one line, in its own font, the access keys' ampersands
+// left out, after `lead` pixels at 96 DPI (a check box's box and the gap after it); negative when the text is clipped.
+int room_left(HWND control, int lead) {
+    std::wstring text = window_text(control);
+    std::erase(text, L'&');
+    const HDC dc = GetDC(control);
+    const HGDIOBJ old = SelectObject(dc, reinterpret_cast<HGDIOBJ>(SendMessageW(control, WM_GETFONT, 0, 0)));
+    SIZE size{};
+    GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
+    SelectObject(dc, old);
+    ReleaseDC(control, dc);
+    RECT client{};
+    GetClientRect(control, &client);
+    return client.right - MulDiv(lead, static_cast<int>(GetDpiForWindow(control)), 96) - size.cx;
+}
+
+// Where a control lies in `page`'s client area.
+RECT rect_in(HWND page, HWND control) {
+    RECT rect{};
+    GetWindowRect(control, &rect);
+    MapWindowPoints(HWND_DESKTOP, page, reinterpret_cast<POINT*>(&rect), 2);
+    return rect;
+}
+
+// A file that holds exactly `bytes` (a lexicon file as 1.1 wrote it, which save_lexicon no longer writes).
+bool write_bytes(const std::wstring& path, const std::string& bytes) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool ok = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
+    CloseHandle(file);
+    return ok;
+}
+
 // The Speech text page's symbol-run box (spec 3.4a), in a window opened on a lexicon file that says "symbols": false
 // and on no stored settings (check_missing_voice stored a missing voice, which would leave Apply enabled): the box lies
 // inside the page, is named for screen readers, has an access key that no other control of the page or of the window
@@ -787,17 +838,13 @@ void check_symbols_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog
         if (dlg) DestroyWindow(dlg);
         return;
     }
-    RECT area{}, rect{};
+    RECT area{};
     GetClientRect(page, &area);
-    GetWindowRect(box, &rect);
-    MapWindowPoints(HWND_DESKTOP, page, reinterpret_cast<POINT*>(&rect), 2);
+    const RECT rect = rect_in(page, box);
     const bool inside = rect.left >= area.left && rect.top >= area.top && rect.right <= area.right && rect.bottom <= area.bottom;
     const std::wstring name = msaa_name(box, CHILDID_SELF);
     const wchar_t key = access_key(box);
-    int same_key = 0;
-    for (const HWND parent : {dlg, page})
-        for (HWND child = GetWindow(parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
-            if (access_key(child) == key) ++same_key;
+    const int same_key = controls_with_key(dlg, page, key);
     const HWND apply = GetDlgItem(dlg, IDC_APPLY);
     const bool shows_off = IsDlgButtonChecked(page, IDC_SYMBOLS) == BST_UNCHECKED && !IsWindowEnabled(apply);
     CheckDlgButton(page, IDC_SYMBOLS, BST_CHECKED);   // what a click does: the box checks itself and tells its page
@@ -807,24 +854,131 @@ void check_symbols_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog
     TextRules back;
     const bool written = load_lexicon(ctx.lexicon_path, back, error) && back.symbols;
     DestroyWindow(dlg);
-    const std::pair<bool, const wchar_t*> parts[] = {
+    const std::wstring failed = failed_parts({
         {inside, L"inside"}, {name == L"Shorten runs of symbols to three characters", L"name"},
-        {key != 0 && same_key == 1, L"access key"}, {shows_off, L"shows off"}, {enables_apply, L"enables Apply"}, {written, L"written"}};
-    std::wstring failed;
-    for (const auto& [ok, what] : parts)
-        if (!ok) failed += std::wstring(failed.empty() ? L" (failed: " : L", ") + what;
+        {key != 0 && same_key == 1, L"access key"}, {shows_off, L"shows off"}, {enables_apply, L"enables Apply"}, {written, L"written"}});
     const std::wstring alt = key ? std::wstring(1, key) : std::wstring(L"none");
     t.check(failed.empty(), L"the symbol-run box: inside the Speech text page (bottom " + std::to_wstring(rect.bottom) + L" of " +
                                 std::to_wstring(area.bottom) + L" px), named for screen readers (" + name + L"), its own access key (Alt+" +
-                                alt + L"), shows \"symbols\": false from the lexicon file, a click enables Apply, Apply writes true" +
-                                (failed.empty() ? std::wstring() : failed + L")"));
+                                alt + L"), shows \"symbols\": false from the lexicon file, a click enables Apply, Apply writes true" + failed);
+}
+
+// The Speech text page's 1.2 rows (spec 3.4a), in windows opened on no stored settings (as check_symbols_box). On a
+// lexicon file that says "repeated_letters": false, "long_words": false, "long_word_limit": 35 both boxes show unticked
+// and the limit 35, disabled with its spin and labels. The rows lie inside the page; the two boxes and the limit are
+// named for screen readers (the limit by the static before it); their access keys (the label's for the limit) are used
+// by no other control of the page or of the window around the tabs; the spin is the limit's buddy, at its right edge
+// before the unit, and runs 10..100. Ticking Skip long words enables the limit, its spin and labels and Apply, and the
+// label's key leads to the limit; 500 typed and applied is written and shown as 100; unticking disables them again. A
+// window on a 1.1 file, without the keys, shows both boxes ticked and the limit 20.
+void check_filter_boxes(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
+    delete_user_settings(ctx.settings_key.c_str());
+    TextRules off;
+    off.repeated_letters = false;
+    off.long_words = false;
+    off.long_word_limit = 35;
+    std::string error;
+    const bool saved = save_lexicon(ctx.lexicon_path, off, error);
+    DialogContext window_ctx = ctx;
+    window_ctx.check_voice = false;
+    const auto open = [&] {
+        return CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&window_ctx));
+    };
+    const auto page_of = [](HWND dialog) {
+        const auto* d = dialog ? reinterpret_cast<const MainDialog*>(GetWindowLongPtrW(dialog, DWLP_USER)) : nullptr;
+        return d ? d->text.hwnd() : nullptr;
+    };
+    HWND dlg = open();
+    HWND page = page_of(dlg);
+    const auto get = [&page](int id) { return page ? GetDlgItem(page, id) : nullptr; };
+    const HWND letters = get(IDC_LETTERS), long_words = get(IDC_LONG_WORDS), label = get(IDC_LONG_WORD_LABEL);
+    const HWND limit = get(IDC_LONG_WORD_LIMIT), spin = get(IDC_LONG_WORD_SPIN), unit = get(IDC_LONG_WORD_UNIT);
+    if (!saved || !letters || !long_words || !label || !limit || !spin || !unit) {
+        t.check(false, L"the 1.2 rows: a window on a lexicon file with the 1.2 keys shows them (" + to_utf16(error) + L")");
+        if (dlg) DestroyWindow(dlg);
+        return;
+    }
+    const HWND apply = GetDlgItem(dlg, IDC_APPLY);
+    const HWND with_limit[] = {label, limit, spin, unit};
+    // Whether the limit, its spin and its two labels are all enabled (true) or all disabled (false).
+    const auto limit_controls_are = [&with_limit](bool enabled) {
+        return std::all_of(std::begin(with_limit), std::end(with_limit), [enabled](HWND c) { return (IsWindowEnabled(c) != FALSE) == enabled; });
+    };
+    const bool unticked = IsDlgButtonChecked(page, IDC_LETTERS) == BST_UNCHECKED && IsDlgButtonChecked(page, IDC_LONG_WORDS) == BST_UNCHECKED;
+    const bool shows_35 = window_text(limit) == L"35";
+    const bool limit_off = limit_controls_are(false), apply_off = !IsWindowEnabled(apply);
+    t.check(unticked && shows_35 && limit_off && apply_off,
+            L"the 1.2 rows: a lexicon file with \"repeated_letters\": false, \"long_words\": false, \"long_word_limit\": 35 shows both boxes "
+            L"unticked and the limit 35, disabled with its spin and labels; Apply disabled" +
+                failed_parts({{unticked, L"unticked"}, {shows_35, L"35"}, {limit_off, L"limit disabled"}, {apply_off, L"Apply disabled"}}));
+
+    RECT area{};
+    GetClientRect(page, &area);
+    bool inside = true;
+    LONG bottom = 0;
+    for (const HWND control : {letters, long_words, label, limit, spin, unit}) {
+        const RECT r = rect_in(page, control);
+        inside = inside && r.left >= area.left && r.top >= area.top && r.right <= area.right && r.bottom <= area.bottom;
+        bottom = std::max(bottom, r.bottom);
+    }
+    const std::wstring names[] = {msaa_name(letters, CHILDID_SELF), msaa_name(long_words, CHILDID_SELF), msaa_name(limit, CHILDID_SELF)};
+    const bool named = names[0] == L"Shorten runs of the same letter to three" && names[1] == L"Skip long words" && names[2] == L"longer than:";
+    const wchar_t keys[] = {access_key(letters), access_key(long_words), access_key(label)};
+    const bool own_keys = std::all_of(std::begin(keys), std::end(keys), [&](wchar_t key) { return key != 0 && controls_with_key(dlg, page, key) == 1; });
+    INT low = 0, high = 0;
+    SendMessageW(spin, UDM_GETRANGE32, reinterpret_cast<WPARAM>(&low), reinterpret_cast<LPARAM>(&high));
+    const RECT box = rect_in(page, limit), arrows = rect_in(page, spin), after = rect_in(page, unit);
+    const bool buddy = reinterpret_cast<HWND>(SendMessageW(spin, UDM_GETBUDDY, 0, 0)) == limit && low == 10 && high == 100;
+    const bool placed = arrows.left >= box.left && arrows.left <= box.right + 1 && arrows.right <= after.left && arrows.top < box.bottom &&
+                        arrows.bottom > box.top;
+    constexpr int kCheckLead = 13 + 4;   // a check box's box and the gap before its text (draw_check_box; the visual style's are no wider)
+    const int rooms[] = {room_left(letters, kCheckLead), room_left(long_words, kCheckLead), room_left(label, 0), room_left(unit, 0)};
+    const bool fit = std::all_of(std::begin(rooms), std::end(rooms), [](int room) { return room >= 0; });
+    std::wstring alts, spare;
+    for (const wchar_t key : keys) alts += std::wstring(alts.empty() ? L"Alt+" : L", Alt+") + (key ? std::wstring(1, key) : std::wstring(L"none"));
+    for (const int room : rooms) spare += (spare.empty() ? L"" : L", ") + std::to_wstring(room);
+    t.check(inside && named && own_keys && buddy && placed && fit,
+            L"the 1.2 rows: inside the Speech text page (bottom " + std::to_wstring(bottom) + L" of " + std::to_wstring(area.bottom) +
+                L" px), named for screen readers (" + names[0] + L" / " + names[1] + L" / " + names[2] + L"), their own access keys (" + alts +
+                L"), the spin is the limit's buddy at its right edge before the unit, 10..100, every text on one line (" + spare +
+                L" px to spare)" +
+                failed_parts({{inside, L"inside"}, {named, L"names"}, {own_keys, L"access keys"}, {buddy, L"buddy and range"}, {placed, L"spin placed"},
+                              {fit, L"texts fit"}}));
+
+    CheckDlgButton(page, IDC_LONG_WORDS, BST_CHECKED);   // what a click does: the box checks itself and tells its page
+    click(page, IDC_LONG_WORDS);
+    const bool enables = limit_controls_are(true) && IsWindowEnabled(apply);
+    const bool leads = GetNextDlgTabItem(page, label, FALSE) == limit;   // where the dialog manager sends the label's access key
+    SetWindowTextW(limit, L"500");
+    click(dlg, IDC_APPLY);
+    TextRules back;
+    const bool written = load_lexicon(ctx.lexicon_path, back, error) && back.long_words && !back.repeated_letters && back.long_word_limit == 100;
+    const bool shown = window_text(limit) == L"100" && !IsWindowEnabled(apply);
+    CheckDlgButton(page, IDC_LONG_WORDS, BST_UNCHECKED);
+    click(page, IDC_LONG_WORDS);
+    const bool disables = limit_controls_are(false) && IsWindowEnabled(apply);
+    DestroyWindow(dlg);
+    t.check(enables && leads && written && shown && disables,
+            L"the 1.2 rows: ticking Skip long words enables the limit, its spin and labels and Apply, and Alt+H leads to the limit; 500 "
+            L"applied is written and shown as 100; unticking disables them again" +
+                failed_parts({{enables, L"enables"}, {leads, L"Alt+H"}, {written, L"written"}, {shown, L"shown"}, {disables, L"disables"}}));
+
+    const bool old_file = write_bytes(ctx.lexicon_path, "{ \"version\": 1, \"links\": \"site\", \"numbers\": true, \"symbols\": true }\n");
+    dlg = open();
+    page = page_of(dlg);
+    const bool defaults = old_file && page && IsDlgButtonChecked(page, IDC_LETTERS) == BST_CHECKED &&
+                          IsDlgButtonChecked(page, IDC_LONG_WORDS) == BST_CHECKED && window_text(GetDlgItem(page, IDC_LONG_WORD_LIMIT)) == L"20" &&
+                          IsWindowEnabled(GetDlgItem(page, IDC_LONG_WORD_LIMIT)) && !IsWindowEnabled(GetDlgItem(dlg, IDC_APPLY));
+    if (dlg) DestroyWindow(dlg);
+    t.check(defaults, L"the 1.2 rows: a 1.1 lexicon file, without the 1.2 keys, shows both boxes ticked and the limit 20, enabled; Apply disabled");
 }
 
 // The dark window as WM_PRINT paints it, hidden as it is: a check box's label in the palette's text colour (the visual
 // style would draw it black), the tab strip on the palette's window colour with the selected tab drawn last, over its
-// neighbour, and a disabled label in the palette's disabled colour; the painters hand a DC they were given back as it
-// came. Returns where the Advanced box's caption starts (caption_offset), for the comparison with the light window.
-int check_dark_painting(HWND dark, HWND voice_page, SelfTestLog& t) {
+// neighbour, a disabled label in the palette's disabled colour, and the Speech text page's spin button (the long-word
+// limit) in the palette's control and border colours; the painters hand a DC they were given back as it came. Returns
+// where the Advanced box's caption starts (caption_offset), for the comparison with the light window.
+int check_dark_painting(HWND dark, HWND voice_page, HWND text_page, SelfTestLog& t) {
     const theme::Palette& p = theme::palette();
     const Capture shot(dark);
     const int dpi = static_cast<int>(GetDpiForWindow(dark));
@@ -848,6 +1002,11 @@ int check_dark_painting(HWND dark, HWND voice_page, SelfTestLog& t) {
                                                         std::to_wstring(grey) + L" px)");
     t.check(keeps_dc(GetDlgItem(voice_page, IDC_ADV_GROUP)) && keeps_dc(disabled) && keeps_dc(GetDlgItem(voice_page, IDC_PAUSE_SPIN)),
             L"the group box, disabled label and spin button painters give a DC handed to them with WM_PRINTCLIENT back as it came");
+    const Capture text_shot(text_page);   // the page is hidden behind the Voice page: WM_PRINT paints it all the same
+    const RECT spin = text_shot.rect_of(GetDlgItem(text_page, IDC_LONG_WORD_SPIN));
+    const int faces = text_shot.count(spin, p.control), frames = text_shot.count(spin, p.border);
+    t.check(faces > 0 && frames > 0, L"WM_PRINT of the hidden Speech text page: the long-word limit's spin button in the palette's control and border colours (" +
+                                         std::to_wstring(faces) + L" and " + std::to_wstring(frames) + L" px)");
     return caption_offset(shot, GetDlgItem(voice_page, IDC_ADV_GROUP), true);
 }
 
@@ -920,7 +1079,7 @@ void check_theme(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
             L"the custom-drawn check boxes keep their names for screen readers (MSAA)");
     int dark_caption = -1;
     if (!high_contrast) {
-        dark_caption = check_dark_painting(dark, page_of(dark, 0), t);
+        dark_caption = check_dark_painting(dark, page_of(dark, 0), page_of(dark, 1), t);
         check_stale_result(page_of(dark, 0), t);
     }
     const auto lists_of = [&page_of](HWND dialog) {
@@ -1095,8 +1254,8 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
             L"Ctrl+Tab shows the Speech text page");
     const std::vector<HWND> text_order = enabled_controls(dlg, text_page, {
         IDC_TABS, IDC_REPL_LIST, IDC_REPL_ADD, IDC_REPL_EDIT, IDC_REPL_REMOVE, IDC_CENSOR_ENABLE, IDC_CENSOR_WORD,
-        IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_NUMBERS, IDC_SYMBOLS, IDC_TEST_TEXT, IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL,
-        IDC_APPLY});
+        IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_NUMBERS, IDC_SYMBOLS, IDC_LETTERS, IDC_LONG_WORDS, IDC_LONG_WORD_LIMIT, IDC_TEST_TEXT,
+        IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL, IDC_APPLY});
     const std::vector<HWND> text_cycle = tab_cycle(dlg);
     t.check(text_cycle == text_order, L"Tab visits the tab strip, the Speech text page, then the rest:" + control_ids(text_cycle));
     press_with_ctrl(GetDlgItem(text_page, IDC_REPL_LIST), VK_TAB, true);
@@ -1145,6 +1304,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     if (IsWindow(dlg)) DestroyWindow(dlg);
     check_missing_voice(instance, ctx, t);
     check_symbols_box(instance, ctx, t);
+    check_filter_boxes(instance, ctx, t);
     check_theme(instance, ctx, t);
     delete_user_settings(ctx.settings_key.c_str());
     DeleteFileW(ctx.lexicon_path.c_str());

@@ -2,6 +2,7 @@
 #include "lexicon.h"
 #include <windows.h>
 #include <algorithm>
+#include <cstdint>
 #include <exception>
 #include <json.hpp>
 #include "logger.h"
@@ -71,6 +72,13 @@ void read_bool(const json* v, bool& out) {
     if (v && v->is_boolean()) out = v->get<bool>();
 }
 
+// An integer, clamped to [low, high]; anything else (text, a fraction, true) keeps `out`.
+void read_clamped(const json* v, unsigned low, unsigned high, unsigned& out) {
+    if (!v || !v->is_number_integer()) return;
+    if (!v->is_number_unsigned()) out = low;   // negative
+    else out = static_cast<unsigned>(std::clamp<std::uint64_t>(v->get<std::uint64_t>(), low, high));
+}
+
 bool read_text(const json* v, std::wstring& out) {
     if (!v || !v->is_string()) return false;
     out = to_utf16(v->get_ref<const std::string&>());
@@ -113,6 +121,9 @@ TextRules rules_from(const json& j) {
     }
     read_bool(member(j, "numbers"), r.numbers);
     read_bool(member(j, "symbols"), r.symbols);   // absent in 1.0 files: on
+    read_bool(member(j, "repeated_letters"), r.repeated_letters);   // absent in 1.0 and 1.1 files: on, on and 20
+    read_bool(member(j, "long_words"), r.long_words);
+    read_clamped(member(j, "long_word_limit"), kMinLongWordLimit, kMaxLongWordLimit, r.long_word_limit);
     return r;
 }
 
@@ -139,6 +150,9 @@ ordered_json json_from(const TextRules& rules) {
         if (l.mode == rules.links) j["links"] = l.name;
     j["numbers"] = rules.numbers;
     j["symbols"] = rules.symbols;
+    j["repeated_letters"] = rules.repeated_letters;
+    j["long_words"] = rules.long_words;
+    j["long_word_limit"] = rules.long_word_limit;
     return j;
 }
 } // namespace

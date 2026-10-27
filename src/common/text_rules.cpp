@@ -1,5 +1,6 @@
-// Speech text rules (spec 3.4a): links, symbol runs, replacements, the swear filter and numbers. Each rule is
-// described in text_rules.h; everything here is a single left-to-right scan that copies the text it does not rewrite.
+// Speech text rules (spec 3.4a): links, symbol runs, repeated letters, replacements, the swear filter, long words and
+// numbers. Each rule is described in text_rules.h; everything here is a single left-to-right scan that copies the text
+// it does not rewrite.
 #include "text_rules.h"
 #include <windows.h>
 #include <algorithm>
@@ -313,16 +314,18 @@ std::wstring replace_patterns(std::wstring_view text, std::vector<Pattern>& patt
     return out;
 }
 
-// ---- symbol runs ----
+// ---- characters: what the symbol, letter and word rules walk ----
 
-// The Unicode ranges the rule goes by (text_rules.h, trim_symbol_runs).
+// The Unicode ranges the rules go by (text_rules.h, trim_symbol_runs and trim_letter_runs).
 struct CodeRange {
     char32_t first, last;
     constexpr bool holds(char32_t cp) const { return cp >= first && cp <= last; }
 };
 // Beyond U+FFFF, where GetStringTypeW classes nothing, the emoji and pictograph blocks (Mahjong Tiles to Symbols and
-// Pictographs Extended-A) are the symbols; every other code point there is taken for a letter or digit.
+// Pictographs Extended-A) are the symbols and the mathematical digits (bold, double-struck, sans-serif and monospace:
+// the digits of "fancy text") the digits; every other code point there is taken for a letter.
 constexpr CodeRange kEmojiBlocks{0x1F000, 0x1FAFF};
+constexpr CodeRange kMathematicalDigits{0x1D7CE, 0x1D7FF};
 constexpr CodeRange kRegionalIndicators{0x1F1E6, 0x1F1FF};   // two of them are one flag
 constexpr CodeRange kSkinTones{0x1F3FB, 0x1F3FF};            // emoji modifiers: part of the emoji before them
 constexpr CodeRange kTags{0xE0020, 0xE007F};                 // tag characters: subdivision flags such as Scotland's
@@ -345,17 +348,28 @@ char32_t code_point_at(std::wstring_view t, size_t i, size_t& length) {
     return t[i];
 }
 
-// Neither whitespace nor a letter or digit. GetStringTypeW classes UTF-16 units, so beyond U+FFFF (every surrogate is
-// just C1_DEFINED) only the emoji and pictograph blocks count as symbols. In the BMP, a code point newer than Windows'
-// table (CT_CTYPE1 gives it no class at all) is a symbol only in the punctuation and symbol blocks, else a letter.
-bool is_symbol(char32_t cp) {
-    if (cp > 0xFFFF) return kEmojiBlocks.holds(cp);
+// What a character is, by its first code point (text_rules.h). A sign glued to a number (sign_of_number) is none of the
+// others: it ends a symbol run, a letter run and a word, and no rule drops it.
+enum class CharClass { Space, Letter, Digit, Symbol, Sign };
+
+// The class of a code point: whitespace (is_text_space), a digit (C1_DIGIT), a letter (C1_ALPHA), else a symbol; ASCII
+// without the call. GetStringTypeW classes UTF-16 units, so beyond U+FFFF (every surrogate is just C1_DEFINED) only the
+// emoji and pictograph blocks are symbols and the mathematical digits digits; the rest are letters. In the BMP, a code
+// point newer than Windows' table (CT_CTYPE1 gives it no class at all) is a symbol only in the punctuation and symbol
+// blocks, else a letter.
+CharClass class_of(char32_t cp) {
+    if (cp > 0xFFFF)
+        return kEmojiBlocks.holds(cp) ? CharClass::Symbol : kMathematicalDigits.holds(cp) ? CharClass::Digit : CharClass::Letter;
     const auto c = static_cast<wchar_t>(cp);
-    if (is_text_space(c) || is_alnum(c)) return false;
+    if (is_text_space(c)) return CharClass::Space;
+    if (c < 0x80) return is_ascii_digit(c) ? CharClass::Digit : is_ascii_letter(c) ? CharClass::Letter : CharClass::Symbol;
     WORD type = 0;
-    if (c >= 0x80 && GetStringTypeW(CT_CTYPE1, &c, 1, &type) && type == 0)
-        return std::any_of(std::begin(kSymbolBlocks), std::end(kSymbolBlocks), [cp](const CodeRange& r) { return r.holds(cp); });
-    return true;
+    if (!GetStringTypeW(CT_CTYPE1, &c, 1, &type)) return CharClass::Symbol;
+    if (type & C1_DIGIT) return CharClass::Digit;
+    if (type & C1_ALPHA) return CharClass::Letter;
+    if (type != 0) return CharClass::Symbol;
+    const bool symbol_block = std::any_of(std::begin(kSymbolBlocks), std::end(kSymbolBlocks), [cp](const CodeRange& r) { return r.holds(cp); });
+    return symbol_block ? CharClass::Symbol : CharClass::Letter;
 }
 
 // What belongs to the character before it: a combining mark (is_combining_mark), ZWNJ, ZWJ, an emoji skin tone, a tag
@@ -372,13 +386,14 @@ bool sign_of_number(std::wstring_view t, size_t i) {
     return i + 1 < t.size() && (t[i] == L'-' || t[i] == L'+' || is_one_of(t[i], kAmountSigns)) && is_ascii_digit(t[i + 1]);
 }
 
-// The character that starts at t[i] (text_rules.h, trim_symbol_runs): one past its end, and whether it is a symbol.
-struct Character { size_t end = 0; bool symbol = false; };
+// The character that starts at t[i] (text_rules.h, trim_symbol_runs): one past its end, its class and its first code
+// point. The one walker of the three shortening rules.
+struct Character { size_t end = 0; CharClass kind = CharClass::Symbol; char32_t first = 0; };
 
 Character character_at(std::wstring_view t, size_t i) {
     size_t length = 0;
     const char32_t first = code_point_at(t, i, length);
-    Character c{i + length, is_symbol(first)};
+    Character c{i + length, class_of(first), first};
     if (kRegionalIndicators.holds(first) && c.end < t.size()) {   // two regional indicators are one flag
         const char32_t second = code_point_at(t, c.end, length);
         if (kRegionalIndicators.holds(second)) c.end += length;
@@ -387,12 +402,22 @@ Character character_at(std::wstring_view t, size_t i) {
         const char32_t next = code_point_at(t, c.end, length);
         if (!extends_character(next)) break;
         c.end += length;
-        if (next == kZeroWidthJoiner && c.symbol && c.end < t.size()) {   // an emoji ZWJ sequence goes on with the symbol after it
+        if (next == kZeroWidthJoiner && c.kind == CharClass::Symbol && c.end < t.size()) {   // an emoji ZWJ sequence goes on with the symbol after it
             const char32_t joined = code_point_at(t, c.end, length);
-            if (is_symbol(joined) && !extends_character(joined)) c.end += length;
+            if (class_of(joined) == CharClass::Symbol && !extends_character(joined)) c.end += length;
         }
     }
-    if (c.symbol && c.end == i + 1 && sign_of_number(t, i)) c.symbol = false;   // a bare sign, nothing joined to it
+    if (c.kind == CharClass::Symbol && c.end == i + 1 && sign_of_number(t, i)) c.kind = CharClass::Sign;   // a bare sign, nothing joined to it
+    return c;
+}
+
+// A letter's first code point without its case: CharLowerW, Windows' one-to-one case pairs ("A" and "a" are one
+// letter; the long s and the final sigma have no capital there and stay letters of their own). Beyond U+FFFF, where
+// CharLowerW works on single UTF-16 units, the code point as it is.
+char32_t fold_case(char32_t cp) {
+    if (cp > 0xFFFF) return cp;
+    auto c = static_cast<wchar_t>(cp);
+    CharLowerBuffW(&c, 1);
     return c;
 }
 
@@ -490,17 +515,73 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode) {
     return out;
 }
 
-std::wstring trim_symbol_runs(std::wstring_view text, size_t keep, size_t* run) {
+std::wstring trim_symbol_runs(std::wstring_view text, size_t keep, RunState* run) {
     std::wstring out;
     out.reserve(text.size());
-    size_t symbols = run ? *run : 0;   // the symbols of the run so far (one the text goes on with), this one included
+    size_t symbols = run ? run->symbols : 0;   // the symbols of the run so far (one the text goes on with), this one included
     for (size_t i = 0; i < text.size();) {
         const Character c = character_at(text, i);
-        symbols = c.symbol ? symbols + 1 : 0;
+        symbols = c.kind == CharClass::Symbol ? symbols + 1 : 0;
         if (symbols <= keep) out.append(text.substr(i, c.end - i));
         i = c.end;
     }
-    if (run) *run = symbols;
+    if (run) run->symbols = symbols;
+    return out;
+}
+
+std::wstring trim_letter_runs(std::wstring_view text, size_t keep, RunState* run) {
+    std::wstring out;
+    out.reserve(text.size());
+    char32_t letter = run ? run->letter : 0;   // the run so far (one the text goes on with): its letter, case-folded,
+    size_t letters = run ? run->letters : 0;   // and its length, this one included
+    for (size_t i = 0; i < text.size();) {
+        const Character c = character_at(text, i);
+        if (c.kind == CharClass::Letter) {
+            const char32_t folded = fold_case(c.first);
+            letters = folded == letter ? letters + 1 : 1;
+            letter = folded;
+        } else {
+            letter = 0;
+            letters = 0;
+        }
+        if (letters <= keep) out.append(text.substr(i, c.end - i));
+        i = c.end;
+    }
+    if (run) {
+        run->letter = letter;
+        run->letters = letters;
+    }
+    return out;
+}
+
+std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run) {
+    std::wstring out;
+    out.reserve(text.size());
+    size_t copied = 0;                   // text[copied, ...) is not in out yet
+    size_t word = run ? run->word : 0;   // the word's characters so far (one the text goes on with), this one included
+    size_t start = 0;                    // where the word's characters in this text begin
+    // The word text[start, end) goes, with one adjacent whitespace character: the one before, else the one after.
+    const auto skip = [&](size_t end) {
+        size_t keep = start;             // text[copied, keep) goes out before it
+        size_t resume = end;
+        if (start > copied && is_text_space(text[start - 1])) --keep;
+        else if (end < text.size() && is_text_space(text[end])) ++resume;
+        out.append(text.substr(copied, keep - copied));
+        copied = resume;
+    };
+    for (size_t i = 0; i < text.size();) {
+        const Character c = character_at(text, i);
+        if (c.kind == CharClass::Letter || c.kind == CharClass::Digit) {
+            if (word++ == 0) start = i;
+        } else {
+            if (word > limit && i > start) skip(i);   // i == start: the word ended where the text starts
+            word = 0;
+        }
+        i = c.end;
+    }
+    if (word > limit && text.size() > start) skip(text.size());
+    out.append(text.substr(copied));
+    if (run) run->word = word;
     return out;
 }
 
@@ -518,15 +599,23 @@ std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring
     return replace_patterns(text, patterns);
 }
 
-std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, size_t* run) {
+std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run) {
     std::wstring said = rewrite_links(text, rules.links);
     if (rules.symbols) said = trim_symbol_runs(said, 3, run);
-    else if (run) *run = 0;
+    else if (run) run->symbols = 0;
+    if (rules.repeated_letters) {
+        said = trim_letter_runs(said, 3, run);
+    } else if (run) {
+        run->letter = 0;
+        run->letters = 0;
+    }
     said = apply_replacements(said, rules.replacements);
     if (rules.censor_enabled) {
         const std::vector<std::wstring>& words = rules.censor_words.empty() ? default_censor_words() : rules.censor_words;
         said = apply_censor(said, words, rules.censor_replacement.empty() ? std::wstring_view(L"bleep") : std::wstring_view(rules.censor_replacement));
     }
+    if (rules.long_words) said = skip_long_words(said, rules.long_word_limit, run);
+    else if (run) run->word = 0;
     if (english_voice && rules.numbers) said = rewrite_numbers(said);
     return said;
 }

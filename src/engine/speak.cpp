@@ -1,9 +1,10 @@
 // ISpTTSEngine::Speak (spec 3.4): the fragment list becomes steps (speak_plan.h): sentence pieces cut from runs of
 // fragments that share their rate and volume, with the bookmarks placed inside them, and silences. What a piece says
-// goes through the speech text rules first (spec 3.4a: links, symbol runs, the lexicon's replacements, the swear
-// filter, numbers); its events keep the original text. The voice host synthesizes the pieces, two requests in flight,
-// and the audio goes to SAPI in slices of at most 100 ms with GetActions polled before each one. Everything here lives
-// for one Speak call; only the host connection (CPiperEngine::client) and the lexicon (CPiperEngine::lexicon) outlive it.
+// goes through the speech text rules first (spec 3.4a: links, symbol runs, repeated letters, the lexicon's
+// replacements, the swear filter, long words, numbers); its events keep the original text. The voice host synthesizes
+// the pieces, two requests in flight, and the audio goes to SAPI in slices of at most 100 ms with GetActions polled
+// before each one. Everything here lives for one Speak call; only the host connection (CPiperEngine::client) and the
+// lexicon (CPiperEngine::lexicon) outlive it.
 #include "engine.h"
 #include <algorithm>
 #include <climits>
@@ -307,9 +308,10 @@ SpeakSession::Outcome SpeakSession::prepare() {
 }
 
 // What each piece says (spec 3.4a), worked out once per Speak with one look at the lexicon file: links, symbol runs,
-// the user's replacements, the swear filter and, for an English voice, numbers (spoken_texts: a symbol run cut into
-// pieces goes on from piece to piece). A piece left with nothing but whitespace is silent; the last piece that is
-// heard ends the utterance (no sentence pause after it).
+// repeated letters, the user's replacements, the swear filter, long words and, for an English voice, numbers
+// (spoken_texts: a symbol or letter run, or a word, cut into pieces goes on from piece to piece). A piece left with
+// nothing but whitespace is silent (a skipped long word or link can leave one); the last piece that is heard ends the
+// utterance (no sentence pause after it).
 void SpeakSession::rewrite_pieces() {
     const TextRules& rules = engine_.lexicon().current();
     const bool english = config_.language_family.empty() ? voice_id_.starts_with(L"en_") : config_.language_family == "en";

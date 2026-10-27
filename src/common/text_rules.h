@@ -11,6 +11,8 @@ namespace piper_sapi {
 
 enum class LinkMode { Site, Link, Skip, Full };
 struct Replacement { std::wstring from; std::wstring to; bool whole_word = true; bool operator==(const Replacement&) const = default; };
+// What TextRules::long_word_limit may be: lexicon.cpp clamps what it reads to it, and the settings window what it writes.
+constexpr unsigned kMinLongWordLimit = 10, kMaxLongWordLimit = 100;
 
 struct TextRules {
     std::vector<Replacement> replacements;
@@ -20,7 +22,19 @@ struct TextRules {
     LinkMode links = LinkMode::Site;
     bool numbers = true;
     bool symbols = true;                        // trim_symbol_runs (1.1)
+    bool repeated_letters = true;               // trim_letter_runs (1.2)
+    bool long_words = true;                     // skip_long_words (1.2)
+    unsigned long_word_limit = 20;              // 10..100 (lexicon.cpp clamps on read; TextPage clamps on apply)
     bool operator==(const TextRules&) const = default;
+};
+
+// What a piece cut hard from the same text continues (spoken_texts passes it from piece to piece). Each shortening rule
+// reads its own part when the text starts and leaves there what the text ends in; the other parts it leaves alone.
+struct RunState {
+    size_t symbols = 0;     // length of the symbol run the text goes on with / ends in
+    char32_t letter = 0;    // the letter (case-folded) of the letter run the text goes on with / ends in, 0 = none
+    size_t letters = 0;     // its length
+    size_t word = 0;        // characters of the word the text goes on with / ends in (0 = none)
 };
 
 // Common English swear words with their usual forms (plurals, -ing, -in) and slurs, lower case; words that are as often
@@ -75,10 +89,28 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode);   // http(s):
 // older than Unicode: a BMP code point it gives no class at all is a symbol only in U+2000-U+2BFF and U+2E00-U+2E7F
 // (punctuation, arrows, dingbats: the newer emoji such as U+2705), elsewhere a letter (Georgian capitals, Javanese,
 // newer Han). A sign glued to a number, - + # $ U+00A3 U+20AC U+00A5 right before an ASCII digit, is no symbol: it ends
-// a run and stays ("Coffee.........$2.50" -> "Coffee...$2.50"). `run`, when given, is the length of the run the text
-// goes on with (0: none; a piece cut hard from the same run, spoken_texts) and comes back as the length of the run the
-// text ends in (0 when it ends in a letter, digit or whitespace).
-std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3, size_t* run = nullptr);
+// a run and stays ("Coffee.........$2.50" -> "Coffee...$2.50"). `run`, when given: its `symbols` is the length of the
+// run the text goes on with (0: none; a piece cut hard from the same run, spoken_texts) and comes back as the length of
+// the run the text ends in (0 when it ends in a letter, digit, whitespace or such a sign).
+std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3, RunState* run = nullptr);
+// Spec 3.4a repeated letters: a run of more than `keep` of the same letter keeps its first `keep` characters as written
+// and loses the rest: "wwww" -> "www", "soooooo" -> "sooo", "AAAAAaaaa" -> "AAA". Characters are those of
+// trim_symbol_runs (a letter with its marks is one; each goes or stays whole), and a letter is what that rule calls a
+// letter or digit, less the digits (C1_DIGIT; beyond U+FFFF the mathematical digits U+1D7CE-U+1D7FF). Two letters are
+// the same when their first code points are, case-insensitively: CharLowerW of each, which `letter` holds (beyond U+FFFF
+// the code point as it is). Digits (their place value), symbols (the other rule's), whitespace and a sign glued to a
+// number end a run and are never cut here. `run`, when given: its `letter` and `letters` are the run the text goes on
+// with (0 and 0: none) and come back as the run the text ends in (0 and 0 when it ends in anything but a letter).
+std::wstring trim_letter_runs(std::wstring_view text, size_t keep = 3, RunState* run = nullptr);
+// Spec 3.4a long words: a word, a maximal run of letters and digits (characters and classes as in trim_letter_runs: a
+// letter with its marks counts once; whitespace, symbols, hyphens, apostrophes and underscores end it), of more than
+// `limit` characters is removed with one adjacent whitespace character (the one before it, else the one after; the
+// same rule as LinkMode::Skip): "my key is laksjdhasd090a980sadasda ok" -> "my key is ok". `run`, when given: its
+// `word` is the length of the word the text goes on with (0: none), whose characters here count on from it, and comes
+// back as the length of the word the text ends in (0 when it ends in anything but a letter or digit). A word that goes
+// on past the end of the text is judged on what it has so far: a later text that takes it past the limit loses the
+// rest, while the part already given back stays.
+std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run = nullptr);
 // One left-to-right pass over the text: at each position the first rule (longest `from` first, equal lengths in list
 // order) whose `from` matches there, compared on CharUpperBuffW copies, is replaced by its `to` as written, and the
 // pass goes on after the matched text (each source span once; the output is not searched again). A whole-word rule
@@ -87,10 +119,12 @@ std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3, size_t* r
 std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules);  // longest `from` first, case-insensitive
 // The same pass with every (non-empty) word as a whole-word rule whose replacement is `replacement`.
 std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement);  // whole word, case-insensitive
-// links -> symbols -> replacements -> censor -> numbers (symbols only when rules.symbols; censor only when
-// rules.censor_enabled; numbers only when english_voice && rules.numbers)
+// links -> symbols -> repeated letters -> replacements -> censor -> long words -> numbers (each shortening rule only
+// when its flag is on: rules.symbols, rules.repeated_letters, rules.long_words with rules.long_word_limit; censor only
+// when rules.censor_enabled; numbers only when english_voice && rules.numbers). The shortening rules keep 3.
 // The censor uses default_censor_words() when rules.censor_words is empty, and "bleep" when rules.censor_replacement is.
-// `run` goes to trim_symbol_runs; with the symbol rule off it comes back 0.
-std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, size_t* run = nullptr);
+// `run` goes to the three shortening rules, each of which reads and leaves its own part; a rule that is off leaves its
+// part at 0 (none).
+std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run = nullptr);
 
 } // namespace piper_sapi

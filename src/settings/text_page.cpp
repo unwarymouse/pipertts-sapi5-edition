@@ -4,6 +4,7 @@
 #include <windowsx.h>
 #include <algorithm>
 #include <cstddef>
+#include <initializer_list>
 #include <iterator>
 #include <utility>
 #include "lexicon.h"
@@ -200,6 +201,12 @@ void TextPage::init_controls() {
     for (const wchar_t* name : kLinkNames) ComboBox_AddString(links, name);
     // The check box in front of this box is no static label, so the box gets its name for screen readers here.
     set_accessible_name(item(IDC_CENSOR_WORD), L"Replace swear words with");
+    // The long-word limit (named by the static before it) takes three digits; its spin button takes it as its buddy,
+    // which puts the spin at the box's right edge (UDS_ALIGNRIGHT), and keeps to 10..100.
+    const HWND spin = item(IDC_LONG_WORD_SPIN);
+    SendMessageW(spin, UDM_SETBUDDY, reinterpret_cast<WPARAM>(item(IDC_LONG_WORD_LIMIT)), 0);
+    SendMessageW(spin, UDM_SETRANGE32, kMinLongWordLimit, kMaxLongWordLimit);
+    Edit_LimitText(item(IDC_LONG_WORD_LIMIT), 3);
 }
 
 void TextPage::load(std::vector<std::wstring>& problems) {
@@ -217,6 +224,10 @@ void TextPage::load(std::vector<std::wstring>& problems) {
     ComboBox_SetCurSel(item(IDC_LINKS), mode == std::end(kLinkModes) ? 0 : static_cast<int>(mode - std::begin(kLinkModes)));
     CheckDlgButton(hwnd_, IDC_NUMBERS, rules.numbers ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd_, IDC_SYMBOLS, rules.symbols ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(hwnd_, IDC_LETTERS, rules.repeated_letters ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(hwnd_, IDC_LONG_WORDS, rules.long_words ? BST_CHECKED : BST_UNCHECKED);
+    SetDlgItemInt(hwnd_, IDC_LONG_WORD_LIMIT, rules.long_word_limit, FALSE);
+    update_long_word_controls();
     fill_list(replacements_.empty() ? -1 : 0);
 }
 
@@ -230,10 +241,16 @@ TextRules TextPage::read() const {
     r.links = mode >= 0 && mode < static_cast<int>(std::size(kLinkModes)) ? kLinkModes[mode] : LinkMode::Site;
     r.numbers = IsDlgButtonChecked(hwnd_, IDC_NUMBERS) == BST_CHECKED;
     r.symbols = IsDlgButtonChecked(hwnd_, IDC_SYMBOLS) == BST_CHECKED;
+    r.repeated_letters = IsDlgButtonChecked(hwnd_, IDC_LETTERS) == BST_CHECKED;
+    r.long_words = IsDlgButtonChecked(hwnd_, IDC_LONG_WORDS) == BST_CHECKED;
+    BOOL ok = FALSE;
+    const UINT limit = GetDlgItemInt(hwnd_, IDC_LONG_WORD_LIMIT, &ok, FALSE);
+    r.long_word_limit = ok ? std::clamp<unsigned>(limit, kMinLongWordLimit, kMaxLongWordLimit) : saved_.long_word_limit;   // blank: as saved
     return r;
 }
 
 bool TextPage::apply(std::wstring& error) {
+    show_long_word_limit();   // 500 typed is 100 stored, and the box says so
     const TextRules rules = read();
     if (rules == saved_) return true;
     std::string save_error;
@@ -269,10 +286,21 @@ INT_PTR TextPage::on_command(int id, int code) {
         case IDC_CENSOR_ENABLE:
         case IDC_NUMBERS:
         case IDC_SYMBOLS:
+        case IDC_LETTERS:
             if (code == BN_CLICKED) events_.changed();
+            break;
+        case IDC_LONG_WORDS:
+            if (code == BN_CLICKED) {
+                update_long_word_controls();
+                events_.changed();
+            }
             break;
         case IDC_CENSOR_WORD:
             if (code == EN_CHANGE) events_.changed();
+            break;
+        case IDC_LONG_WORD_LIMIT:   // typed, or stepped by the spin button (which sets the box's text)
+            if (code == EN_CHANGE) events_.changed();
+            else if (code == EN_KILLFOCUS) show_long_word_limit();   // as the Voice page's pause box
             break;
         case IDC_LINKS:
             if (code == CBN_SELCHANGE) events_.changed();
@@ -376,6 +404,20 @@ void TextPage::update_buttons() {
     const bool selected = selected_index() >= 0;
     enable_control(item(IDC_REPL_EDIT), selected);
     enable_control(item(IDC_REPL_REMOVE), selected);
+}
+
+// As the Voice page's Advanced sliders: the limit and what goes with it are enabled only while Skip long words is
+// ticked, the labels too, so their access key (Alt+H) leads nowhere while the box is off.
+void TextPage::update_long_word_controls() {
+    const bool on = IsDlgButtonChecked(hwnd_, IDC_LONG_WORDS) == BST_CHECKED;
+    for (const int id : {IDC_LONG_WORD_LABEL, IDC_LONG_WORD_LIMIT, IDC_LONG_WORD_SPIN, IDC_LONG_WORD_UNIT}) enable_control(item(id), on);
+}
+
+void TextPage::show_long_word_limit() {
+    BOOL ok = FALSE;
+    const UINT shown = GetDlgItemInt(hwnd_, IDC_LONG_WORD_LIMIT, &ok, FALSE);
+    const unsigned limit = read().long_word_limit;
+    if (!ok || shown != limit) SetDlgItemInt(hwnd_, IDC_LONG_WORD_LIMIT, limit, FALSE);
 }
 
 } // namespace piper_sapi::settings
