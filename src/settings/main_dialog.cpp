@@ -501,12 +501,13 @@ std::wstring control_ids(const std::vector<HWND>& controls) {
 }
 
 // A Ctrl(+Shift)+key press as the modal loop hands it to the message filter, with this thread's key state set to match
-// (SetKeyboardState changes this thread's state only).
+// (SetKeyboardState changes this thread's state only): Ctrl, and Shift when asked, down and nothing else, whatever the
+// real keyboard holds meanwhile (a user typing while the suite runs once made the filter see Ctrl+Alt+Tab). The state
+// as it was comes back afterwards.
 void press_with_ctrl(HWND target, WPARAM key, bool shift) {
     BYTE saved[256] = {};
     GetKeyboardState(saved);
-    BYTE keys[256];
-    std::copy(std::begin(saved), std::end(saved), std::begin(keys));
+    BYTE keys[256] = {};
     keys[VK_CONTROL] = keys[VK_LCONTROL] = 0x80;
     keys[VK_SHIFT] = keys[VK_LSHIFT] = shift ? 0x80 : 0;
     SetKeyboardState(keys);
@@ -1372,9 +1373,18 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     const std::vector<HWND> voice_cycle = tab_cycle(dlg);
     t.check(voice_cycle == voice_order, L"Tab visits the tab strip, the Voice page, then the rest:" + control_ids(voice_cycle));
 
+    // Whatever the real keyboard holds meanwhile (the user may type while the suite runs) is no part of the press: here
+    // Alt, held in this thread's key state, which the filter would take for Ctrl+Alt+Tab.
+    BYTE live[256] = {};
+    GetKeyboardState(live);
+    BYTE held[256];
+    std::copy(std::begin(live), std::end(live), std::begin(held));
+    held[VK_MENU] = held[VK_LMENU] = 0x80;
+    SetKeyboardState(held);
     press_with_ctrl(list, VK_TAB, false);
+    SetKeyboardState(live);
     t.check(TabCtrl_GetCurSel(tabs) == 1 && has_style(text_page, WS_VISIBLE) && !has_style(voice_page, WS_VISIBLE),
-            L"Ctrl+Tab shows the Speech text page");
+            L"Ctrl+Tab shows the Speech text page (with Alt held on the keyboard meanwhile)");
     const std::vector<HWND> text_order = enabled_controls(dlg, text_page, {
         IDC_TABS, IDC_REPL_LIST, IDC_REPL_ADD, IDC_REPL_EDIT, IDC_REPL_REMOVE, IDC_CENSOR_ENABLE, IDC_CENSOR_WORD,
         IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_BIAS, IDC_NUMBERS, IDC_SYMBOLS, IDC_LETTERS, IDC_LONG_WORDS, IDC_LONG_WORD_LIMIT,

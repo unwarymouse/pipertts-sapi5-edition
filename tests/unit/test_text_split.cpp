@@ -1,6 +1,7 @@
 #include <doctest.h>
 #include <string>
 #include "text_split.h"
+#include "utf.h"
 
 using namespace piper_sapi;
 
@@ -31,6 +32,25 @@ TEST_CASE("abbreviations and single letters do not end a sentence") {
     CHECK(pieces_of(L"(See note B). Then stop.").size() == 2);              // the '.' follows a bracket, not a letter
     CHECK(pieces_of(L"\u7d42\u308f\u308a\u3002Dr. Smith came.") ==          // the word starts with the piece
           std::vector<std::wstring>{L"\u7d42\u308f\u308a\u3002", L"Dr. Smith came."});
+}
+
+// The titles and abbreviations the bias research met (Task 16 fix round): ranks, offices, months, and the shorthand of
+// addresses, companies and documents end no sentence either.
+TEST_CASE("titles and abbreviations of the bias fields do not end a sentence") {
+    CHECK(pieces_of(L"Sgt. Smith arrived.").size() == 1);
+    CHECK(pieces_of(L"Sept. 5 is the day.").size() == 1);
+    CHECK(pieces_of(L"Call Gov. Lee.").size() == 1);
+    CHECK(pieces_of(L"The best. Then").size() == 2);                         // "best" is no title
+    CHECK(pieces_of(L"Dr. Smith lives in the U.S. today. Mr. Jones too.").size() == 2);
+    for (const wchar_t* title : {L"Sgt", L"Lt", L"Col", L"Capt", L"Cpt", L"Maj", L"Gen", L"Cpl", L"Pvt", L"Pfc", L"Cmdr", L"Cdr", L"Adm",
+                                 L"Lcdr", L"Gov", L"Rep", L"Sen", L"Hon", L"Rev", L"Fr", L"Pres", L"Jan", L"Feb", L"Mar", L"Apr", L"Jun",
+                                 L"Jul", L"Aug", L"Sep", L"Sept", L"Oct", L"Nov", L"Dec", L"Fig", L"Figs", L"Vol", L"Mt", L"Rd", L"Ave",
+                                 L"Blvd", L"Bros", L"Corp", L"Esq", L"Dept", L"Est", L"Approx", L"Misc", L"Univ", L"Tel", L"Ext", L"Bldg",
+                                 L"Hwy", L"Pkwy", L"Apt", L"Assn", L"Mfg", L"Mgmt", L"Mgr", L"Pkg", L"Govt", L"Intl", L"Attn", L"Appt", L"Co",
+                                 L"SGT", L"sgt"}) {
+        const std::wstring text = std::wstring(L"See ") + title + L". Smith now.";
+        CHECK_MESSAGE(pieces_of(text).size() == 1, to_utf8(text));
+    }
 }
 
 TEST_CASE("line breaks, ellipses, quotes and CJK terminators") {

@@ -21,7 +21,9 @@ namespace piper_sapi {
 namespace {
 using json = nlohmann::json;
 
-constexpr LONGLONG kMaxBiasBytes = 16LL * 1024 * 1024;   // as the lexicon: far beyond any dictionary
+constexpr LONGLONG kMaxBiasBytes = 1024 * 1024;   // the shipped files are some 20 KB: a bigger one is no dictionary
+constexpr size_t kMaxFromCharacters = 40;          // data/bias/README.md
+constexpr size_t kQuotedCharacters = 40;           // the most of a text an error message quotes
 
 constexpr const wchar_t* kNames[] = {L"none", L"common", L"computers", L"medical", L"engineering", L"financial", L"military"};
 constexpr const wchar_t* kTitles[] = {L"None", L"Common", L"Computers", L"Medical", L"Engineering", L"Financial", L"Military"};
@@ -32,9 +34,23 @@ constexpr PatternName kPatternNames[] = {{BiasPattern::MilitaryTime, "military_t
 constexpr wchar_t kPound = 0x00A3, kYen = 0x00A5, kEuro = 0x20AC;
 
 bool is_digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
+bool is_ascii_letter(wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z'); }
+bool is_letter(wchar_t c) { return is_letter_or_digit(c) && !is_digit(c); }
 unsigned digit_value(wchar_t c) { return static_cast<unsigned>(c - L'0'); }
 bool is_one_of(wchar_t c, std::wstring_view set) { return set.find(c) != std::wstring_view::npos; }
 wchar_t ascii_upper(wchar_t c) { return c >= L'a' && c <= L'z' ? static_cast<wchar_t>(c - L'a' + L'A') : c; }
+wchar_t ascii_lower(wchar_t c) { return c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c - L'A' + L'a') : c; }
+bool is_apostrophe(wchar_t c) { return c == L'\'' || c == 0x2019; }
+// What no dictionary text may hold: a C0 or C1 control character (NUL included) or DEL.
+bool is_control(wchar_t c) { return c < 0x20 || (c >= 0x7F && c <= 0x9F); }
+
+// `word` is `lower` (ASCII letters in lower case) in any case.
+bool same_word(std::wstring_view word, std::wstring_view lower) {
+    if (word.size() != lower.size()) return false;
+    for (size_t k = 0; k < word.size(); ++k)
+        if (ascii_lower(word[k]) != lower[k]) return false;
+    return true;
+}
 
 size_t digits_end(std::wstring_view t, size_t i) {
     while (i < t.size() && is_digit(t[i])) ++i;
@@ -65,7 +81,7 @@ bool read_all(const std::wstring& path, std::string& bytes, std::string& error) 
     const std::unique_ptr<void, decltype(&CloseHandle)> closer(file, &CloseHandle);
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(file, &size) || size.QuadPart > kMaxBiasBytes) {
-        error = to_utf8(path) + " is unreadable or larger than 16 MB";
+        error = to_utf8(path) + " is unreadable or larger than 1 MB";
         return false;
     }
     bytes.assign(static_cast<size_t>(size.QuadPart), '\0');
@@ -89,6 +105,42 @@ const json* member(const json& object, const char* key) {
     const auto it = object.find(key);
     return it == object.end() ? nullptr : &*it;
 }
+
+// A text for an error message: in quotes, at most its first kQuotedCharacters characters ("..." after a longer one),
+// control characters as '?'. An error message never holds a value whole: a file may make one megabytes long or
+// nested 100,000 deep, and json.hpp's dump() recurses into it (review I1).
+std::string quoted(const std::string& utf8) {
+    std::string out = "\"";
+    size_t characters = 0, i = 0;
+    for (; i < utf8.size(); ++i) {
+        const auto byte = static_cast<unsigned char>(utf8[i]);
+        if ((byte & 0xC0) != 0x80 && characters++ == kQuotedCharacters) break;   // the next character would be one too many
+        out += byte < 0x20 || byte == 0x7F ? '?' : utf8[i];
+    }
+    if (i < utf8.size()) out += "...";
+    return out + "\"";
+}
+
+// A JSON value for an error message: a text quoted, anything else by its type ("(an array)").
+std::string described(const json& value) {
+    if (value.is_string()) return quoted(value.get_ref<const std::string&>());
+    const std::string type = value.type_name();
+    if (type == "null") return "(null)";
+    return std::string(type == "array" || type == "object" ? "(an " : "(a ") + type + ")";
+}
+
+// What is wrong with a term's `from` (nullptr when nothing), as tools/check_bias.py sees it: a control character, more
+// than 40 characters, no letter or digit, whitespace at an end.
+const char* from_problem(const std::wstring& from) {
+    if (std::any_of(from.begin(), from.end(), is_control)) return "has a control character";
+    const auto characters = std::count_if(from.begin(), from.end(), [](wchar_t c) { return !is_low_surrogate(c); });
+    if (static_cast<size_t>(characters) > kMaxFromCharacters) return "has more than 40 characters";
+    if (std::none_of(from.begin(), from.end(), is_letter_or_digit)) return "has no letter or digit";
+    if (is_text_space(from.front()) || is_text_space(from.back())) return "has whitespace at an end";
+    return nullptr;
+}
+
+bool has_control(const std::wstring& text) { return std::any_of(text.begin(), text.end(), is_control); }
 
 // What is said, with each capital "A" that stands alone (between spaces or at an end) as "eh": espeak-ng reads a lone
 // "A" as the article, "eh" as the letter's name ("A P R" -> "eh P R"; "a share" stays).
@@ -122,9 +174,18 @@ bool read_terms(const json& list, BiasDictionary& out, std::string& error) {
             error = where + ": no \"from\" text";
             return false;
         }
+        if (const char* wrong = from_problem(term.from)) {
+            error = where + ": \"from\" " + wrong;
+            return false;
+        }
         const json* to = member(item, "to");
+        const std::string named = where + " " + quoted(from->get_ref<const std::string&>());
         if (!to || !text_of(*to, term.to) || term.to.empty()) {
-            error = where + " \"" + from->get_ref<const std::string&>() + "\": no \"to\" text";
+            error = named + ": no \"to\" text";
+            return false;
+        }
+        if (has_control(term.to)) {
+            error = named + ": \"to\" has a control character";
             return false;
         }
         term.to = letter_a_said(std::move(term.to));
@@ -141,15 +202,25 @@ bool read_terms(const json& list, BiasDictionary& out, std::string& error) {
 bool read_units(const json& object, BiasDictionary& out, std::string& error) {
     for (auto it = object.begin(); it != object.end(); ++it) {
         const json& words = it.value();
+        const std::string where = "units[" + quoted(it.key()) + "]";
+        const std::wstring key = to_utf16(it.key());
         BiasUnit unit;
-        if (it.key().empty() || !words.is_array() || words.size() != 2 || !text_of(words[0], unit.singular) ||
-            !text_of(words[1], unit.plural) || unit.singular.empty() || unit.plural.empty()) {
-            error = "units[\"" + it.key() + "\"]: not [singular, plural] (two non-empty texts)";
+        if (key.empty() || has_control(key)) {
+            error = where + ": an empty key, or one with a control character";
+            return false;
+        }
+        if (!words.is_array() || words.size() != 2 || !text_of(words[0], unit.singular) || !text_of(words[1], unit.plural) ||
+            unit.singular.empty() || unit.plural.empty()) {
+            error = where + ": not [singular, plural] (two non-empty texts)";
+            return false;
+        }
+        if (has_control(unit.singular) || has_control(unit.plural)) {
+            error = where + ": a control character in its words";
             return false;
         }
         unit.singular = letter_a_said(std::move(unit.singular));
         unit.plural = letter_a_said(std::move(unit.plural));
-        out.units.emplace(to_utf16(it.key()), std::move(unit));
+        out.units.emplace(key, std::move(unit));
     }
     return true;
 }
@@ -160,7 +231,7 @@ bool read_patterns(const json& list, BiasDictionary& out, std::string& error) {
             return name.is_string() && name.get_ref<const std::string&>() == p.name;
         });
         if (known == std::end(kPatternNames)) {
-            error = "patterns: unknown pattern " + name.dump();
+            error = "patterns: unknown pattern " + described(name);
             return false;
         }
         if (std::find(out.patterns.begin(), out.patterns.end(), known->pattern) == out.patterns.end()) out.patterns.push_back(known->pattern);
@@ -226,7 +297,8 @@ std::wstring time_half(unsigned v) {
 std::wstring military_words(unsigned hh, unsigned mm) { return time_half(hh) + L" " + (mm == 0 ? std::wstring(L"hundred") : time_half(mm)); }
 
 // The suffix after a time that ends at t[i] (glued, or after one space): Z, hrs, hours or h in any case, followed by
-// neither a letter nor a digit. What it says, with `end` after it; nullptr when there is none.
+// neither a letter nor a digit, nor by a full stop and a letter (an abbreviation: "0600 H.Q.", review m4). What it
+// says, with `end` after it; nullptr when there is none.
 const wchar_t* time_suffix_at(std::wstring_view t, size_t i, size_t& end) {
     struct Suffix { std::wstring_view text; const wchar_t* words; };
     static constexpr Suffix kSuffixes[] = {{L"HOURS", L" hours"}, {L"HRS", L" hours"}, {L"H", L" hours"}, {L"Z", L" zulu"}};
@@ -237,14 +309,49 @@ const wchar_t* time_suffix_at(std::wstring_view t, size_t i, size_t& end) {
         bool same = true;
         for (size_t k = 0; k < s.text.size() && same; ++k) same = ascii_upper(t[at + k]) == s.text[k];
         if (!same || (stop < t.size() && is_letter_or_digit(t[stop]))) continue;
+        if (stop + 1 < t.size() && t[stop] == L'.' && is_letter(t[stop + 1])) continue;
         end = stop;
         return s.words;
     }
     return nullptr;
 }
 
-// What may not stand right before a military time: a letter, a digit, '.', ':', ',', '/' or an amount sign.
-bool blocks_time_before(wchar_t c) { return is_letter_or_digit(c) || is_one_of(c, L".:,/") || is_amount_sign(c); }
+// The word that ends right before t[end] (ASCII letters, not the end of a longer word); empty when there is none.
+std::wstring_view word_before(std::wstring_view t, size_t end) {
+    size_t begin = end;
+    while (begin > 0 && is_ascii_letter(t[begin - 1])) --begin;
+    if (begin > 0 && is_letter_or_digit(t[begin - 1])) return {};
+    return t.substr(begin, end - begin);
+}
+
+// A cue one space before the run at t[i] that makes 1000-2359 a time (the controller's rule after the review): at, by,
+// until, till, from, to, before, after, between, around, approx (also "approx.") and approximately in any case, NLT and
+// NET in capitals, "later than" and "earlier than" (what Military's NLT term says), or "@", also glued ("@1400").
+bool time_cue_before(std::wstring_view t, size_t i) {
+    static constexpr std::wstring_view kCues[] = {L"at", L"by", L"until", L"till", L"from", L"to", L"before", L"after",
+                                                  L"between", L"around", L"approx", L"approximately"};
+    if (i == 0) return false;
+    if (t[i - 1] == L'@') return true;
+    if (i < 2 || !is_unit_space(t[i - 1])) return false;
+    if (t[i - 2] == L'@') return true;
+    const size_t end = t[i - 2] == L'.' ? i - 2 : i - 1;   // "approx. 1400"
+    const std::wstring_view word = word_before(t, end);
+    if (word.empty()) return false;
+    if (word == L"NLT" || word == L"NET") return true;
+    if (std::any_of(std::begin(kCues), std::end(kCues), [word](std::wstring_view cue) { return same_word(word, cue); })) return true;
+    if (!same_word(word, L"than") || end - word.size() < 2 || !is_unit_space(t[end - word.size() - 1])) return false;
+    const std::wstring_view before = word_before(t, end - word.size() - 1);
+    return same_word(before, L"later") || same_word(before, L"earlier");
+}
+
+// What may not stand right before a military time at t[i]: a letter, a digit, '.', ':', ',', '/', an amount sign, or a
+// '-' or '+' after a letter (a UTC offset: "UTC-0600", "GMT+0530", review m5).
+bool blocks_time_before(std::wstring_view t, size_t i) {
+    if (i == 0) return false;
+    const wchar_t c = t[i - 1];
+    if (is_letter_or_digit(c) || is_one_of(c, L".:,/") || is_amount_sign(c)) return true;
+    return (c == L'-' || c == L'+') && i >= 2 && is_letter(t[i - 2]);
+}
 
 // What may not follow one (without a suffix): a letter, a digit, '%', or '.', ':', ',' or '/' with a letter or digit
 // after it (a decimal, a time, a date). A full stop or comma that ends a sentence or clause may.
@@ -375,13 +482,17 @@ std::wstring apply_bias_units(std::wstring_view text, const BiasDictionary& d) {
         if (end + 1 < n && text[end] == L'.' && is_digit(text[end + 1])) end = digits_end(text, end + 1);
         const size_t at = end < n && is_unit_space(text[end]) ? end + 1 : end;
         const std::pair<const std::wstring, BiasUnit>* unit = nullptr;   // the longest key that fits there
+        bool apostrophe = false;                                           // a key there has an apostrophe after it
         for (const auto& entry : d.units) {
             const std::wstring& key = entry.first;
             if (key.empty() || key.size() > n - at || text.compare(at, key.size(), key) != 0) continue;
-            if (at + key.size() < n && is_letter_or_digit(text[at + key.size()])) continue;
+            const size_t after = at + key.size();
+            apostrophe = apostrophe || (after < n && is_apostrophe(text[after]));
+            if (key.size() == 1 && is_ascii_letter(key[0]) && at != end) continue;   // one letter: only glued (review I3)
+            if (after < n && is_letter_or_digit(text[after])) continue;
             if (!unit || key.size() > unit->first.size()) unit = &entry;
         }
-        if (!unit) {
+        if (!unit || apostrophe) {   // "5 mg's", "the 5 W's": the token stays as it is (review m8)
             i = end;
             continue;
         }
@@ -390,7 +501,15 @@ std::wstring apply_bias_units(std::wstring_view text, const BiasDictionary& d) {
         out.append(text.substr(copied, end - copied));
         out += L' ';
         out += one ? unit->second.singular : unit->second.plural;
-        copied = i = at + unit->first.size();
+        size_t resume = at + unit->first.size();
+        // A full stop after the key that a space and a word in lower case follow is the abbreviation's, no sentence end:
+        // it goes ("5 min. later", review m8).
+        if (resume < n && text[resume] == L'.') {
+            size_t next = resume + 1;
+            while (next < n && is_text_space(text[next])) ++next;
+            if (next > resume + 1 && next < n && IsCharLowerW(text[next])) ++resume;
+        }
+        copied = i = resume;
     }
     out.append(text.substr(copied));
     return out;
@@ -418,8 +537,10 @@ std::wstring rewrite_military_time(std::wstring_view t) {
         }
         size_t resume = end;
         const wchar_t* suffix = times.size() == runs.size() ? time_suffix_at(t, end, resume) : nullptr;
-        const bool alone = (i == 0 || !blocks_time_before(t[i - 1])) && (suffix || end == t.size() || !blocks_time_after(t, end));
-        if (times.size() == runs.size() && alone) {
+        const bool alone = !blocks_time_before(t, i) && (suffix || end == t.size() || !blocks_time_after(t, end));
+        // A time: its (first) number 0000-0959, or a suffix after it, or a cue before it; "2000 troops" is no time.
+        const bool cued = t[i] == L'0' || suffix || time_cue_before(t, i);
+        if (times.size() == runs.size() && alone && cued) {
             out.append(t.substr(copied, i - copied));
             for (size_t k = 0; k < times.size(); ++k) {
                 if (k > 0) out += L'-';
@@ -508,6 +629,7 @@ const BiasDictionary* BiasCache::current(const std::wstring& install_dir, std::w
     if (install_dir != install_dir_) {   // another install folder (another token): nothing kept is about it
         install_dir_ = install_dir;
         made_.clear();
+        good_.clear();
         reported_.clear();
     }
     const std::wstring common_path = bias_file(install_dir, L"common");
@@ -528,21 +650,29 @@ const BiasDictionary* BiasCache::current(const std::wstring& install_dir, std::w
     return made.usable ? &made.dictionary : nullptr;
 }
 
-// One file of a bias: true with `out` when it loads; else a line for `problem`, unless this state of the file (its
+// One file of a bias: true with `out` when it loads, or when it is there but fails and gave a dictionary before (that
+// one); a missing file forgets what it gave. A failure is a line for `problem`, unless this state of the file (its
 // last-write time; 0: missing) was said before.
 bool BiasCache::read(const std::wstring& path, unsigned long long last_write, BiasDictionary& out, std::string& problem) {
     std::string error;
     if (last_write != 0 && load_bias_file(path, out, &error)) {
         reported_.erase(path);
+        good_[path] = out;
         return true;
     }
-    if (last_write == 0) error = to_utf8(path) + " is missing";
+    if (last_write == 0) {
+        error = to_utf8(path) + " is missing";
+        good_.erase(path);
+    }
+    const auto kept = good_.find(path);
     const auto said = reported_.find(path);
     if (said == reported_.end() || said->second != last_write) {
         reported_[path] = last_write;
-        problem += (problem.empty() ? "" : "; ") + error;
+        problem += (problem.empty() ? "" : "; ") + error + (kept != good_.end() ? " (its last good reading stays)" : " (it adds nothing)");
     }
-    return false;
+    if (kept == good_.end()) return false;
+    out = kept->second;
+    return true;
 }
 
 } // namespace piper_sapi

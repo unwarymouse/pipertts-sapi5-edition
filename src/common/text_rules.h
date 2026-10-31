@@ -138,8 +138,9 @@ std::wstring apply_replacements(std::wstring_view text, const std::vector<Replac
 std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement);  // whole word, case-insensitive
 // links -> symbols -> repeated letters -> replacements -> bias -> censor -> long words -> numbers (each shortening rule
 // only when its flag is on: rules.symbols, rules.repeated_letters, rules.long_words with rules.long_word_limit; the
-// bias, apply_bias, only when `bias` is given and not empty: the caller loads the dictionary that rules.bias names;
-// censor only when rules.censor_enabled; numbers only when english_voice && rules.numbers). The shortening rules keep 3.
+// bias, apply_bias, only when english_voice and `bias` is given and not empty: the caller loads the dictionary that
+// rules.bias names, whose words are English; censor only when rules.censor_enabled; numbers only when english_voice &&
+// rules.numbers). The shortening rules keep 3.
 // The censor uses default_censor_words() when rules.censor_words is empty, and "bleep" when rules.censor_replacement is.
 // `run` goes to the three shortening rules, each of which reads and leaves its own part; a rule that is off leaves its
 // part at 0 (none).

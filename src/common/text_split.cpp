@@ -42,8 +42,15 @@ size_t skip_spaces(std::wstring_view text, size_t i) {
 // (lower-cased) are a title. Only letters count and only a '.' ends a letter-run: apostrophes, quotes,
 // brackets and hyphens are skipped, so "didn't" and "John's" are one run each.
 bool abbreviation_before(std::wstring_view text, size_t from, size_t dot) {
-    static constexpr std::wstring_view kTitles[] = {L"mr", L"mrs", L"ms", L"dr", L"st", L"vs", L"etc",
-                                                    L"no", L"prof", L"sr", L"jr", L"inc", L"ltd"};
+    static constexpr std::wstring_view kTitles[] = {
+        L"mr", L"mrs", L"ms", L"dr", L"st", L"vs", L"etc", L"no", L"prof", L"sr", L"jr", L"inc", L"ltd",
+        // From the normalization bias research (1.3): ranks, offices, months, and the shorthand of addresses, companies
+        // and documents.
+        L"sgt", L"lt", L"col", L"capt", L"cpt", L"maj", L"gen", L"cpl", L"pvt", L"pfc", L"cmdr", L"cdr", L"adm", L"lcdr",
+        L"gov", L"rep", L"sen", L"hon", L"rev", L"fr", L"pres", L"jan", L"feb", L"mar", L"apr", L"jun", L"jul", L"aug",
+        L"sep", L"sept", L"oct", L"nov", L"dec", L"fig", L"figs", L"vol", L"mt", L"rd", L"ave", L"blvd", L"bros", L"corp",
+        L"esq", L"dept", L"est", L"approx", L"misc", L"univ", L"tel", L"ext", L"bldg", L"hwy", L"pkwy", L"apt", L"assn",
+        L"mfg", L"mgmt", L"mgr", L"pkg", L"govt", L"intl", L"attn", L"appt", L"co"};
     if (dot == from || !std::iswalpha(text[dot - 1])) return false;     // after a bracket or quote: "B)."
     size_t start = dot;
     while (start > from && !is_text_space(text[start - 1])) --start;

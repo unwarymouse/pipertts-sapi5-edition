@@ -310,16 +310,16 @@ SpeakSession::Outcome SpeakSession::prepare() {
 // What each piece says (spec 3.4a), worked out once per Speak with one look at the lexicon file and one at the bias
 // dictionary it names: links, symbol runs, repeated letters, the user's replacements, the normalization bias, the swear
 // filter, long words and, for an English voice, numbers (spoken_texts: a symbol or letter run, or a word, cut into
-// pieces goes on from piece to piece). The bias is Common's dictionary with the field's over it (BiasCache); a bias file
-// that is missing or malformed adds nothing, logged once for each state the file is found in. A piece left with nothing
-// but whitespace is silent (a skipped long word or link can leave one); the last piece that is heard ends the utterance
-// (no sentence pause after it).
+// pieces goes on from piece to piece). The bias, for an English voice like the numbers, is Common's dictionary with the
+// field's over it (BiasCache); a bias file that is missing adds nothing, one that fails keeps what it last gave, each
+// logged once for each state the file is found in. A piece left with nothing but whitespace is silent (a skipped long
+// word or link can leave one); the last piece that is heard ends the utterance (no sentence pause after it).
 void SpeakSession::rewrite_pieces() {
     const TextRules& rules = engine_.lexicon().current();
     const bool english = config_.language_family.empty() ? voice_id_.starts_with(L"en_") : config_.language_family == "en";
     std::string problem;
     const BiasDictionary* bias = engine_.bias().current(paths_.install_dir, rules.bias, problem);
-    if (!problem.empty()) engine_log().log("normalization bias %ls: %s (the bias goes without it)", rules.bias.c_str(), problem.c_str());
+    if (!problem.empty()) engine_log().log("normalization bias %ls: %s", rules.bias.c_str(), problem.c_str());
     const std::vector<std::wstring> said = spoken_texts(steps_, rules, english, bias);
     for (Piece& piece : pieces_) {
         const std::wstring& original = steps_[piece.step].text;

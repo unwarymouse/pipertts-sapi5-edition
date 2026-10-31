@@ -8,9 +8,10 @@ namespace piper_sapi {
 
 // Spec 3.4a normalization bias: how a field says its shorthand aloud. One dictionary per bias, shipped as
 // {app}\bias\<name>.json in the format of data/bias/README.md, applied to what each piece says right after the user's
-// replacements (apply_text_rules). Common is the base of every other bias: the engine applies a field's dictionary
-// merged over Common's (merge_bias, BiasCache). Pure functions on UTF-16 text; "letter" and "digit" are
-// is_letter_or_digit's (text_rules.h), the digits of a number ASCII 0-9.
+// replacements (apply_text_rules), for English voices only, as the number rule: the dictionaries' words are English.
+// Common is the base of every other bias: the engine applies a field's dictionary merged over Common's (merge_bias,
+// BiasCache). Pure functions on UTF-16 text; "letter" and "digit" are is_letter_or_digit's (text_rules.h), the digits of
+// a number ASCII 0-9.
 
 struct BiasTerm {
     std::wstring from;          // as the file writes it
@@ -38,14 +39,19 @@ const std::vector<std::wstring>& bias_titles();
 std::wstring normalize_bias_name(std::wstring_view name);
 
 // A dictionary file's JSON (UTF-8, as in the file). False on a malformed file, with *error (when error is not null)
-// naming the entry and what is wrong with it: not a JSON object; "name" or "title" not text; "version" not 1; "terms"
-// not a list of objects whose "from" and "to" are non-empty text; "units" not an object of [singular, plural] pairs of
-// non-empty text; "patterns" not a list of known names ("military_time", "money_magnitudes"). Unknown fields are
-// ignored; of two terms with the same `from` (same casing) the first is kept. `out` is empty after a failure. In what is
-// said (a term's `to`, a unit's words) a capital "A" on its own (between spaces or at an end) becomes "eh": espeak-ng
-// reads a lone "A" as the article ("A P R" would be "uh P R"), "eh" as the letter's name.
+// naming the first bad entry and what is wrong with it: not a JSON object; "name" or "title" not text; "version" not 1;
+// "terms" not a list of objects whose "from" and "to" are non-empty text; a `from` with a control character, of more
+// than 40 characters, without a letter or digit, or with whitespace at an end; a `to` with a control character;
+// "units" not an object of [singular, plural] pairs of non-empty text, or a key or words with a control character;
+// "patterns" not a list of known names ("military_time", "money_magnitudes"). A control character is a C0 or C1 one
+// (NUL included) or DEL. An error text names a value by its type or quotes at most 40 characters of a text, never the
+// value whole (a file can nest one 100,000 deep). Unknown fields are ignored; of two terms with the same `from` (same
+// casing) the first is kept. `out` is empty after a failure. In what is said (a term's `to`, a unit's words) a capital
+// "A" on its own (between spaces or at an end) becomes "eh": espeak-ng reads a lone "A" as the article ("A P R" would
+// be "uh P R"), "eh" as the letter's name.
 bool parse_bias(std::string_view json_utf8, BiasDictionary& out, std::string* error);
-// The file read whole (a missing or unreadable one is an error too), then parse_bias; *error names the file.
+// The file read whole, at most 1 MB (a missing, unreadable or bigger one is an error too), then parse_bias; *error names
+// the file.
 bool load_bias_file(const std::wstring& path, BiasDictionary& out, std::string* error);
 
 // Terms, one left-to-right pass: at each position the first term (longest `from` first) whose `from` matches there
@@ -57,32 +63,41 @@ bool load_bias_file(const std::wstring& path, BiasDictionary& out, std::string* 
 std::wstring apply_bias_terms(std::wstring_view text, const BiasDictionary& d);
 // Units: a number (an ASCII digit run not glued to a letter, a digit or a currency sign before it, so an amount such
 // as "$5mm" is left to the money pattern, with an optional decimal part: "." and digits), then nothing or one space
-// (U+0020, U+00A0, U+2009 or U+202F), then a unit key, followed by neither a
-// letter nor a digit: the number stays, the key becomes its words after one space, singular when the number is exactly
-// "1" (not "1.0", nor the end of a larger number such as "2,1"): "5mg" -> "5 milligrams", "1 mg" -> "1 milligram",
-// "0.5mL" -> "0.5 millilitres", "16GB" -> "16 gigabytes"; "5mgx", "x5mg" and "mg" alone are untouched. Keys match
-// exactly (case-sensitive), the longest that fits first ("km/h" before "km").
+// (U+0020, U+00A0, U+2009 or U+202F), then a unit key, followed by neither a letter nor a digit: the number stays, the
+// key becomes its words after one space, singular when the number is exactly "1" (not "1.0", nor the end of a larger
+// number such as "2,1"): "5mg" -> "5 milligrams", "1 mg" -> "1 milligram", "0.5mL" -> "0.5 millilitres", "16GB" -> "16
+// gigabytes"; "5mgx", "x5mg" and "mg" alone are untouched. Keys match exactly (case-sensitive), the longest that fits
+// first ("km/h" before "km"). A key of one ASCII letter only glued to its number ("65W"; "Route 66 W" and "Grade 1 A"
+// are labels). A key with an apostrophe after it leaves the token as it is ("5 mg's", "the 5 W's"). A full stop after the
+// key that whitespace and a word in lower case follow is the abbreviation's and goes ("5 min. later" -> "5 minutes
+// later"); before a capital it ends the sentence and stays.
 std::wstring apply_bias_units(std::wstring_view text, const BiasDictionary& d);
 // Military time: a run of exactly four ASCII digits hhmm (hh 00-23, mm 00-59), optionally followed by Z, hrs, hours or
-// h in any case (glued, or after one space as for units; the suffix followed by neither a letter nor a digit), is read
-// hh then mm, "hundred" for mm 00; each two-digit part: 00 -> "zero zero", 01..09 -> "zero one".."zero nine", else
-// number_to_words; the suffix Z -> " zulu", hrs, hours and h -> " hours". "0600" -> "zero six hundred", "1430" ->
-// "fourteen thirty", "0605" -> "zero six zero five", "0015" -> "zero zero fifteen", "2359" -> "twenty three fifty
-// nine", "0600Z" -> "zero six hundred zulu", "0600 hrs" -> "zero six hundred hours", "2026" -> "twenty twenty six".
-// The character before the run is no letter, digit, '.', ':', ',', '/' or amount sign ($ # U+00A3 U+20AC U+00A5, as the
-// number rule leaves "$2000" to the voice); the one after it (without a suffix) no letter or digit, nor '.', ':', ','
-// or '/' followed by a letter or digit (a decimal, a time, a date), nor '%'; a sentence's full stop or comma may
-// follow. Runs joined by a '-' with a digit on each side form a chain, as in the number rule: a chain is read only
-// when each of its runs is such an hhmm (a range, "0600-0800" -> "zero six hundred-zero eight hundred"), so phone
-// numbers and ISO dates ("555-1234", "2026-10-31") stay for the number rule. "2400", "1260", "600", "12345", "06:00",
-// "1,430" and "3.1415" are untouched.
+// h in any case (glued, or after one space as for units; the suffix followed by neither a letter nor a digit, nor by a
+// full stop and a letter: "0600 H.Q."), is read hh then mm, "hundred" for mm 00; each two-digit part: 00 -> "zero
+// zero", 01..09 -> "zero one".."zero nine", else number_to_words; the suffix Z -> " zulu", hrs, hours and h -> "
+// hours". A run 0000-0959 is always a time; 1000-2359 only with a suffix or with a cue one space before it: at, by,
+// until, till, from, to, before, after, between, around, approx ("approx." too) or approximately in any case, NLT or
+// NET in capitals, "later than" or "earlier than", or "@" (also glued). "0600" -> "zero six hundred", "at 1430" ->
+// "at fourteen thirty", "0605" -> "zero six zero five", "0015" -> "zero zero fifteen", "by 2359" -> "by twenty three
+// fifty nine", "0600Z" -> "zero six hundred zulu", "1430 hrs" -> "fourteen thirty hours", "by 2026" -> "by twenty
+// twenty six"; "2000 troops", "1500 rounds" and "in 2026" stay for the number rule. The character before the run is no
+// letter, digit, '.', ':', ',', '/' or amount sign ($ # U+00A3 U+20AC U+00A5, as the number rule leaves "$2000" to the
+// voice), nor a '-' or '+' after a letter (a UTC offset: "UTC-0600"); the one after it (without a suffix) no letter or
+// digit, nor '.', ':', ',' or '/' followed by a letter or digit (a decimal, a time, a date), nor '%'; a sentence's full
+// stop or comma may follow. Runs joined by a '-' with a digit on each side form a chain, as in the number rule: a chain
+// is read only when each of its runs is such an hhmm and the first is a time by the rule above (a leading zero, a cue
+// before the chain or a suffix after it): "0600-0800" -> "zero six hundred-zero eight hundred", "from 1800-2000" ->
+// "from eighteen hundred-twenty hundred", while "1800-2000", phone numbers and ISO dates ("555-1234", "2026-10-31")
+// stay for the number rule. "2400", "1260", "600", "12345", "06:00", "1,430" and "3.1415" are untouched.
 std::wstring rewrite_military_time(std::wstring_view text);
 // Money magnitudes: [currency sign] integer part of 1-3 digits ["." decimals] magnitude, where the sign is one of
 // $ U+20AC U+00A3 U+00A5 (optional) and the magnitude K or k (thousand), M, m, MM, mm or mn (million), B, b, bn or bln
 // (billion), T or tn (trillion), as written, right after the number and followed by neither a letter nor a digit; the
 // character before the token (the sign, or the first digit) is no letter or digit, nor a '.' or ',' that follows a
-// digit (a larger number: "1,250K"). It becomes the number in words (the integer part in full: "two hundred fifty"; decimals " point " and
-// their digits one by one), the magnitude and, after a sign, the currency in the plural (the amount is never just one):
+// digit (a larger number: "1,250K"). It becomes the number in words (the integer part in full: "two hundred fifty";
+// decimals " point " and their digits one by one), the magnitude and, after a sign, the currency in the plural (the
+// amount is never just one):
 // "250K" -> "two hundred fifty thousand", "1.5M" -> "one point five million", "$1.5M" -> "one point five million
 // dollars", "$3bn" -> "three billion dollars", "$1M" -> "one million dollars", and with the pound, euro and yen signs
 // "pounds", "euros" and "yen" ("10k" after a pound sign -> "ten thousand pounds"). "$2.50", "1,250K", "M&A", "5MB" and
@@ -100,9 +115,10 @@ BiasDictionary merge_bias(const BiasDictionary& base, const BiasDictionary& fiel
 // The dictionary the lexicon names, for the engine (one per engine instance; Speak alone uses it, it is not
 // thread-safe): "none" gives nullptr; "common" the file bias_file(install_dir, "common"); any other bias that file
 // merged under the field's own (merge_bias). Each bias's dictionary is kept and made again when one of its files
-// changes (their last-write times, one GetFileAttributesEx each per call). A file that is missing or malformed adds
-// nothing (the other one still applies; neither: nullptr), and `problem` says so, once for each state a file is found
-// in, for the caller's log (empty otherwise).
+// changes (their last-write times, one GetFileAttributesEx each per call), or the install folder does. A missing file
+// adds nothing; a file that is there but cannot be read or parsed keeps the dictionary it last gave, if any (a save in
+// progress, a sharing violation); with nothing from either file the result is nullptr. `problem` says what went wrong,
+// once for each state a file is found in, for the caller's log (empty otherwise).
 class BiasCache {
 public:
     const BiasDictionary* current(const std::wstring& install_dir, std::wstring_view name, std::string& problem);
@@ -111,6 +127,7 @@ private:
     bool read(const std::wstring& path, unsigned long long last_write, BiasDictionary& out, std::string& problem);
     std::wstring install_dir_;
     std::map<std::wstring, Made> made_;                        // by bias name
+    std::map<std::wstring, BiasDictionary> good_;              // by file: the dictionary it last gave
     std::map<std::wstring, unsigned long long> reported_;      // a file whose problem was said, with its last-write time then
 };
 

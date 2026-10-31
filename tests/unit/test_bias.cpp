@@ -1,5 +1,6 @@
 #include <doctest.h>
 #include <windows.h>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -25,6 +26,13 @@ BiasDictionary parsed(const char* json) {
 
 void write_all(const std::filesystem::path& path, const std::string& text) {
     std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+}
+
+// A JSON escape for code point `cp` (six characters, backslash first), built at run time.
+std::string json_escape(unsigned cp) {
+    char text[8] = {};
+    std::snprintf(text, sizeof text, "%cu%04X", '\\', cp);
+    return text;
 }
 } // namespace
 
@@ -77,6 +85,79 @@ TEST_CASE("bias file: malformed entries are errors that name them; unknown field
     CHECK(d.patterns[0] == BiasPattern::MoneyMagnitudes); CHECK(d.patterns[1] == BiasPattern::MilitaryTime);   // the file's order
     CHECK_FALSE(d.empty());
     CHECK(BiasDictionary{}.empty());
+}
+
+// A malformed file fails with a short message and never crashes the program that speaks: an error text names a value's
+// type, or quotes at most 40 characters of a text, never the whole value (json.hpp's dump() recurses: review I1).
+TEST_CASE("bias file: a deeply nested or huge value fails cleanly with a short message") {
+    const std::string deep = std::string(100000, '[') + std::string(100000, ']');
+    const std::string head = R"({"name":"t","title":"T","version":1,)";
+    const std::string inputs[] = {
+        head + R"("terms":[],"units":{},"patterns":[)" + deep + "]}",
+        head + R"("terms":[)" + deep + R"(],"units":{},"patterns":[]})",
+        head + R"("terms":[],"units":{"mg":)" + deep + R"(},"patterns":[]})",
+        head + R"("terms":[],"units":{},"patterns":[")" + std::string(5000, 'p') + R"("]})",
+        head + R"("terms":[{"from":"ab","to":"a b"}],"units":{")" + std::string(5000, 'k') + R"(":["a"]},"patterns":[]})",
+    };
+    for (const std::string& json : inputs) {
+        BiasDictionary d;
+        std::string err;
+        CHECK_FALSE(parse_bias(json, d, &err));
+        CHECK_MESSAGE(err.size() < 120, err.substr(0, 200));
+        CHECK(d.empty());
+    }
+    std::string err;
+    BiasDictionary d;
+    CHECK_FALSE(parse_bias(head + R"("terms":[],"units":{},"patterns":[)" + deep + "]}", d, &err));
+    CHECK(err == "patterns: unknown pattern (an array)");
+    CHECK_FALSE(parse_bias(head + R"("terms":[],"units":{},"patterns":[")" + std::string(50, 'p') + R"("]})", d, &err));
+    CHECK(err == "patterns: unknown pattern \"" + std::string(40, 'p') + "...\"");
+}
+
+// What the loader refuses besides the shape (review m2, m3), as tools/check_bias.py does: a file over 1 MB; a `from`
+// with a control character, of more than 40 characters, without a letter or digit, or with whitespace at an end; a
+// control character (NUL included) in a `to`, a unit key or a unit's words. The first bad entry is named, and nothing
+// of the file is kept.
+TEST_CASE("bias file: the loader refuses what the format forbids") {
+    const std::string head = R"({"name":"t","title":"T","version":1,"patterns":[],)";
+    const std::string terms = head + R"("units":{},"terms":[{"from":"ok","to":"fine"},)";
+    const std::pair<std::string, const char*> bad[] = {
+        {terms + R"({"from":"a)" + json_escape(1) + R"(b","to":"x"}]})", "terms[1]"},
+        {terms + R"({"from":"abcdefghijklmnopqrstuvwxyzabcdefghijklmno","to":"x"}]})", "terms[1]"},   // 41
+        {terms + R"({"from":"...","to":"x"}]})", "terms[1]"},
+        {terms + R"({"from":" ab","to":"x"}]})", "terms[1]"},
+        {terms + R"({"from":"ab ","to":"x"}]})", "terms[1]"},
+        {terms + R"({"from":"ab","to":"x)" + json_escape(0) + R"(y"}]})", "terms[1]"},
+        {terms + R"({"from":"cd","to":"tab)" + json_escape(9) + R"(here"}]})", "terms[1]"},
+        {terms + R"({"from":"ef","to":"del)" + json_escape(0x7F) + R"("}]})", "terms[1]"},
+        {head + R"("terms":[],"units":{"mg":["milli)" + json_escape(0) + R"(gram","milligrams"]}})", "mg"},
+        {head + R"("terms":[],"units":{"mg":["milligram","milli)" + json_escape(0x85) + R"(grams"]}})", "mg"},
+        {head + R"("terms":[],"units":{"m)" + json_escape(7) + R"(g":["a","b"]}})", "units"},
+    };
+    for (const auto& [json, names] : bad) {
+        BiasDictionary d;
+        std::string err;
+        CHECK_MESSAGE(!parse_bias(json, d, &err), json);
+        CHECK_MESSAGE(err.find(names) != std::string::npos, (json + " -> " + err));
+        CHECK(d.empty());
+    }
+    BiasDictionary d;
+    std::string err;
+    CHECK_MESSAGE(parse_bias(terms + R"({"from":"abcdefghijklmnopqrstuvwxyzabcdefghijklmn","to":"x"},{"from":"C++","to":"C plus plus"},)"
+                             R"({"from":"caf)" + json_escape(0xE9) + R"(","to":"coffee"}]})", d, &err), err);   // 40, a letter among signs, a letter beyond ASCII
+    CHECK(d.terms.size() == 4);
+    // The file: at most 1 MB (the shipped ones are some 20 KB).
+    const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests";
+    std::filesystem::create_directories(dir);
+    const auto big = dir / L"bias_big.json";
+    const std::string valid = head + R"("units":{},"terms":[{"from":"ok","to":"fine"}]})";
+    write_all(big, valid + std::string(1024 * 1024 - valid.size(), ' '));   // exactly 1 MB: fine
+    CHECK_MESSAGE(load_bias_file(big.wstring(), d, &err), err);
+    write_all(big, valid + std::string(1024 * 1024 - valid.size() + 1, ' '));   // one byte more: refused
+    CHECK_FALSE(load_bias_file(big.wstring(), d, &err));
+    CHECK(err.find("1 MB") != std::string::npos);
+    CHECK(d.empty());
+    std::filesystem::remove(big);
 }
 
 TEST_CASE("bias terms: whole word, case rule, longest first, each span once") {
@@ -148,33 +229,91 @@ TEST_CASE("bias units: what a number is, the space, the longest key, singular on
     CHECK(apply_bias_units(L"", d).empty());
 }
 
+// A key that is one ASCII letter (review I3) is a unit only glued to its number: after a space it is a label or a
+// direction ("Highway 5 N", "Route 66 W", "Grade 1 A"). A label glued to its number is read ("Table 3W"): accepted.
+// Other one-character keys (the ohm sign) may follow a space, as SI writes "10 \u03A9".
+TEST_CASE("bias units: a key of one letter only glued to its number") {
+    const BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[],"patterns":[],"units":{"V":["volt","volts"],"W":["watt","watts"],
+        "N":["newton","newtons"],"J":["joule","joules"],"x":["time","times"],"y":["year","years"]}})");
+    CHECK(apply_bias_units(L"65W, 230V, 15x, 10y, 5N and 1J", d) == L"65 watts, 230 volts, 15 times, 10 years, 5 newtons and 1 joule");
+    CHECK(apply_bias_units(L"see Figure 5A", d) == L"see Figure 5A");
+    CHECK(apply_bias_units(L"Table 3W", d) == L"Table 3 watts");
+    CHECK(apply_bias_units(L"Grade 1 A, Highway 5 N, Route 66 W, the 5 W's, 3 x 4, 2 y", d) == L"Grade 1 A, Highway 5 N, Route 66 W, the 5 W's, 3 x 4, 2 y");
+    const BiasDictionary amps = parsed(R"({"name":"t","title":"T","version":1,"terms":[],"patterns":[],"units":{"A":["amp","amps"],")"
+                                       "\u03A9" R"(":["ohm","ohms"]}})");
+    CHECK(apply_bias_units(L"Grade 1 A, a 5A fuse, 10 \u03A9 and 1\u03A9", amps) == L"Grade 1 A, a 5 amps fuse, 10 ohms and 1 ohm");
+}
+
+// What follows a unit key (review m8): an abbreviation's full stop before a word in lower case goes ("5 min. later":
+// no sentence ends there); an apostrophe after the key leaves the token as it is ("5 mg's", "the 5 W's").
+TEST_CASE("bias units: an abbreviation's full stop before a lowercase word goes, an apostrophe keeps the token") {
+    const BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[],"patterns":[],"units":{"min":["minute","minutes"],
+        "mg":["milligram","milligrams"],"W":["watt","watts"]}})");
+    CHECK(apply_bias_units(L"5 min. later, 2 min.  then", d) == L"5 minutes later, 2 minutes  then");
+    CHECK(apply_bias_units(L"wait 5 min. Then go. 5 min.", d) == L"wait 5 minutes. Then go. 5 minutes.");   // a sentence end stays
+    CHECK(apply_bias_units(L"5 min.later 5 min.5", d) == L"5 minutes.later 5 minutes.5");                 // no space: the stop stays
+    CHECK(apply_bias_units(L"5 mg's, 5mg\u2019s, 5W's and 5mg' too", d) == L"5 mg's, 5mg\u2019s, 5W's and 5mg' too");
+}
+
 TEST_CASE("military time") {
     CHECK(rewrite_military_time(L"meet at 0600") == L"meet at zero six hundred");
-    CHECK(rewrite_military_time(L"1430") == L"fourteen thirty");
+    CHECK(rewrite_military_time(L"at 1430") == L"at fourteen thirty");
     CHECK(rewrite_military_time(L"0605") == L"zero six zero five");
     CHECK(rewrite_military_time(L"0015") == L"zero zero fifteen");
-    CHECK(rewrite_military_time(L"2359") == L"twenty three fifty nine");
+    CHECK(rewrite_military_time(L"by 2359") == L"by twenty three fifty nine");
     CHECK(rewrite_military_time(L"0600Z") == L"zero six hundred zulu");
     CHECK(rewrite_military_time(L"0600 hrs") == L"zero six hundred hours");
     CHECK(rewrite_military_time(L"0600hrs, 0700 hours, 0800h") == L"zero six hundred hours, zero seven hundred hours, zero eight hundred hours");
     CHECK(rewrite_military_time(L"2400 1260 600 12345 06:00 1,430 3.1415") == L"2400 1260 600 12345 06:00 1,430 3.1415");
-    CHECK(rewrite_military_time(L"in 2026") == L"in twenty twenty six");
+    CHECK(rewrite_military_time(L"in 2026") == L"in 2026");   // no cue: the number rule reads it
+    CHECK(rewrite_military_time(L"by 2026") == L"by twenty twenty six");
+}
+
+// When a four-digit run is a time (the controller's cue rule, after the review): 0000-0959 always; 1000-2359 only with
+// a suffix or a cue one space before it (at, by, until, till, from, to, NLT, NET, before, after, between, around,
+// approx, approximately, @); a range when its first number has a leading zero, a cue or a suffix, and both are times.
+TEST_CASE("military time: a leading zero, a suffix or a cue makes a time") {
+    CHECK(rewrite_military_time(L"2000 troops") == L"2000 troops");
+    CHECK(rewrite_military_time(L"at 2000") == L"at twenty hundred");
+    CHECK(rewrite_military_time(L"1500 rounds") == L"1500 rounds");
+    CHECK(rewrite_military_time(L"by 1430") == L"by fourteen thirty");
+    CHECK(rewrite_military_time(L"0600 brief") == L"zero six hundred brief");
+    CHECK(rewrite_military_time(L"1430hrs") == L"fourteen thirty hours");
+    CHECK(rewrite_military_time(L"0600-0800") == L"zero six hundred-zero eight hundred");
+    CHECK(rewrite_military_time(L"1800-2000") == L"1800-2000");
+    CHECK(rewrite_military_time(L"from 1800-2000") == L"from eighteen hundred-twenty hundred");
+    CHECK(rewrite_military_time(L"1800-2000 hrs") == L"eighteen hundred-twenty hundred hours");
+    CHECK(rewrite_military_time(L"in 2026") == L"in 2026");
+    CHECK(rewrite_military_time(L"by 2026") == L"by twenty twenty six");
+    CHECK(rewrite_military_time(L"At 1200, until 1300, till 1400, from 1500 to 1600, NLT 1700, NET 1800, before 1900, after 2000") ==
+          L"At twelve hundred, until thirteen hundred, till fourteen hundred, from fifteen hundred to sixteen hundred, NLT seventeen hundred, "
+          L"NET eighteen hundred, before nineteen hundred, after twenty hundred");
+    CHECK(rewrite_military_time(L"between 2100, around 2200, approx 2300, approx. 1000, approximately 1100, @ 1200, @1300") ==
+          L"between twenty one hundred, around twenty two hundred, approx twenty three hundred, approx. ten hundred, approximately eleven hundred, "
+          L"@ twelve hundred, @thirteen hundred");
+    // Military's NLT term has said "no later than" by the time the patterns run.
+    CHECK(rewrite_military_time(L"no later than 1400, not earlier than 1500, more than 1600") ==
+          L"no later than fourteen hundred, not earlier than fifteen hundred, more than 1600");
+    CHECK(rewrite_military_time(L"net 1500, NLTX 1500, cat 1500, at  1500, at\n1500, in 1500, (at)1500") == L"net 1500, NLTX 1500, cat 1500, at  1500, at\n1500, in 1500, (at)1500");
 }
 
 // Where the brief left the edges open (bias.h): a sentence's full stop or comma may follow, a number glued to a sign,
-// a decimal, a time or a date may not; chains read only as ranges.
+// a decimal, a time or a date may not; chains read only as ranges; no suffix runs into an abbreviation and no UTC offset
+// is a time (review m4, m5).
 TEST_CASE("military time: what may touch it, ranges, suffixes in any case") {
-    CHECK(rewrite_military_time(L"RTB at 0600. Then 1200, 1300; (1400) 1500: done") ==
-          L"RTB at zero six hundred. Then twelve hundred, thirteen hundred; (fourteen hundred) fifteen hundred: done");
-    CHECK(rewrite_military_time(L"0000 1000 0001") == L"zero zero hundred ten hundred zero zero zero one");
-    CHECK(rewrite_military_time(L"$2000 #1430 No.1430 v:1430 1/1430") == L"$2000 #1430 No.1430 v:1430 1/1430");
-    CHECK(rewrite_military_time(L"1430.5 1430,5 1430:00 1430/31 1430% 1430s A1430") == L"1430.5 1430,5 1430:00 1430/31 1430% 1430s A1430");
+    CHECK(rewrite_military_time(L"RTB at 0600. Then at 1200, by 1300; (at 1400) until 1500: done") ==
+          L"RTB at zero six hundred. Then at twelve hundred, by thirteen hundred; (at fourteen hundred) until fifteen hundred: done");
+    CHECK(rewrite_military_time(L"0000 at 1000 0001") == L"zero zero hundred at ten hundred zero zero zero one");
+    CHECK(rewrite_military_time(L"$0600 #0600 No.0600 v:0600 1/0600 at $2000") == L"$0600 #0600 No.0600 v:0600 1/0600 at $2000");
+    CHECK(rewrite_military_time(L"0630.5 0630,5 0630:00 0630/31 0630% 0630s A0630") == L"0630.5 0630,5 0630:00 0630/31 0630% 0630s A0630");
     CHECK(rewrite_military_time(L"0600-0800 and 0600-0800Z") == L"zero six hundred-zero eight hundred and zero six hundred-zero eight hundred zulu");
     CHECK(rewrite_military_time(L"call 555-1234 or 1-800-555-1234 on 2026-10-31 or 0600-2400") ==
           L"call 555-1234 or 1-800-555-1234 on 2026-10-31 or 0600-2400");
     CHECK(rewrite_military_time(L"0600HRS 0600 Hours 0600z 0600 Z") == L"zero six hundred hours zero six hundred hours zero six hundred zulu zero six hundred zulu");
     CHECK(rewrite_military_time(L"0600 history 0600Zulu 0600  hrs") == L"zero six hundred history 0600Zulu zero six hundred  hrs");
     CHECK(rewrite_military_time(L"0600hrs.") == L"zero six hundred hours.");
+    CHECK(rewrite_military_time(L"0600 H.Q. and 0700h.q. at 1400Z.") == L"zero six hundred H.Q. and 0700h.q. at fourteen hundred zulu.");
+    CHECK(rewrite_military_time(L"UTC-0600, GMT+0530, T-0100 and -0600") == L"UTC-0600, GMT+0530, T-0100 and -zero six hundred");
     CHECK(rewrite_military_time(L"").empty());
 }
 
@@ -244,7 +383,7 @@ TEST_CASE("merge_bias: the field's terms and units win, Common's others still ap
     CHECK(merged.units.at(L"Hz").singular == L"hertz");
     REQUIRE(merged.patterns.size() == 1);
     CHECK(merged.patterns[0] == BiasPattern::MilitaryTime);
-    CHECK(apply_bias(L"5 m, 2km at 1430 for $1M", merged) == L"5 meters, 2 kilometres at fourteen thirty for $1M");
+    CHECK(apply_bias(L"5m, 2km at 1430 for $1M", merged) == L"5 meters, 2 kilometres at fourteen thirty for $1M");
     const BiasDictionary over_nothing = merge_bias(BiasDictionary{}, field);
     CHECK(over_nothing.terms.size() == 3);
     CHECK(merge_bias(common, BiasDictionary{}).patterns.empty());
@@ -269,7 +408,7 @@ TEST_CASE("bias file: a capital A on its own in what is said becomes eh, which t
     CHECK(to_of(L"PA") == L"P eh");
     CHECK(d.units.at(L"q").singular == L"eh q");
     CHECK(d.units.at(L"q").plural == L"eh qs");
-    CHECK(apply_bias(L"APR 5 q", d) == L"eh P R 5 eh qs");
+    CHECK(apply_bias(L"APR 5q", d) == L"eh P R 5 eh qs");
 }
 
 TEST_CASE("the seven biases, their titles and names read leniently") {
@@ -304,8 +443,8 @@ TEST_CASE("spoken_texts hands the dictionary to every piece") {
 }
 
 // What the engine keeps (controller's amendment 1): for a field bias, Common's dictionary with the field's over it, made
-// again when either file changes; a file that is missing or malformed adds nothing and is said once for each state it is
-// found in.
+// again when either file changes. A missing file adds nothing; a file that is there but cannot be read keeps its last
+// good dictionary, if it had one (review m9). Each problem is said once for each state a file is found in.
 TEST_CASE("BiasCache: Common under the field, both files followed, each problem said once") {
     const auto install = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"bias_cache";
     std::filesystem::remove_all(install);
@@ -353,18 +492,45 @@ TEST_CASE("BiasCache: Common under the field, both files followed, each problem 
     d = cache.current(dir, L"medical", problem);
     REQUIRE(d != nullptr);
     CHECK(problem.find("medical.json") != std::string::npos);           // malformed: said
-    CHECK(apply_bias(L"BP btw", *d) == L"bee pee by-the-way");          // and it adds nothing
+    CHECK(apply_bias(L"BP btw", *d) == L"blood pressure by-the-way");   // and its last good dictionary stays
     CHECK(cache.current(dir, L"medical", problem) != nullptr);
     CHECK(problem.empty());
     CHECK(cache.current(dir, L"military", problem) != nullptr);         // another field, its file missing: Common
     CHECK(problem.find("military.json") != std::string::npos);
     CHECK(problem.find("common.json") == std::string::npos);
+    write_all(install / L"bias" / L"engineering.json", "{");
+    d = cache.current(dir, L"engineering", problem);                    // malformed from the start: nothing to keep
+    REQUIRE(d != nullptr);
+    CHECK(problem.find("engineering.json") != std::string::npos);
+    CHECK(apply_bias(L"BP btw", *d) == L"bee pee by-the-way");
     std::filesystem::remove(common);
     std::filesystem::remove(medical);
-    CHECK(cache.current(dir, L"medical", problem) == nullptr);          // both gone: no bias
+    CHECK(cache.current(dir, L"medical", problem) == nullptr);          // both gone: no bias, nothing kept
     CHECK(problem.find("common.json") != std::string::npos);
     CHECK(problem.find("medical.json") != std::string::npos);           // missing now, malformed before: a new state
     std::filesystem::remove_all(install);
+}
+
+// Another install folder (review m10): nothing kept for the first is taken for the second, even when its files carry the
+// same last-write times (the stage and the installer copy the dictionaries with their times).
+TEST_CASE("BiasCache: another install folder starts afresh") {
+    const auto root = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"bias_cache_folders";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / L"one" / L"bias");
+    std::filesystem::create_directories(root / L"two" / L"bias");
+    const std::string head = R"({"name":"common","title":"Common","version":1,"units":{},"patterns":[],"terms":)";
+    write_all(root / L"one" / L"bias" / L"common.json", head + R"([{"from":"BP","to":"bee pee"}]})");
+    write_all(root / L"two" / L"bias" / L"common.json", head + R"([{"from":"BP","to":"blood pressure"}]})");
+    std::filesystem::last_write_time(root / L"two" / L"bias" / L"common.json", std::filesystem::last_write_time(root / L"one" / L"bias" / L"common.json"));
+    BiasCache cache;
+    std::string problem;
+    const BiasDictionary* d = cache.current((root / L"one").wstring(), L"common", problem);
+    REQUIRE(d != nullptr);
+    CHECK(apply_bias(L"BP", *d) == L"bee pee");
+    d = cache.current((root / L"two").wstring(), L"common", problem);
+    REQUIRE(d != nullptr);
+    CHECK(apply_bias(L"BP", *d) == L"blood pressure");
+    std::filesystem::remove_all(root);
 }
 
 // The dictionaries shipped in data/bias (Task 15 research), as the engine loads them from {app}\bias: each parses, is the

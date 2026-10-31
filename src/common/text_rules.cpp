@@ -657,7 +657,7 @@ std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bo
         run->letters = 0;
     }
     said = apply_replacements(said, rules.replacements);
-    if (bias && !bias->empty()) said = apply_bias(said, *bias);
+    if (bias && english_voice && !bias->empty()) said = apply_bias(said, *bias);   // English words, as the number rule
     if (rules.censor_enabled) {
         const std::vector<std::wstring>& words = rules.censor_words.empty() ? default_censor_words() : rules.censor_words;
         said = apply_censor(said, words, rules.censor_replacement.empty() ? std::wstring_view(L"bleep") : std::wstring_view(rules.censor_replacement));

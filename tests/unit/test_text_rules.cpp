@@ -67,15 +67,24 @@ TEST_CASE("apply_text_rules: the bias runs after the user's replacements and bef
     CHECK(apply_text_rules(L"BP 120 and NVDA and 5mg", rules, true, nullptr, &d) == L"blood pressure one twenty and en vee dee ay and five milligrams");
     CHECK(apply_text_rules(L"BP 120", rules, true, nullptr, nullptr) == L"BP one twenty");
 }
+// The dictionaries are English (review I2): like the number rule, the bias is for English voices only, so a French or
+// German voice keeps reading "5 km" and "btw" its own way.
+TEST_CASE("apply_text_rules: a voice that is not English gets no bias") {
+    BiasDictionary d; std::string err;
+    REQUIRE(parse_bias(R"({"name":"t","title":"T","version":1,"terms":[{"from":"BP","to":"blood pressure"},{"from":"btw","to":"by the way"}],"units":{"km":["kilometre","kilometres"]},"patterns":[]})", d, &err));
+    TextRules rules;
+    CHECK(apply_text_rules(L"BP 120, btw 5 km", rules, false, nullptr, &d) == L"BP 120, btw 5 km");
+    CHECK(apply_text_rules(L"BP 120, btw 5 km", rules, true, nullptr, &d) == L"blood pressure one twenty, by the way five kilometres");
+}
 TEST_CASE("apply_text_rules: what the bias says goes through the swear filter, the long-word rule and the number rule") {
     BiasDictionary d; std::string err;
     REQUIRE_MESSAGE(parse_bias(R"({"name":"t","title":"T","version":1,"terms":[{"from":"BS","to":"bullshit"},{"from":"XYZ","to":"abcdefghijklmnopqrstuvwxyz"},
-        {"from":"!!!","to":"bang"},{"from":"HRS","to":"hours"}],"units":{"mg":["milligram","milligrams"]},"patterns":["military_time"]})", d, &err), err);
+        {"from":"zzz","to":"snoring"},{"from":"HRS","to":"hours"}],"units":{"mg":["milligram","milligrams"]},"patterns":["military_time"]})", d, &err), err);
     TextRules rules;
-    CHECK(apply_text_rules(L"BS and XYZ!", rules, true, nullptr, &d) == L"bleep and !");   // filtered, then skipped
-    CHECK(apply_text_rules(L"go !!!!!! now", rules, true, nullptr, &d) == L"go bang now");  // the symbol rule ran first: "!!!"
+    CHECK(apply_text_rules(L"BS and XYZ!", rules, true, nullptr, &d) == L"bleep and !");      // filtered, then skipped
+    CHECK(apply_text_rules(L"go zzzzzz now", rules, true, nullptr, &d) == L"go snoring now");  // the letter rule ran first: "zzz"
     CHECK(apply_text_rules(L"0600 HRS, 1 mg", rules, true, nullptr, &d) == L"zero six hundred hours, one milligram");
-    CHECK(apply_text_rules(L"BP 5mg 0600", rules, false, nullptr, &d) == L"BP 5 milligrams zero six hundred");   // any voice: the number rule stays English-only
+    CHECK(apply_text_rules(L"0600, 5mg", rules, false, nullptr, &d) == L"0600, 5mg");   // a voice that is not English: no bias, as no number rule
     rules.censor_enabled = false;
     rules.long_words = false;
     CHECK(apply_text_rules(L"BS and XYZ!", rules, true, nullptr, &d) == L"bullshit and abcdefghijklmnopqrstuvwxyz!");
