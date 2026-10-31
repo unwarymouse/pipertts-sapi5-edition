@@ -36,7 +36,10 @@ no BOM, LF line endings, 2-space indent, entries sorted by `from` (ordinal), one
   - `to`: the spoken form, as words separated by single spaces. To spell letters, write them separated by spaces:
     "C P U". To say an acronym as a word, write it as the voice should say it, in lowercase: "sequel", "gooey",
     "nasa". To expand, write the words: "blood pressure". Write numbers as words ("every four hours"), never as
-    digits. Plain ASCII where possible; a hyphen between syllables is fine ("jay-son").
+    digits. Plain ASCII where possible; a hyphen between syllables is fine ("jay-son"). A standalone capital
+    "A" in `to` is the letter: the engine speaks it as "eh" (the voices read a bare "A" as the article).
+    Common is the base of every other bias (the engine merges a field's file over `common.json`), so a field
+    file need not repeat Common's everyday shorthand; where it does, the field's reading wins.
   - `note` (optional): a short remark for the reviewer (ambiguity, why this reading, source).
 - `units`: a unit written after a number ("5mg", "5 mg", "0.5mL") is spoken as the number followed by the unit's
   words: `"unit": ["singular", "plural"]`. Keys are case-sensitive and matched exactly ("mL" and "ml" are two

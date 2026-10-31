@@ -502,23 +502,30 @@ the settings window and re-read by the engine when its modification time changes
   the Speech text tab, above the Numbers box: None, Common (default), Computers, Medical, Engineering,
   Financial, Military; `"bias": "common"` in `lexicon.json` (a missing or unknown name reads as common,
   "none" turns the bias off). Each bias is a dictionary shipped as `{app}ias\<name>.json` (format and
-  conventions: `data/bias/README.md`; researched per field) with three parts, applied in this order right
-  after the user's replacements, so the user's own rules win:
+  conventions: `data/bias/README.md`; researched per field). Common is the base of every other bias: the
+  engine merges the field's file over `common.json` (the field's entries win where a `from` or a unit key
+  is the same; the patterns are the field's only), so a Medical user still hears "by the way" for btw. The
+  three parts are applied in the order units → terms → patterns, right after the user's replacements, so
+  the user's own rules win:
   - **terms**: how the field says an acronym or shorthand aloud, spelled ("CPU" → "C P U"), as a word ("SQL" →
     "sequel") or expanded ("BP" → "blood pressure", "btw" → "by the way"); whole-word matches (neighbours
     neither letters nor digits), longest `from` first, each source span once; a `from` with an uppercase letter
     matches that exact casing only ("IT" never touches "it"), an all-lowercase `from` matches any casing. The
-    same letters read differently per bias ("ER", "AC", "CO", "IR", "PT"), which is the point.
+    same letters read differently per bias ("ER", "AC", "CO", "IR", "PT"), which is the point. In a spoken
+    form a standalone capital "A" means the letter: the loader turns it into "eh", which the voices read as
+    the letter name (espeak-ng reads a bare "A" as the article "uh").
   - **units** written after a number, glued or with one space (`5mg`, `5 mg`, `0.5mL`, `16GB`): the number is
     kept for the number rule and the unit becomes its words, singular for exactly 1 ("1 mg" → "1 milligram",
-    "5mg" → "5 milligrams"); keys are matched exactly ("mL" and "ml" are two keys).
+    "5mg" → "5 milligrams"); keys are matched exactly ("mL" and "ml" are two keys), longest key first
+    ("mg/dL" before "mg"); units run before terms, so "yr" can be both a unit after a number and a
+    standalone term.
   - **patterns** in code, switched on by the file: `military_time` (Military): a standalone four-digit `hhmm`
     with hh 00-23 and mm 00-59, optionally followed by `Z`, `hrs`, `hours` or `h`, is read as the military
     says it: "0600" → "zero six hundred", "1430" → "fourteen thirty", "0605" → "zero six zero five", "0015" →
     "zero zero fifteen", "2359" → "twenty three fifty nine", "0600Z" → "zero six hundred zulu", "0600 hrs" →
     "zero six hundred hours"; "2400", "1260", three- or five-digit runs are untouched; a year such as 2026 is
     read "twenty twenty six", which is how years are said. `money_magnitudes` (Financial): a number with a
-    magnitude letter (K/k thousand, M/m/MM/mm million, B/b/bn billion, T trillion), with an integer part of up
+    magnitude letter (K/k thousand, M/m/MM/mm/mn million, B/b/bn/bln billion, T/tn trillion), with an integer part of up
     to three digits and an optional decimal part, is read as an ordinary number plus the magnitude ("250K" →
     "two hundred fifty thousand", "1.5M" → "one point five million"); with a currency sign before it ($ € £ ¥)
     the currency follows ("$1.5M" → "one point five million dollars", "£10k" → "ten thousand pounds", "one
