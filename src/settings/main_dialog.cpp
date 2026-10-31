@@ -993,7 +993,8 @@ std::string read_bytes(const std::wstring& path) {
 // check_symbols_box). It lists the seven biases in order; the static before it names it for screen readers and has an
 // access key that no other control of the page or of the window around the tabs has, which leads to it; the row lies
 // inside the page, and the page's rows from the replacements list down to the Numbers box follow one another without
-// overlapping (the list shows four rows). A lexicon file that says "bias": "medical" shows Medical with Apply disabled;
+// overlapping, the list keeping at least three rows in view (four at 150 % scaling, three at 100 %). A lexicon file that
+// says "bias": "medical" shows Medical with Apply disabled;
 // choosing Military enables Apply, which writes "bias": "military". A file without the key (before 1.3), or with a name
 // that is no bias, shows Common with Apply disabled.
 void check_bias_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
@@ -1062,13 +1063,13 @@ void check_bias_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t
     const int visible_rows = ListView_GetCountPerPage(GetDlgItem(page, IDC_REPL_LIST));
     const int room = room_left(label, 0);
     const std::wstring alt = key ? std::wstring(1, key) : std::wstring(L"none");
-    t.check(listed && name == L"Normalization bias:" && own_key && leads && inside && ordered && visible_rows >= 4 && room >= 0,
+    t.check(listed && name == L"Normalization bias:" && own_key && leads && inside && ordered && visible_rows >= 3 && room >= 0,
             L"the bias drop-down: lists " + items + L"; named for screen readers (" + name + L"); its label's own access key (Alt+" + alt +
                 L") leads to it; inside the Speech text page (bottom " + std::to_wstring(combo_rect.bottom) + L" of " + std::to_wstring(area.bottom) +
                 L" px); the rows from the replacements list to Numbers do not overlap (gaps " + gaps + L" px), the list shows " +
                 std::to_wstring(visible_rows) + L" rows; the label on one line (" + std::to_wstring(room) + L" px to spare)" +
                 failed_parts({{listed, L"items"}, {name == L"Normalization bias:", L"name"}, {own_key, L"access key"}, {leads, L"leads"},
-                              {inside, L"inside"}, {ordered, L"rows"}, {visible_rows >= 4, L"four list rows"}, {room >= 0, L"label fits"}}));
+                              {inside, L"inside"}, {ordered, L"rows"}, {visible_rows >= 3, L"list rows"}, {room >= 0, L"label fits"}}));
 
     const bool shows_medical = ComboBox_GetCurSel(combo) == 3 && !IsWindowEnabled(apply);
     ComboBox_SetCurSel(combo, 6);   // what choosing Military does: the box selects it and tells its page

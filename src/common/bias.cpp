@@ -4,6 +4,7 @@
 #include "bias.h"
 #include <windows.h>
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <iterator>
@@ -12,6 +13,7 @@
 #include <json.hpp>
 #include "paths.h"
 #include "text_rules.h"
+#include "text_split.h"
 #include "utf.h"
 
 namespace piper_sapi {
@@ -56,7 +58,8 @@ bool read_all(const std::wstring& path, std::string& bytes, std::string& error) 
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-        error = "cannot open " + to_utf8(path) + " (error " + std::to_string(GetLastError()) + ")";
+        const DWORD code = GetLastError();
+        error = "cannot open " + to_utf8(path) + " (error " + std::to_string(code) + ")";
         return false;
     }
     const std::unique_ptr<void, decltype(&CloseHandle)> closer(file, &CloseHandle);
@@ -87,6 +90,28 @@ const json* member(const json& object, const char* key) {
     return it == object.end() ? nullptr : &*it;
 }
 
+// What is said, with each capital "A" that stands alone (between spaces or at an end) as "eh": espeak-ng reads a lone
+// "A" as the article, "eh" as the letter's name ("A P R" -> "eh P R"; "a share" stays).
+std::wstring letter_a_said(std::wstring said) {
+    for (size_t i = 0; i < said.size(); ++i) {
+        if (said[i] != L'A' || (i > 0 && said[i - 1] != L' ') || (i + 1 < said.size() && said[i + 1] != L' ')) continue;
+        said.replace(i, 1, L"eh");
+        ++i;
+    }
+    return said;
+}
+
+// The order terms are tried in at a position: longest `from` first; at one length an exact_case term before one that
+// matches any casing ("PT", physical therapy, before "pt", patient), then `from` in ordinal order. Of two equal `from`s
+// the first stays where it was (stable), which keeps the file's first.
+void sort_terms(std::vector<BiasTerm>& terms) {
+    std::stable_sort(terms.begin(), terms.end(), [](const BiasTerm& a, const BiasTerm& b) {
+        if (a.from.size() != b.from.size()) return a.from.size() > b.from.size();
+        if (a.exact_case != b.exact_case) return a.exact_case;
+        return a.from < b.from;
+    });
+}
+
 bool read_terms(const json& list, BiasDictionary& out, std::string& error) {
     for (size_t i = 0; i < list.size(); ++i) {
         const json& item = list[i];
@@ -102,15 +127,12 @@ bool read_terms(const json& list, BiasDictionary& out, std::string& error) {
             error = where + " \"" + from->get_ref<const std::string&>() + "\": no \"to\" text";
             return false;
         }
+        term.to = letter_a_said(std::move(term.to));
         term.exact_case = std::any_of(term.from.begin(), term.from.end(), [](wchar_t c) { return IsCharUpperW(c) != FALSE; });
         term.key = term.exact_case ? term.from : upper(term.from);
         out.terms.push_back(std::move(term));
     }
-    // Longest first, then in ordinal order (so of two casings of one word the exact one comes before the all-lowercase
-    // one, which matches any casing); of two equal `from`s the first in the file stays.
-    std::stable_sort(out.terms.begin(), out.terms.end(), [](const BiasTerm& a, const BiasTerm& b) {
-        return a.from.size() != b.from.size() ? a.from.size() > b.from.size() : a.from < b.from;
-    });
+    sort_terms(out.terms);   // equal `from`s end up side by side, the file's first one first
     out.terms.erase(std::unique(out.terms.begin(), out.terms.end(), [](const BiasTerm& a, const BiasTerm& b) { return a.from == b.from; }),
                     out.terms.end());
     return true;
@@ -125,6 +147,8 @@ bool read_units(const json& object, BiasDictionary& out, std::string& error) {
             error = "units[\"" + it.key() + "\"]: not [singular, plural] (two non-empty texts)";
             return false;
         }
+        unit.singular = letter_a_said(std::move(unit.singular));
+        unit.plural = letter_a_said(std::move(unit.plural));
         out.units.emplace(to_utf16(it.key()), std::move(unit));
     }
     return true;
@@ -232,9 +256,10 @@ bool blocks_time_after(std::wstring_view t, size_t j) {
 // ---- money magnitudes ----
 
 struct Magnitude { std::wstring_view text; const wchar_t* words; };
-constexpr Magnitude kMagnitudes[] = {   // the two-letter ones first
-    {L"MM", L"million"}, {L"mm", L"million"}, {L"bn", L"billion"}, {L"K", L"thousand"}, {L"k", L"thousand"},
-    {L"M", L"million"}, {L"m", L"million"}, {L"B", L"billion"}, {L"b", L"billion"}, {L"T", L"trillion"},
+constexpr Magnitude kMagnitudes[] = {   // the longer ones first
+    {L"bln", L"billion"}, {L"MM", L"million"}, {L"mm", L"million"}, {L"mn", L"million"}, {L"bn", L"billion"},
+    {L"tn", L"trillion"}, {L"K", L"thousand"}, {L"k", L"thousand"}, {L"M", L"million"}, {L"m", L"million"},
+    {L"B", L"billion"}, {L"b", L"billion"}, {L"T", L"trillion"},
 };
 
 const wchar_t* currency_words(wchar_t sign) {
@@ -253,6 +278,15 @@ std::wstring amount_words(unsigned v) {
     std::wstring w = number_to_words(static_cast<int>(v / 100)) + L" hundred";
     if (v % 100 != 0) w += L" " + number_to_words(static_cast<int>(v % 100));
     return w;
+}
+
+// ---- the engine's cache ----
+
+// A file's last-write time; 0 when there is no such file.
+unsigned long long last_write_time(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) || (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    return (static_cast<unsigned long long>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
 }
 } // namespace
 
@@ -316,6 +350,9 @@ std::wstring apply_bias_terms(std::wstring_view text, const BiasDictionary& d) {
         if (const BiasTerm* hit = term_at(text, up, i, d)) {
             out += hit->to;
             i += hit->key.size();
+            // An abbreviation's full stop that ends the text is the sentence's too ("pears, etc."): it stays.
+            if (hit->from.back() == L'.' && hit->to.back() != L'.' && std::all_of(text.begin() + static_cast<std::ptrdiff_t>(i), text.end(), is_text_space))
+                out += L'.';
         } else {
             out += text[i++];
         }
@@ -329,7 +366,8 @@ std::wstring apply_bias_units(std::wstring_view text, const BiasDictionary& d) {
     size_t copied = 0;   // text[copied, ...) is not in out yet
     const size_t n = text.size();
     for (size_t i = 0; i < n;) {
-        if (!is_digit(text[i]) || (i > 0 && is_letter_or_digit(text[i - 1]))) {   // a number glued to a word is none ("x5mg")
+        // A number glued to a word is none ("x5mg"); one glued to a currency sign is an amount, not a measurement ("$5mm").
+        if (!is_digit(text[i]) || (i > 0 && (is_letter_or_digit(text[i - 1]) || currency_words(text[i - 1]) != nullptr))) {
             ++i;
             continue;
         }
@@ -440,32 +478,71 @@ std::wstring rewrite_money_magnitudes(std::wstring_view t) {
 }
 
 std::wstring apply_bias(std::wstring_view text, const BiasDictionary& d) {
-    std::wstring said = apply_bias_units(apply_bias_terms(text, d), d);
+    std::wstring said = apply_bias_terms(apply_bias_units(text, d), d);
     for (const BiasPattern pattern : d.patterns)
         said = pattern == BiasPattern::MilitaryTime ? rewrite_military_time(said) : rewrite_money_magnitudes(said);
     return said;
+}
+
+BiasDictionary merge_bias(const BiasDictionary& base, const BiasDictionary& field) {
+    BiasDictionary merged;
+    merged.name = field.name;
+    merged.title = field.title;
+    merged.terms = field.terms;
+    std::vector<std::wstring> taken;   // the field's `from`s, sorted for the look-up
+    for (const BiasTerm& t : field.terms) taken.push_back(t.from);
+    std::sort(taken.begin(), taken.end());
+    for (const BiasTerm& t : base.terms)
+        if (!std::binary_search(taken.begin(), taken.end(), t.from)) merged.terms.push_back(t);
+    sort_terms(merged.terms);
+    merged.units = field.units;
+    merged.units.insert(base.units.begin(), base.units.end());   // a key the field has keeps the field's words
+    merged.patterns = field.patterns;
+    return merged;
 }
 
 const BiasDictionary* BiasCache::current(const std::wstring& install_dir, std::wstring_view name, std::string& problem) {
     problem.clear();
     const std::wstring wanted = normalize_bias_name(name);
     if (wanted == L"none") return nullptr;
-    const std::wstring path = bias_file(install_dir, wanted);
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    unsigned long long stamp = 0;   // the file's last-write time; 0: no file
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) && !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-        stamp = (static_cast<unsigned long long>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
-    if (loaded_ && path == path_ && stamp == last_write_) return ok_ ? &dictionary_ : nullptr;
-    loaded_ = true;
-    path_ = path;
-    last_write_ = stamp;
-    std::string error;
-    ok_ = stamp != 0 && load_bias_file(path, dictionary_, &error);
-    if (!ok_) {
-        dictionary_ = BiasDictionary{};
-        problem = stamp == 0 ? to_utf8(path) + " is missing" : error;
+    if (install_dir != install_dir_) {   // another install folder (another token): nothing kept is about it
+        install_dir_ = install_dir;
+        made_.clear();
+        reported_.clear();
     }
-    return ok_ ? &dictionary_ : nullptr;
+    const std::wstring common_path = bias_file(install_dir, L"common");
+    const std::wstring field_path = wanted == L"common" ? std::wstring() : bias_file(install_dir, wanted);
+    const unsigned long long common_time = last_write_time(common_path);
+    const unsigned long long field_time = field_path.empty() ? 0 : last_write_time(field_path);
+    const auto kept = made_.find(wanted);
+    if (kept != made_.end() && kept->second.common == common_time && kept->second.field == field_time)
+        return kept->second.usable ? &kept->second.dictionary : nullptr;
+    BiasDictionary common, field;
+    const bool common_ok = read(common_path, common_time, common, problem);
+    const bool field_ok = !field_path.empty() && read(field_path, field_time, field, problem);
+    Made& made = made_[wanted];
+    made.common = common_time;
+    made.field = field_time;
+    made.usable = common_ok || field_ok;
+    made.dictionary = common_ok && field_ok ? merge_bias(common, field) : field_ok ? std::move(field) : std::move(common);
+    return made.usable ? &made.dictionary : nullptr;
+}
+
+// One file of a bias: true with `out` when it loads; else a line for `problem`, unless this state of the file (its
+// last-write time; 0: missing) was said before.
+bool BiasCache::read(const std::wstring& path, unsigned long long last_write, BiasDictionary& out, std::string& problem) {
+    std::string error;
+    if (last_write != 0 && load_bias_file(path, out, &error)) {
+        reported_.erase(path);
+        return true;
+    }
+    if (last_write == 0) error = to_utf8(path) + " is missing";
+    const auto said = reported_.find(path);
+    if (said == reported_.end() || said->second != last_write) {
+        reported_[path] = last_write;
+        problem += (problem.empty() ? "" : "; ") + error;
+    }
+    return false;
 }
 
 } // namespace piper_sapi

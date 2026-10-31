@@ -50,7 +50,7 @@ private:
     HostClient client_;              // only Speak touches it (SAPI serializes Speak per instance)
     std::wstring client_voice_;      // the voice client_ is connected to
     LexiconCache lexicon_;           // the speech text rules (spec 3.4a), re-read when the file changes; Speak's alone
-    BiasCache bias_;                 // the normalization bias dictionary the rules name (<install>\bias), the same way
+    BiasCache bias_;                 // the normalization bias the rules name (<install>\bias, Common under the field), the same way
 };
 
 HRESULT run_settings_ui(HWND parent, const std::wstring& install_dir);

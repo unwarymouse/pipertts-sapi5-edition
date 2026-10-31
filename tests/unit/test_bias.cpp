@@ -2,12 +2,16 @@
 #include <windows.h>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <utility>
+#include <vector>
+#include <json.hpp>
 #include "bias.h"
 #include "paths.h"
 #include "speak_plan.h"
 #include "text_rules.h"
+#include "utf.h"
 
 using namespace piper_sapi;
 
@@ -97,6 +101,31 @@ TEST_CASE("bias terms: neighbours in the original text, punctuation, the output 
     CHECK(apply_bias_terms(L"BP", BiasDictionary{}) == L"BP");
 }
 
+// At one position and one length an exact-case term wins over one that matches any casing (controller's amendment 5,
+// from the medical research): "PT" is physical therapy, "pt" any other way a patient.
+TEST_CASE("bias terms: at the same length an exact-case term comes before an any-case one") {
+    const BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[{"from":"pt","to":"patient"},{"from":"PT","to":"physical therapy"},
+        {"from":"Pt","to":"platinum"},{"from":"zz","to":"any"},{"from":"ZY","to":"exact"},{"from":"ab","to":"a b"},{"from":"pH","to":"p H"}],"units":{},"patterns":[]})");
+    REQUIRE(d.terms.size() == 7);
+    const wchar_t* const order[] = {L"PT", L"Pt", L"ZY", L"pH", L"ab", L"pt", L"zz"};   // exact ones first ("pH" before "ab"), each kind in ordinal order
+    for (size_t i = 0; i < 7; ++i) CHECK(d.terms[i].from == order[i]);
+    CHECK(apply_bias_terms(L"PT 12", d) == L"physical therapy 12");
+    CHECK(apply_bias_terms(L"pt is stable", d) == L"patient is stable");
+    CHECK(apply_bias_terms(L"Pt wire, pT and PT.", d) == L"platinum wire, patient and physical therapy.");
+}
+
+// An abbreviation's full stop that ends the text is the sentence's full stop too: it stays after what is said.
+TEST_CASE("bias terms: a full stop of the term that ends the sentence stays") {
+    const BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[{"from":"etc.","to":"et cetera"},{"from":"e.g.","to":"for example"},
+        {"from":"U.S.","to":"U.S."},{"from":"BP","to":"blood pressure"}],"units":{},"patterns":[]})");
+    CHECK(apply_bias_terms(L"apples, pears, etc.", d) == L"apples, pears, et cetera.");
+    CHECK(apply_bias_terms(L"apples, etc. \r\n", d) == L"apples, et cetera. \r\n");
+    CHECK(apply_bias_terms(L"etc. and e.g. this", d) == L"et cetera and for example this");   // inside a sentence: said as written
+    CHECK(apply_bias_terms(L"(etc.)", d) == L"(et cetera)");
+    CHECK(apply_bias_terms(L"in the U.S.", d) == L"in the U.S.");                              // a `to` that ends in one keeps just that
+    CHECK(apply_bias_terms(L"high BP.", d) == L"high blood pressure.");                       // the text's own full stop
+}
+
 TEST_CASE("bias units after numbers") {
     BiasDictionary d; std::string err;
     REQUIRE(parse_bias(R"({"name":"t","title":"T","version":1,"terms":[],"units":{"mg":["milligram","milligrams"],"mL":["millilitre","millilitres"],"GB":["gigabyte","gigabytes"]},"patterns":[]})", d, &err));
@@ -168,15 +197,79 @@ TEST_CASE("money magnitudes: every magnitude, decimals, what may touch the token
     CHECK(rewrite_money_magnitudes(L"(4K) -$2M 4K TV") == L"(four thousand) -two million dollars four thousand TV");
     CHECK(rewrite_money_magnitudes(L"$ 5M 5M$") == L"$ five million five million$");   // the sign glued to the number only
     CHECK(rewrite_money_magnitudes(L"").empty());
+    // The lowercase and British forms (controller's amendment 4), as written.
+    CHECK(rewrite_money_magnitudes(L"\u00A32bln, 3mn and 1.2tn") == L"two billion pounds, three million and one point two trillion");
+    CHECK(rewrite_money_magnitudes(L"2Bln 3MN 1.2TN 5bl 5bln5") == L"2Bln 3MN 1.2TN 5bl 5bln5");
 }
 
-TEST_CASE("apply_bias: terms, then units, then the patterns the dictionary names") {
+// Units first, so a number keeps the unit its abbreviation is after it ("5 yr" -> "5 years") before a term with the same
+// letters takes the abbreviation alone ("yr" -> "year"); terms before the patterns, so a term such as "401k" keeps the
+// money pattern off it (controller's amendment 3).
+TEST_CASE("apply_bias: units, then terms, then the patterns the dictionary names") {
     const BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[{"from":"BP","to":"blood pressure"}],
         "units":{"mg":["milligram","milligrams"]},"patterns":["military_time","money_magnitudes"]})");
     CHECK(apply_bias(L"BP at 1430, 5mg, $1.5M", d) == L"blood pressure at fourteen thirty, 5 milligrams, one point five million dollars");
     const BiasDictionary terms_only = parsed(R"({"name":"t","title":"T","version":1,"terms":[{"from":"BP","to":"blood pressure"}],"units":{},"patterns":[]})");
     CHECK(apply_bias(L"BP at 1430, 5mg, $1.5M", terms_only) == L"blood pressure at 1430, 5mg, $1.5M");
     CHECK(apply_bias(L"BP at 1430", BiasDictionary{}) == L"BP at 1430");
+    const BiasDictionary yr = parsed(R"({"name":"t","title":"T","version":1,"terms":[{"from":"401k","to":"four oh one K"},{"from":"yr","to":"year"}],
+        "units":{"yr":["year","years"],"mg":["milligram","milligrams"],"mg/dL":["milligram per decilitre","milligrams per decilitre"]},"patterns":["money_magnitudes"]})");
+    CHECK(apply_bias(L"5 yr, 1 yr, per yr", yr) == L"5 years, 1 year, per year");
+    CHECK(apply_bias(L"my 401k, 401K and 250k", yr) == L"my four oh one K, four oh one K and two hundred fifty thousand");
+    CHECK(apply_bias(L"90 mg/dL and 5mg", yr) == L"90 milligrams per decilitre and 5 milligrams");   // the longest key at a position
+    // A number glued to a currency sign is an amount, never a measurement: Common's "mm" (millimetres) under Financial
+    // leaves "$5mm" to the money pattern.
+    const BiasDictionary money = merge_bias(parsed(R"({"name":"common","title":"Common","version":1,"terms":[],"units":{"mm":["millimetre","millimetres"],
+        "GB":["gigabyte","gigabytes"]},"patterns":[]})"), parsed(R"({"name":"financial","title":"Financial","version":1,"terms":[],"units":{},"patterns":["money_magnitudes"]})"));
+    CHECK(apply_bias(L"$5mm, \u20AC2mm and 5mm", money) == L"five million dollars, two million euros and 5 millimetres");
+    CHECK(apply_bias_units(L"$16GB #5mm", money) == L"$16GB #5 millimetres");
+}
+
+// Common is the base of every other bias (controller's amendment 1): the field's entries over Common's.
+TEST_CASE("merge_bias: the field's terms and units win, Common's others still apply, the patterns are the field's") {
+    const BiasDictionary common = parsed(R"({"name":"common","title":"Common","version":1,"terms":[{"from":"AC","to":"air conditioning"},
+        {"from":"SQL Server","to":"S Q L server"},{"from":"btw","to":"by the way"}],"units":{"km":["kilometre","kilometres"],"m":["metre","metres"]},
+        "patterns":["money_magnitudes"]})");
+    const BiasDictionary field = parsed(R"({"name":"engineering","title":"Engineering","version":1,"terms":[{"from":"AC","to":"alternating current"},
+        {"from":"DC","to":"direct current"},{"from":"SQL","to":"sequel"}],"units":{"m":["meter","meters"],"Hz":["hertz","hertz"]},"patterns":["military_time"]})");
+    const BiasDictionary merged = merge_bias(common, field);
+    CHECK(merged.name == L"engineering");
+    CHECK(merged.title == L"Engineering");
+    REQUIRE(merged.terms.size() == 5);   // AC once
+    CHECK(merged.terms[0].from == L"SQL Server");   // still longest first
+    CHECK(apply_bias(L"AC and DC, btw: SQL Server or SQL", merged) == L"alternating current and direct current, by the way: S Q L server or sequel");
+    REQUIRE(merged.units.size() == 3);
+    CHECK(merged.units.at(L"m").plural == L"meters");
+    CHECK(merged.units.at(L"km").plural == L"kilometres");
+    CHECK(merged.units.at(L"Hz").singular == L"hertz");
+    REQUIRE(merged.patterns.size() == 1);
+    CHECK(merged.patterns[0] == BiasPattern::MilitaryTime);
+    CHECK(apply_bias(L"5 m, 2km at 1430 for $1M", merged) == L"5 meters, 2 kilometres at fourteen thirty for $1M");
+    const BiasDictionary over_nothing = merge_bias(BiasDictionary{}, field);
+    CHECK(over_nothing.terms.size() == 3);
+    CHECK(merge_bias(common, BiasDictionary{}).patterns.empty());
+}
+
+// espeak-ng reads a standalone capital "A" as the article: "A P R" would be said "uh P R" (controller's amendment 2).
+TEST_CASE("bias file: a capital A on its own in what is said becomes eh, which the voices read as the letter") {
+    const BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[{"from":"APR","to":"A P R"},{"from":"pps","to":"a share"},
+        {"from":"EH","to":"eh"},{"from":"AA","to":"A A"},{"from":"AWS","to":"AWS"},{"from":"A-1","to":"A-one"},{"from":"PA","to":"P A"}],
+        "units":{"q":["A q","A qs"]},"patterns":[]})");
+    const auto to_of = [&d](const wchar_t* from) {
+        for (const BiasTerm& t : d.terms)
+            if (t.from == from) return t.to;
+        return std::wstring(L"(none)");
+    };
+    CHECK(to_of(L"APR") == L"eh P R");
+    CHECK(to_of(L"pps") == L"a share");     // the small a is the article
+    CHECK(to_of(L"EH") == L"eh");
+    CHECK(to_of(L"AA") == L"eh eh");
+    CHECK(to_of(L"AWS") == L"AWS");         // a letter inside a word is no letter alone
+    CHECK(to_of(L"A-1") == L"A-one");       // only spaces and the ends bound it
+    CHECK(to_of(L"PA") == L"P eh");
+    CHECK(d.units.at(L"q").singular == L"eh q");
+    CHECK(d.units.at(L"q").plural == L"eh qs");
+    CHECK(apply_bias(L"APR 5 q", d) == L"eh P R 5 eh qs");
 }
 
 TEST_CASE("the seven biases, their titles and names read leniently") {
@@ -210,46 +303,91 @@ TEST_CASE("spoken_texts hands the dictionary to every piece") {
     CHECK(spoken_texts(steps, TextRules{}, true)[0] == L"BP one twenty.");
 }
 
-TEST_CASE("BiasCache follows the file the lexicon names") {
+// What the engine keeps (controller's amendment 1): for a field bias, Common's dictionary with the field's over it, made
+// again when either file changes; a file that is missing or malformed adds nothing and is said once for each state it is
+// found in.
+TEST_CASE("BiasCache: Common under the field, both files followed, each problem said once") {
     const auto install = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"bias_cache";
+    std::filesystem::remove_all(install);
     std::filesystem::create_directories(install / L"bias");
+    const auto common = install / L"bias" / L"common.json";
     const auto medical = install / L"bias" / L"medical.json";
-    std::filesystem::remove(medical);
-    std::filesystem::remove(install / L"bias" / L"military.json");
-    const std::string one = R"({"name":"medical","title":"Medical","version":1,"terms":[{"from":"BP","to":"blood pressure"}],"units":{},"patterns":[]})";
-    const std::string two = R"({"name":"medical","title":"Medical","version":1,"terms":[{"from":"BP","to":"blood pressure"},{"from":"HR","to":"heart rate"}],"units":{},"patterns":[]})";
+    const std::string head = R"({"title":"T","version":1,"units":{},"patterns":[],)";
+    const std::string common_1 = head + R"("name":"common","terms":[{"from":"BP","to":"bee pee"},{"from":"btw","to":"by the way"}]})";
+    const std::string common_2 = head + R"("name":"common","terms":[{"from":"BP","to":"bee pee"},{"from":"btw","to":"by-the-way"}]})";
+    const std::string medical_1 = head + R"("name":"medical","terms":[{"from":"BP","to":"blood pressure"}]})";
+    const std::wstring dir = install.wstring();
     BiasCache cache;
     std::string problem = "stale";
-    CHECK(cache.current(install.wstring(), L"none", problem) == nullptr);
+    CHECK(cache.current(dir, L"none", problem) == nullptr);
     CHECK(problem.empty());
-    CHECK(cache.current(install.wstring(), L"medical", problem) == nullptr);   // no file
+    CHECK(cache.current(dir, L"medical", problem) == nullptr);   // neither file
+    CHECK(problem.find("common.json") != std::string::npos);
     CHECK(problem.find("medical.json") != std::string::npos);
-    CHECK(cache.current(install.wstring(), L"medical", problem) == nullptr);
-    CHECK(problem.empty());                                                    // said once
-    write_all(medical, one);
-    const BiasDictionary* d = cache.current(install.wstring(), L"medical", problem);
+    CHECK(cache.current(dir, L"medical", problem) == nullptr);
+    CHECK(problem.empty());                                       // said once
+    write_all(common, common_1);
+    const BiasDictionary* d = cache.current(dir, L"medical", problem);
+    REQUIRE(d != nullptr);                                        // Common alone while the field's file is missing
+    CHECK(problem.empty());                                       // medical.json is still missing: said before
+    CHECK(apply_bias(L"BP btw", *d) == L"bee pee by the way");
+    write_all(medical, medical_1);
+    d = cache.current(dir, L"Medical", problem);
     REQUIRE(d != nullptr);
     CHECK(problem.empty());
-    CHECK(d->terms.size() == 1);
-    CHECK(cache.current(install.wstring(), L"Medical", problem) == d);
+    CHECK(d->name == L"medical");
+    CHECK(apply_bias(L"BP btw", *d) == L"blood pressure by the way");   // the field's BP wins, Common's btw stays
+    const BiasDictionary* c = cache.current(dir, L"common", problem);
+    REQUIRE(c != nullptr);
+    CHECK(apply_bias(L"BP btw", *c) == L"bee pee by the way");          // Common alone
+    d = cache.current(dir, L"medical", problem);                        // each bias kept apart
+    REQUIRE(d != nullptr);
+    CHECK(apply_bias(L"BP btw", *d) == L"blood pressure by the way");
     Sleep(20);   // so the last-write time differs
-    write_all(medical, "{");
-    CHECK(cache.current(install.wstring(), L"medical", problem) == nullptr);   // malformed
-    CHECK_FALSE(problem.empty());
-    CHECK(cache.current(install.wstring(), L"medical", problem) == nullptr);
-    CHECK(problem.empty());
+    write_all(common, common_2);
+    d = cache.current(dir, L"medical", problem);
+    REQUIRE(d != nullptr);
+    CHECK(apply_bias(L"BP btw", *d) == L"blood pressure by-the-way");   // Common changed: merged again
     Sleep(20);
-    write_all(medical, two);
-    d = cache.current(install.wstring(), L"medical", problem);
+    write_all(medical, "{");
+    d = cache.current(dir, L"medical", problem);
     REQUIRE(d != nullptr);
-    CHECK(d->terms.size() == 2);
-    CHECK(cache.current(install.wstring(), L"military", problem) == nullptr);   // another file, not there
+    CHECK(problem.find("medical.json") != std::string::npos);           // malformed: said
+    CHECK(apply_bias(L"BP btw", *d) == L"bee pee by-the-way");          // and it adds nothing
+    CHECK(cache.current(dir, L"medical", problem) != nullptr);
+    CHECK(problem.empty());
+    CHECK(cache.current(dir, L"military", problem) != nullptr);         // another field, its file missing: Common
     CHECK(problem.find("military.json") != std::string::npos);
-    d = cache.current(install.wstring(), L"medical", problem);                  // back again: read again
-    REQUIRE(d != nullptr);
-    CHECK(d->terms.size() == 2);
+    CHECK(problem.find("common.json") == std::string::npos);
+    std::filesystem::remove(common);
     std::filesystem::remove(medical);
-    CHECK(cache.current(install.wstring(), L"medical", problem) == nullptr);   // gone
-    CHECK_FALSE(problem.empty());
+    CHECK(cache.current(dir, L"medical", problem) == nullptr);          // both gone: no bias
+    CHECK(problem.find("common.json") != std::string::npos);
+    CHECK(problem.find("medical.json") != std::string::npos);           // missing now, malformed before: a new state
     std::filesystem::remove_all(install);
+}
+
+// The dictionaries shipped in data/bias (Task 15 research), as the engine loads them from {app}\bias: each parses, is the
+// bias its file is named after, has terms, and no two of its terms share a `from` (the parser would keep only the first:
+// the file's list and the parsed one have the same length); only Military and Financial switch a pattern on, theirs.
+TEST_CASE("every shipped dictionary loads and is sane") {
+    const std::filesystem::path dir = std::filesystem::path(TEST_REPO_ROOT) / L"data" / L"bias";
+    for (size_t k = 0; k < bias_names().size(); ++k) {
+        const std::wstring& name = bias_names()[k];
+        if (name == L"none") continue;
+        const std::filesystem::path file = dir / (name + L".json");
+        BiasDictionary d; std::string err;
+        REQUIRE_MESSAGE(load_bias_file(file.wstring(), d, &err), err);
+        CHECK(d.name == name); CHECK_FALSE(d.terms.empty());
+        CHECK(d.title == bias_titles()[k]);
+        std::ifstream in(file, std::ios::binary);
+        const std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        const nlohmann::json raw = nlohmann::json::parse(bytes, nullptr, false);
+        REQUIRE(raw.is_object());
+        CHECK_MESSAGE(raw.at("terms").size() == d.terms.size(), (to_utf8(name) + ": a `from` appears twice"));   // every `to` is non-empty: load refuses an empty one
+        std::vector<BiasPattern> patterns;
+        if (name == L"military") patterns = {BiasPattern::MilitaryTime};
+        if (name == L"financial") patterns = {BiasPattern::MoneyMagnitudes};
+        CHECK(d.patterns == patterns);
+    }
 }
