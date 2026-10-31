@@ -145,7 +145,8 @@ These rules change what Piper TTS says, never the text a program shows. They are
   them. Common (the default) covers everyday and chat shorthand ("btw" is "by the way", "e.g." is "for
   example", "FYI" is "F Y I"); Computers, Medical, Engineering, Financial and Military each read the same
   letters their own way ("ER" is "emergency room" under Medical; "CO" is "commanding officer" under
-  Military; "AC" is "alternating current" under Engineering). Units after numbers follow the field ("5mg",
+  Military; "IR" is "investor relations" under Financial but "I R" under Engineering). Common stays active
+  underneath the field you choose. Units after numbers follow the field ("5mg",
   "12mm", "16GB"); Military also reads four-digit times ("0600" is "zero six hundred"), Financial reads
   money with magnitudes ("250K", "$1.5M"). Capital-letter entries match capitals only, so "IT" is spelled
   out while "it" is left alone. Your own replacements are applied first and win. None switches the bias off.
