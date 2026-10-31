@@ -547,10 +547,14 @@ the settings window and re-read by the engine when its modification time changes
   words, no single letters, no profanity) and a checker script (`tools/check_bias.py`) guard the files.
   Loader limits (decided after the Task 16 review): a file over 1 MB, an entry with a control character, a
   `from` over 40 characters or without a letter or digit, is an error; error messages never echo nested
-  JSON; a file that exists but fails to read keeps its last good dictionary. The sentence splitter treats
-  rank, honorific, month and business abbreviations (Sgt., Lt., Col., Capt., Gov., Rep., Sept., Dec., Fig.,
-  Vol., Corp., …) as abbreviations from 1.3, so a dictionary entry such as "Sgt." is spoken without a
-  sentence break. Installed dictionaries are replaced by updates (a per-user copy is a later release).
+  JSON; a file that exists but fails to read keeps its last good dictionary. The sentence splitter knows two
+  kinds of dotted abbreviations from 1.3: titles that stand before a name or number (Mr., Dr., Sgt., Lt.,
+  Col., Capt., Gov., Rep., Fig., Vol., …) never end a sentence; abbreviations that stand after a word
+  (Corp., Bros., Co., Inc., Ltd., Rd., Ave., Esq., Jr., Sr., etc., approx., the months, a.m., p.m.) end one
+  when a capital letter follows ("Acme Corp. Then he left." splits, "Acme Corp. is big" does not); a dotted
+  term that ends a piece keeps its full stop in the spoken text ("Acme corporation."), so the voice still
+  hears the sentence end (decided 2026-10-31 after the fix-round review). Installed dictionaries are
+  replaced by updates (a per-user copy is a later release).
 - **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
