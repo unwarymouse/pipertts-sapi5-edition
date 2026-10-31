@@ -1,11 +1,14 @@
 #pragma once
 #include <windows.h>
 #include <string>
+#include <string_view>
 
 namespace piper_sapi {
 std::wstring module_directory(HMODULE module);   // folder containing the module, no trailing backslash
 std::wstring parent_directory(const std::wstring& path);
 std::wstring join_path(const std::wstring& a, const std::wstring& b);
+// A normalization bias dictionary (spec 3.4a, bias.h): <install_dir>\bias\<name>.json.
+std::wstring bias_file(const std::wstring& install_dir, std::wstring_view name);
 std::wstring local_app_data_dir();               // %LOCALAPPDATA%, or %TEMP% if unset
 std::wstring program_data_dir();                 // %ProgramData% (FOLDERID_ProgramData), or C:\ProgramData if unknown
 bool ensure_directory(const std::wstring& dir);  // creates missing parents; true if it exists afterwards

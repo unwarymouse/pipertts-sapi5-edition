@@ -17,6 +17,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include "bias.h"
 #include "host_client.h"
 #include "lexicon.h"
 #include "paths.h"
@@ -974,6 +975,126 @@ void check_filter_boxes(HINSTANCE instance, const DialogContext& ctx, SelfTestLo
     t.check(defaults, L"the 1.2 rows: a 1.1 lexicon file, without the 1.2 keys, shows both boxes ticked and the limit 20, enabled; Apply disabled");
 }
 
+// What a file holds (empty when it cannot be read): the lexicon file as save_lexicon wrote it.
+std::string read_bytes(const std::wstring& path) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER size{};
+    std::string bytes;
+    if (GetFileSizeEx(file, &size) && size.QuadPart < (1 << 20)) bytes.assign(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD got = 0;
+    if (bytes.empty() || !ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr)) got = 0;
+    CloseHandle(file);
+    bytes.resize(got);
+    return bytes;
+}
+
+// The Speech text page's Normalization bias drop-down (spec 3.4a, 1.3), in windows opened on no stored settings (as
+// check_symbols_box). It lists the seven biases in order; the static before it names it for screen readers and has an
+// access key that no other control of the page or of the window around the tabs has, which leads to it; the row lies
+// inside the page, and the page's rows from the replacements list down to the Numbers box follow one another without
+// overlapping (the list shows four rows). A lexicon file that says "bias": "medical" shows Medical with Apply disabled;
+// choosing Military enables Apply, which writes "bias": "military". A file without the key (before 1.3), or with a name
+// that is no bias, shows Common with Apply disabled.
+void check_bias_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
+    delete_user_settings(ctx.settings_key.c_str());
+    TextRules medical;
+    medical.bias = L"medical";
+    std::string error;
+    const bool saved = save_lexicon(ctx.lexicon_path, medical, error);
+    DialogContext window_ctx = ctx;
+    window_ctx.check_voice = false;
+    const auto open = [&] {
+        return CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&window_ctx));
+    };
+    const auto page_of = [](HWND dialog) {
+        const auto* d = dialog ? reinterpret_cast<const MainDialog*>(GetWindowLongPtrW(dialog, DWLP_USER)) : nullptr;
+        return d ? d->text.hwnd() : nullptr;
+    };
+    HWND dlg = open();
+    HWND page = page_of(dlg);
+    const HWND label = page ? GetDlgItem(page, IDC_BIAS_LABEL) : nullptr;
+    const HWND combo = page ? GetDlgItem(page, IDC_BIAS) : nullptr;
+    if (!saved || !label || !combo) {
+        t.check(false, L"the bias drop-down: a window on a lexicon file with \"bias\": \"medical\" shows it (" + to_utf16(error) + L")");
+        if (dlg) DestroyWindow(dlg);
+        return;
+    }
+    const HWND apply = GetDlgItem(dlg, IDC_APPLY);
+
+    const int count = ComboBox_GetCount(combo);
+    bool listed = count == static_cast<int>(bias_titles().size());
+    std::wstring items;
+    for (int i = 0; i < count; ++i) {
+        std::wstring text(static_cast<size_t>(std::max(0, ComboBox_GetLBTextLen(combo, i))) + 1, L'\0');
+        text.resize(static_cast<size_t>(std::max(0, ComboBox_GetLBText(combo, i, text.data()))));
+        listed = listed && static_cast<size_t>(i) < bias_titles().size() && text == bias_titles()[static_cast<size_t>(i)];
+        items += (items.empty() ? L"" : L", ") + text;
+    }
+    const std::wstring name = msaa_name(combo, CHILDID_SELF);
+    const wchar_t key = access_key(label);
+    const bool own_key = key != 0 && controls_with_key(dlg, page, key) == 1;
+    const bool leads = GetNextDlgTabItem(page, label, FALSE) == combo;   // where the dialog manager sends the label's access key
+    RECT area{};
+    GetClientRect(page, &area);
+    const RECT label_rect = rect_in(page, label), combo_rect = rect_in(page, combo);
+    bool inside = true;
+    for (const RECT& r : {label_rect, combo_rect})
+        inside = inside && r.left >= area.left && r.top >= area.top && r.right <= area.right && r.bottom <= area.bottom;
+    // The rows top to bottom; each must start below the one before it ends.
+    const std::vector<std::vector<int>> rows = {{IDC_REPL_LIST}, {IDC_REPL_ADD, IDC_REPL_EDIT, IDC_REPL_REMOVE},
+                                                {IDC_CENSOR_ENABLE, IDC_CENSOR_WORD, IDC_CENSOR_EDITLIST}, {IDC_LINKS_LABEL, IDC_LINKS},
+                                                {IDC_BIAS_LABEL, IDC_BIAS}, {IDC_NUMBERS}};
+    bool ordered = true;
+    LONG above = area.top;
+    std::wstring gaps;
+    for (size_t k = 0; k < rows.size(); ++k) {
+        LONG top = area.bottom, bottom = area.top;
+        for (const int id : rows[k]) {
+            const RECT r = rect_in(page, GetDlgItem(page, id));
+            top = std::min(top, r.top);
+            bottom = std::max(bottom, r.bottom);
+        }
+        ordered = ordered && top >= above;
+        if (k > 0) gaps += (gaps.empty() ? L"" : L", ") + std::to_wstring(top - above);
+        above = bottom;
+    }
+    const int visible_rows = ListView_GetCountPerPage(GetDlgItem(page, IDC_REPL_LIST));
+    const int room = room_left(label, 0);
+    const std::wstring alt = key ? std::wstring(1, key) : std::wstring(L"none");
+    t.check(listed && name == L"Normalization bias:" && own_key && leads && inside && ordered && visible_rows >= 4 && room >= 0,
+            L"the bias drop-down: lists " + items + L"; named for screen readers (" + name + L"); its label's own access key (Alt+" + alt +
+                L") leads to it; inside the Speech text page (bottom " + std::to_wstring(combo_rect.bottom) + L" of " + std::to_wstring(area.bottom) +
+                L" px); the rows from the replacements list to Numbers do not overlap (gaps " + gaps + L" px), the list shows " +
+                std::to_wstring(visible_rows) + L" rows; the label on one line (" + std::to_wstring(room) + L" px to spare)" +
+                failed_parts({{listed, L"items"}, {name == L"Normalization bias:", L"name"}, {own_key, L"access key"}, {leads, L"leads"},
+                              {inside, L"inside"}, {ordered, L"rows"}, {visible_rows >= 4, L"four list rows"}, {room >= 0, L"label fits"}}));
+
+    const bool shows_medical = ComboBox_GetCurSel(combo) == 3 && !IsWindowEnabled(apply);
+    ComboBox_SetCurSel(combo, 6);   // what choosing Military does: the box selects it and tells its page
+    SendMessageW(page, WM_COMMAND, MAKEWPARAM(IDC_BIAS, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+    const bool enables = IsWindowEnabled(apply) != FALSE;
+    click(dlg, IDC_APPLY);
+    TextRules back;
+    const bool written = load_lexicon(ctx.lexicon_path, back, error) && back.bias == L"military" &&
+                         read_bytes(ctx.lexicon_path).find("\"bias\": \"military\"") != std::string::npos && !IsWindowEnabled(apply);
+    DestroyWindow(dlg);
+    t.check(shows_medical && enables && written,
+            L"the bias drop-down: a lexicon file with \"bias\": \"medical\" shows Medical, Apply disabled; choosing Military enables Apply, "
+            L"which writes \"bias\": \"military\"" +
+                failed_parts({{shows_medical, L"shows Medical"}, {enables, L"enables Apply"}, {written, L"written"}}));
+
+    bool common = true;
+    for (const char* file : {"{ \"version\": 1, \"links\": \"site\", \"long_word_limit\": 20 }\n", "{ \"version\": 1, \"bias\": \"nonsense\" }\n"}) {
+        const bool old_file = write_bytes(ctx.lexicon_path, file);
+        dlg = open();
+        page = page_of(dlg);
+        common = common && old_file && page && ComboBox_GetCurSel(GetDlgItem(page, IDC_BIAS)) == 1 && !IsWindowEnabled(GetDlgItem(dlg, IDC_APPLY));
+        if (dlg) DestroyWindow(dlg);
+    }
+    t.check(common, L"the bias drop-down: a lexicon file without \"bias\" (1.2), or with \"bias\": \"nonsense\", shows Common; Apply disabled");
+}
+
 // The dark window as WM_PRINT paints it, hidden as it is: a check box's label in the palette's text colour (the visual
 // style would draw it black), the tab strip on the palette's window colour with the selected tab drawn last, over its
 // neighbour, a disabled label in the palette's disabled colour, and the Speech text page's spin button (the long-word
@@ -1255,8 +1376,8 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
             L"Ctrl+Tab shows the Speech text page");
     const std::vector<HWND> text_order = enabled_controls(dlg, text_page, {
         IDC_TABS, IDC_REPL_LIST, IDC_REPL_ADD, IDC_REPL_EDIT, IDC_REPL_REMOVE, IDC_CENSOR_ENABLE, IDC_CENSOR_WORD,
-        IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_NUMBERS, IDC_SYMBOLS, IDC_LETTERS, IDC_LONG_WORDS, IDC_LONG_WORD_LIMIT, IDC_TEST_TEXT,
-        IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL, IDC_APPLY});
+        IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_BIAS, IDC_NUMBERS, IDC_SYMBOLS, IDC_LETTERS, IDC_LONG_WORDS, IDC_LONG_WORD_LIMIT,
+        IDC_TEST_TEXT, IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL, IDC_APPLY});
     const std::vector<HWND> text_cycle = tab_cycle(dlg);
     t.check(text_cycle == text_order, L"Tab visits the tab strip, the Speech text page, then the rest:" + control_ids(text_cycle));
     press_with_ctrl(GetDlgItem(text_page, IDC_REPL_LIST), VK_TAB, true);
@@ -1306,6 +1427,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     check_missing_voice(instance, ctx, t);
     check_symbols_box(instance, ctx, t);
     check_filter_boxes(instance, ctx, t);
+    check_bias_box(instance, ctx, t);
     check_theme(instance, ctx, t);
     delete_user_settings(ctx.settings_key.c_str());
     DeleteFileW(ctx.lexicon_path.c_str());

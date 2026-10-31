@@ -1,5 +1,6 @@
 add_executable(unit_tests
   unit/main.cpp
+  unit/test_bias.cpp
   unit/test_lexicon.cpp
   unit/test_paths.cpp
   unit/test_pipe_io.cpp

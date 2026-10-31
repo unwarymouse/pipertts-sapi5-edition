@@ -250,13 +250,14 @@ bool continues(const SpeakStep& before, const SpeakStep& step) {
 }
 } // namespace
 
-std::vector<std::wstring> spoken_texts(const std::vector<SpeakStep>& steps, const TextRules& rules, bool english_voice) {
+std::vector<std::wstring> spoken_texts(const std::vector<SpeakStep>& steps, const TextRules& rules, bool english_voice,
+                                       const BiasDictionary* bias) {
     std::vector<std::wstring> said(steps.size());
     RunState run;   // the symbol run, the letter run and the word the piece before ended in
     for (size_t i = 0; i < steps.size(); ++i) {
         if (steps[i].kind != SpeakStep::Kind::Piece) continue;
         if (i == 0 || !continues(steps[i - 1], steps[i])) run = RunState{};
-        said[i] = apply_text_rules(steps[i].text, rules, english_voice, &run);
+        said[i] = apply_text_rules(steps[i].text, rules, english_voice, &run, bias);
     }
     return said;
 }

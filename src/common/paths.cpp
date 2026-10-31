@@ -65,6 +65,10 @@ std::wstring join_path(const std::wstring& a, const std::wstring& b) {
     return a + L"\\" + b;
 }
 
+std::wstring bias_file(const std::wstring& install_dir, std::wstring_view name) {
+    return join_path(join_path(install_dir, L"bias"), std::wstring(name) + L".json");
+}
+
 std::wstring local_app_data_dir() {
     PWSTR known = nullptr;
     std::wstring dir;

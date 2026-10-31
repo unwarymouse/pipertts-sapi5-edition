@@ -38,6 +38,7 @@ TextRules custom_rules() {
     r.repeated_letters = false;
     r.long_words = false;
     r.long_word_limit = 35;
+    r.bias = L"military";
     return r;
 }
 } // namespace
@@ -89,8 +90,8 @@ TEST_CASE("the 1.2 keys follow symbols, round-trip, are on / on / 20 when the fi
     std::string err;
     REQUIRE_MESSAGE(save_lexicon(path, custom_rules(), err), err);
     const std::string text = read_all(path);
-    CHECK(text.find("\"symbols\": false,\n  \"repeated_letters\": false,\n  \"long_words\": false,\n  \"long_word_limit\": 35\n}") !=
-          std::string::npos);   // right after "symbols", the last keys of the file
+    CHECK(text.find("\"symbols\": false,\n  \"repeated_letters\": false,\n  \"long_words\": false,\n  \"long_word_limit\": 35,\n") !=
+          std::string::npos);   // right after "symbols" (the 1.3 "bias" follows them)
     TextRules back;
     REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
     CHECK_FALSE(back.repeated_letters);
@@ -112,6 +113,35 @@ TEST_CASE("the 1.2 keys follow symbols, round-trip, are on / on / 20 when the fi
         CHECK(back.repeated_letters);                               // wrong types keep the defaults
         CHECK(back.long_words);
     }
+    DeleteFileW(path.c_str());
+}
+
+TEST_CASE("the 1.3 bias follows long_word_limit, round-trips, is common when the file does not say or names no bias, and is lower case") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    CHECK(TextRules{}.bias == L"common");
+    TextRules medical;
+    medical.bias = L"medical";
+    REQUIRE_MESSAGE(save_lexicon(path, medical, err), err);
+    const std::string text = read_all(path);
+    CHECK(text.find("\"long_word_limit\": 20,\n  \"bias\": \"medical\"\n}") != std::string::npos);   // the last key of the file
+    TextRules back;
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK(back.bias == L"medical");
+    CHECK(back == medical);
+    const std::pair<const char*, const wchar_t*> names[] = {
+        {"", L"common"}, {", \"bias\": \"Medical\"", L"medical"}, {", \"bias\": \"MILITARY\"", L"military"}, {", \"bias\": \"none\"", L"none"},
+        {", \"bias\": \"nonsense\"", L"common"}, {", \"bias\": 3", L"common"}, {", \"bias\": null", L"common"}, {", \"bias\": [\"medical\"]", L"common"}};
+    for (const auto& [entry, expected] : names) {
+        write_all(path, std::string("{ \"version\": 1, \"links\": \"link\"") + entry + " }");   // a 1.2 file has no "bias"
+        REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+        CHECK_MESSAGE(back.bias == expected, entry);
+        CHECK(back.links == LinkMode::Link);
+    }
+    TextRules odd;
+    odd.bias = L"Engineering";   // what the window never writes: the file gets the name in lower case
+    REQUIRE_MESSAGE(save_lexicon(path, odd, err), err);
+    CHECK(read_all(path).find("\"bias\": \"engineering\"") != std::string::npos);
     DeleteFileW(path.c_str());
 }
 

@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <utility>
+#include "bias.h"
 #include "lexicon.h"
 #include "main_dialog.h"
 #include "resource.h"
@@ -199,6 +200,8 @@ void TextPage::init_controls() {
     add_list_column(list, 2, L"Whole word", 80);
     const HWND links = item(IDC_LINKS);
     for (const wchar_t* name : kLinkNames) ComboBox_AddString(links, name);
+    const HWND bias = item(IDC_BIAS);   // the seven fixed choices, in bias_names() order
+    for (const std::wstring& title : bias_titles()) ComboBox_AddString(bias, title.c_str());
     // The check box in front of this box is no static label, so the box gets its name for screen readers here.
     set_accessible_name(item(IDC_CENSOR_WORD), L"Replace swear words with");
     // The long-word limit takes three digits; its spin button takes it as its buddy, which puts the spin at the box's
@@ -225,6 +228,8 @@ void TextPage::load(std::vector<std::wstring>& problems) {
     SetDlgItemTextW(hwnd_, IDC_CENSOR_WORD, rules.censor_replacement.c_str());
     const auto mode = std::find(std::begin(kLinkModes), std::end(kLinkModes), rules.links);
     ComboBox_SetCurSel(item(IDC_LINKS), mode == std::end(kLinkModes) ? 0 : static_cast<int>(mode - std::begin(kLinkModes)));
+    const auto bias = std::find(bias_names().begin(), bias_names().end(), rules.bias);   // load_lexicon read it as one of them
+    ComboBox_SetCurSel(item(IDC_BIAS), bias == bias_names().end() ? 1 : static_cast<int>(bias - bias_names().begin()));   // else Common
     CheckDlgButton(hwnd_, IDC_NUMBERS, rules.numbers ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd_, IDC_SYMBOLS, rules.symbols ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd_, IDC_LETTERS, rules.repeated_letters ? BST_CHECKED : BST_UNCHECKED);
@@ -242,6 +247,8 @@ TextRules TextPage::read() const {
     r.censor_words = censor_words_;
     const int mode = ComboBox_GetCurSel(item(IDC_LINKS));
     r.links = mode >= 0 && mode < static_cast<int>(std::size(kLinkModes)) ? kLinkModes[mode] : LinkMode::Site;
+    const int bias = ComboBox_GetCurSel(item(IDC_BIAS));
+    r.bias = bias >= 0 && bias < static_cast<int>(bias_names().size()) ? bias_names()[static_cast<size_t>(bias)] : std::wstring(L"common");
     r.numbers = IsDlgButtonChecked(hwnd_, IDC_NUMBERS) == BST_CHECKED;
     r.symbols = IsDlgButtonChecked(hwnd_, IDC_SYMBOLS) == BST_CHECKED;
     r.repeated_letters = IsDlgButtonChecked(hwnd_, IDC_LETTERS) == BST_CHECKED;
@@ -306,6 +313,7 @@ INT_PTR TextPage::on_command(int id, int code) {
             else if (code == EN_KILLFOCUS) show_long_word_limit();   // as the Voice page's pause box
             break;
         case IDC_LINKS:
+        case IDC_BIAS:
             if (code == CBN_SELCHANGE) events_.changed();
             break;
         default: return FALSE;

@@ -82,6 +82,8 @@ Source: "{#StageDir}\bin\vcruntime140.dll"; DestDir: "{app}\bin"; Flags: ignorev
 Source: "{#StageDir}\bin\vcruntime140_1.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\espeak-ng-data\*"; Excludes: "*.old"; DestDir: "{app}\espeak-ng-data"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\LICENSES\*"; Excludes: "*.old"; DestDir: "{app}\LICENSES"; Flags: ignoreversion
+; The normalization bias dictionaries (spec 3.4a); the uninstaller removes them, and the folder with {app}.
+Source: "{#StageDir}\bias\*.json"; DestDir: "{app}\bias"; Flags: ignoreversion
 ; The GPL source offer (LICENSES\README.txt points here). `build.py source-zip` makes it from a git checkout only.
 Source: "{#SourceZip}"; DestDir: "{app}\source"; Flags: ignoreversion skipifsourcedoesntexist
 ; comparetimestamp: a newer copy of the bundled voice that the user put there is kept.

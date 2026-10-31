@@ -5,6 +5,7 @@
 #include <atomic>
 #include <mutex>
 #include <string>
+#include "bias.h"
 #include "host_client.h"
 #include "lexicon.h"
 #include "settings.h"
@@ -34,11 +35,12 @@ public:
     STDMETHODIMP IsUISupported(LPCWSTR type, void* extra, ULONG extra_size, IUnknown* obj, BOOL* supported) override;
     STDMETHODIMP DisplayUI(HWND parent, LPCWSTR title, LPCWSTR type, void* extra, ULONG extra_size, ISpObjectToken* token, IUnknown* obj) override;
 
-    // Used by Speak. paths() copies under mutex_; client_, client_voice_ and lexicon_ are Speak's alone.
+    // Used by Speak. paths() copies under mutex_; client_, client_voice_, lexicon_ and bias_ are Speak's alone.
     TokenPaths paths();
     HostClient& client() { return client_; }
     std::wstring& client_voice() { return client_voice_; }
     LexiconCache& lexicon() { return lexicon_; }
+    BiasCache& bias() { return bias_; }
 private:
     ~CPiperEngine();
     std::atomic<long> ref_{1};
@@ -48,6 +50,7 @@ private:
     HostClient client_;              // only Speak touches it (SAPI serializes Speak per instance)
     std::wstring client_voice_;      // the voice client_ is connected to
     LexiconCache lexicon_;           // the speech text rules (spec 3.4a), re-read when the file changes; Speak's alone
+    BiasCache bias_;                 // the normalization bias dictionary the rules name (<install>\bias), the same way
 };
 
 HRESULT run_settings_ui(HWND parent, const std::wstring& install_dir);

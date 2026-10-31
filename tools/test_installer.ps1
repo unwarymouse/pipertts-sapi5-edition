@@ -114,7 +114,7 @@ try {
     Check ($code -eq 0) "setup exit code 0 (got $code)"
     $location = Reg $uninstKey 'InstallLocation'
     if ($location) { $app = $location.TrimEnd('\') }
-    foreach ($f in 'bin\x64\PiperSapi.dll','bin\x86\PiperSapi.dll','bin\PiperSapiHost.exe','bin\PiperVoiceSettings.exe','bin\piper.dll','bin\onnxruntime.dll','bin\msvcp140.dll','bin\vcruntime140_1.dll','espeak-ng-data\phontab','LICENSES\GPL-3.0.txt') { Check (Test-Path "$app\$f") "installed $f" }
+    foreach ($f in 'bin\x64\PiperSapi.dll','bin\x86\PiperSapi.dll','bin\PiperSapiHost.exe','bin\PiperVoiceSettings.exe','bin\piper.dll','bin\onnxruntime.dll','bin\msvcp140.dll','bin\vcruntime140_1.dll','espeak-ng-data\phontab','LICENSES\GPL-3.0.txt','bias\common.json') { Check (Test-Path "$app\$f") "installed $f" }
     Check (Test-Path "$voices\$bundled.onnx") "bundled voice in ProgramData"
     CheckStage
     Check (@(Get-ChildItem $app -Recurse -File -Filter '*.old' -ErrorAction SilentlyContinue).Count -eq 0) "no retired *.old file installed"

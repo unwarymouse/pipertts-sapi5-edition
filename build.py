@@ -302,9 +302,12 @@ def _retire_on_error(func, path, exc_info):
 
 def cmd_stage(args):
     require_voice()
+    bias = sorted((ROOT / "data" / "bias").glob("*.json"))   # the normalization bias dictionaries (data/bias/README.md)
+    if not bias:
+        sys.exit("data/bias holds no *.json dictionary")
     if STAGE.exists():   # deletes everything it can, .old files left by an earlier stage included
         shutil.rmtree(STAGE, onerror=_retire_on_error)
-    for sub in ("bin/x64", "bin/x86", "voices"):
+    for sub in ("bin/x64", "bin/x86", "voices", "bias"):
         (STAGE / sub).mkdir(parents=True, exist_ok=True)
     # A PiperSapi.dll that a SAPI program still has loaded was renamed to .old just above, so these copies cannot hit it.
     shutil.copy2(BUILD / "x64" / "src" / "engine" / "PiperSapi.dll", STAGE / "bin" / "x64" / "PiperSapi.dll")
@@ -322,6 +325,8 @@ def cmd_stage(args):
         shutil.copytree(ROOT / "LICENSES", STAGE / "LICENSES", dirs_exist_ok=True)
     for f in (ROOT / "voices").glob(BUNDLED_VOICE + "*"):
         shutil.copy2(f, STAGE / "voices" / f.name)
+    for f in bias:   # the dictionaries only, not the README
+        shutil.copy2(f, STAGE / "bias" / f.name)
     print(f"staged into {STAGE}")
 
 

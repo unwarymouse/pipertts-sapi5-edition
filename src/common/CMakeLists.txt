@@ -1,4 +1,5 @@
 add_library(piper_common STATIC
+  bias.cpp
   host_client.cpp
   lexicon.cpp
   logger.cpp

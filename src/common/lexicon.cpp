@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <exception>
 #include <json.hpp>
+#include "bias.h"
 #include "logger.h"
 #include "paths.h"
 #include "utf.h"
@@ -124,6 +125,7 @@ TextRules rules_from(const json& j) {
     read_bool(member(j, "repeated_letters"), r.repeated_letters);   // absent in 1.0 and 1.1 files: on, on and 20
     read_bool(member(j, "long_words"), r.long_words);
     read_clamped(member(j, "long_word_limit"), kMinLongWordLimit, kMaxLongWordLimit, r.long_word_limit);
+    if (std::wstring bias; read_text(member(j, "bias"), bias)) r.bias = normalize_bias_name(bias);   // absent before 1.3: common
     return r;
 }
 
@@ -153,6 +155,7 @@ ordered_json json_from(const TextRules& rules) {
     j["repeated_letters"] = rules.repeated_letters;
     j["long_words"] = rules.long_words;
     j["long_word_limit"] = rules.long_word_limit;
+    j["bias"] = to_utf8(normalize_bias_name(rules.bias));
     return j;
 }
 } // namespace

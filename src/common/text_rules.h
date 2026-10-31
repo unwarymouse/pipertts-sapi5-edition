@@ -5,6 +5,8 @@
 
 namespace piper_sapi {
 
+struct BiasDictionary;   // bias.h
+
 // Speech text rules (spec 3.4a): what a sentence piece says, rewritten just before it goes to the voice; the events
 // keep the original text. Pure functions on UTF-16 text. "Letter" and "digit" for word boundaries and neighbours are
 // GetStringTypeW's C1_ALPHA and C1_DIGIT; the digits of a number are ASCII 0-9.
@@ -25,6 +27,7 @@ struct TextRules {
     bool repeated_letters = true;               // trim_letter_runs (1.2)
     bool long_words = true;                     // skip_long_words (1.2)
     unsigned long_word_limit = 20;              // 10..100 (lexicon.cpp clamps on read; TextPage clamps on apply)
+    std::wstring bias = L"common";              // one of bias_names() (bias.h, 1.3); the engine loads its dictionary
     bool operator==(const TextRules&) const = default;
 };
 
@@ -36,6 +39,10 @@ struct RunState {
     size_t letters = 0;     // its length
     size_t word = 0;        // characters of the word the text goes on with / ends in (0 = none)
 };
+
+// A letter or a digit: GetStringTypeW's C1_ALPHA or C1_DIGIT (ASCII without the call). What a whole word may not touch,
+// here and in the normalization bias (bias.h).
+bool is_letter_or_digit(wchar_t c);
 
 // Common English swear words with their usual forms (plurals, -ing, -in) and slurs, lower case; words that are as often
 // ordinary (prick, chink, spic, pussy) are not in it.
@@ -129,12 +136,14 @@ std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run
 std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules);  // longest `from` first, case-insensitive
 // The same pass with every (non-empty) word as a whole-word rule whose replacement is `replacement`.
 std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement);  // whole word, case-insensitive
-// links -> symbols -> repeated letters -> replacements -> censor -> long words -> numbers (each shortening rule only
-// when its flag is on: rules.symbols, rules.repeated_letters, rules.long_words with rules.long_word_limit; censor only
-// when rules.censor_enabled; numbers only when english_voice && rules.numbers). The shortening rules keep 3.
+// links -> symbols -> repeated letters -> replacements -> bias -> censor -> long words -> numbers (each shortening rule
+// only when its flag is on: rules.symbols, rules.repeated_letters, rules.long_words with rules.long_word_limit; the
+// bias, apply_bias, only when `bias` is given and not empty: the caller loads the dictionary that rules.bias names;
+// censor only when rules.censor_enabled; numbers only when english_voice && rules.numbers). The shortening rules keep 3.
 // The censor uses default_censor_words() when rules.censor_words is empty, and "bleep" when rules.censor_replacement is.
 // `run` goes to the three shortening rules, each of which reads and leaves its own part; a rule that is off leaves its
 // part at 0 (none).
-std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run = nullptr);
+std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run = nullptr,
+                              const BiasDictionary* bias = nullptr);
 
 } // namespace piper_sapi

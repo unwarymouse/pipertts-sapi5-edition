@@ -1,5 +1,7 @@
 #include <doctest.h>
 #include <algorithm>
+#include <string>
+#include "bias.h"
 #include "text_rules.h"
 using namespace piper_sapi;
 
@@ -56,6 +58,33 @@ TEST_CASE("apply_text_rules order and the English gate") {
     rules.numbers = false; CHECK(apply_text_rules(L"count 4435", rules, true) == L"count 4435");
     rules.censor_enabled = false; CHECK(apply_text_rules(L"oh shit", rules, true) == L"oh shit");
 }
+// Spec 3.4a normalization bias (1.3, Task 16): its place in the order. The user's replacements come first, so their own
+// rules win; the swear filter, the long-word rule and the number rule see what the bias says.
+TEST_CASE("apply_text_rules: the bias runs after the user's replacements and before the swear filter") {
+    BiasDictionary d; std::string err;
+    REQUIRE(parse_bias(R"({"name":"t","title":"T","version":1,"terms":[{"from":"BP","to":"blood pressure"},{"from":"NVDA","to":"N V D A"}],"units":{"mg":["milligram","milligrams"]},"patterns":[]})", d, &err));
+    TextRules rules; rules.replacements = {{L"NVDA", L"en vee dee ay", true}};
+    CHECK(apply_text_rules(L"BP 120 and NVDA and 5mg", rules, true, nullptr, &d) == L"blood pressure one twenty and en vee dee ay and five milligrams");
+    CHECK(apply_text_rules(L"BP 120", rules, true, nullptr, nullptr) == L"BP one twenty");
+}
+TEST_CASE("apply_text_rules: what the bias says goes through the swear filter, the long-word rule and the number rule") {
+    BiasDictionary d; std::string err;
+    REQUIRE_MESSAGE(parse_bias(R"({"name":"t","title":"T","version":1,"terms":[{"from":"BS","to":"bullshit"},{"from":"XYZ","to":"abcdefghijklmnopqrstuvwxyz"},
+        {"from":"!!!","to":"bang"},{"from":"HRS","to":"hours"}],"units":{"mg":["milligram","milligrams"]},"patterns":["military_time"]})", d, &err), err);
+    TextRules rules;
+    CHECK(apply_text_rules(L"BS and XYZ!", rules, true, nullptr, &d) == L"bleep and !");   // filtered, then skipped
+    CHECK(apply_text_rules(L"go !!!!!! now", rules, true, nullptr, &d) == L"go bang now");  // the symbol rule ran first: "!!!"
+    CHECK(apply_text_rules(L"0600 HRS, 1 mg", rules, true, nullptr, &d) == L"zero six hundred hours, one milligram");
+    CHECK(apply_text_rules(L"BP 5mg 0600", rules, false, nullptr, &d) == L"BP 5 milligrams zero six hundred");   // any voice: the number rule stays English-only
+    rules.censor_enabled = false;
+    rules.long_words = false;
+    CHECK(apply_text_rules(L"BS and XYZ!", rules, true, nullptr, &d) == L"bullshit and abcdefghijklmnopqrstuvwxyz!");
+    const BiasDictionary empty;
+    CHECK(apply_text_rules(L"BS 5mg 0600", rules, true, nullptr, &empty) == L"BS 5mg zero six zero zero");
+    rules.bias = L"none";   // the name is the engine's business: the dictionary given is what applies
+    CHECK(apply_text_rules(L"BS", rules, true, nullptr, &d) == L"bullshit");
+}
+
 TEST_CASE("symbol runs longer than three are cut to their first three") {
     CHECK(trim_symbol_runs(L"!@$@$!@!@%$") == L"!@$");
     CHECK(trim_symbol_runs(L"Wow!!!!!! Really???") == L"Wow!!! Really???");

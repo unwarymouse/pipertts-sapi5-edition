@@ -1,12 +1,13 @@
 // Speech text rules (spec 3.4a): links, symbol runs, repeated letters, replacements, the swear filter, long words and
-// numbers. Each rule is described in text_rules.h; everything here is a single left-to-right scan that copies the text
-// it does not rewrite.
+// numbers, with the normalization bias (bias.cpp) between the replacements and the swear filter. Each rule is described
+// in text_rules.h; everything here is a single left-to-right scan that copies the text it does not rewrite.
 #include "text_rules.h"
 #include <windows.h>
 #include <algorithm>
 #include <cwchar>
 #include <iterator>
 #include <span>
+#include "bias.h"
 #include "text_split.h"
 
 namespace piper_sapi {
@@ -464,6 +465,8 @@ size_t end_of_word_with_digit(std::wstring_view t, size_t i) {
 
 } // namespace
 
+bool is_letter_or_digit(wchar_t c) { return is_alnum(c); }
+
 const std::vector<std::wstring>& default_censor_words() {
     static const std::vector<std::wstring> words(std::begin(kDefaultCensorWords), std::end(kDefaultCensorWords));
     return words;
@@ -642,7 +645,8 @@ std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring
     return replace_patterns(text, patterns);
 }
 
-std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run) {
+std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run,
+                              const BiasDictionary* bias) {
     std::wstring said = rewrite_links(text, rules.links, rules.long_words ? rules.long_word_limit : 0);
     if (rules.symbols) said = trim_symbol_runs(said, 3, run);
     else if (run) run->symbols = 0;
@@ -653,6 +657,7 @@ std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bo
         run->letters = 0;
     }
     said = apply_replacements(said, rules.replacements);
+    if (bias && !bias->empty()) said = apply_bias(said, *bias);
     if (rules.censor_enabled) {
         const std::vector<std::wstring>& words = rules.censor_words.empty() ? default_censor_words() : rules.censor_words;
         said = apply_censor(said, words, rules.censor_replacement.empty() ? std::wstring_view(L"bleep") : std::wstring_view(rules.censor_replacement));
