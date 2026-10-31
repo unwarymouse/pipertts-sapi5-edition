@@ -15,7 +15,8 @@ connection, and Piper TTS is free software under the GNU GPL v3.
   Engineering, Financial or Military. The voice then reads the acronyms, shorthand and units of that field
   the way people in it say them: "SQL" as "sequel" and "16GB" as "sixteen gigabytes" under Computers, "BP"
   as "blood pressure" and "5mg" as "five milligrams" under Medical, "0600" as "zero six hundred" under
-  Military, "$1.5M" as "one point five million dollars" under Financial. None switches it off.
+  Military, "$1.5M" as "one point five million dollars" under Financial. English voices only; None switches
+  it off.
 
 **1.2.0**
 
@@ -149,8 +150,9 @@ These rules change what Piper TTS says, never the text a program shows. They are
   underneath the field you choose. Units after numbers follow the field ("5mg",
   "12mm", "16GB"); Military also reads four-digit times ("0600" is "zero six hundred"), Financial reads
   money with magnitudes ("250K", "$1.5M"). Capital-letter entries match capitals only, so "IT" is spelled
-  out while "it" is left alone. Your own replacements are applied first and win. None switches the bias off.
-  The dictionaries are the files in `C:\Program Files\Piper TTS\bias`.
+  out while "it" is left alone. Your own replacements are applied first and win. English voices only. None
+  switches the bias off. The dictionaries are the files in `C:\Program Files\Piper TTS\bias`; an update
+  replaces them.
 - **Speak numbers the Piper TTS way** (on at first; English voices only): 0 to 99 as words; three digits
   split in two, so 934 is "nine thirty four" and 105 "one oh five"; four or more digits one by one, so 2026
   is "two zero two six"; decimals digit by digit after "point". Untick it to let the voice read numbers

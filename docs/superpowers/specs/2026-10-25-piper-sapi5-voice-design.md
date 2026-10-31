@@ -505,8 +505,9 @@ the settings window and re-read by the engine when its modification time changes
   conventions: `data/bias/README.md`; researched per field). Common is the base of every other bias: the
   engine merges the field's file over `common.json` (the field's entries win where a `from` or a unit key
   is the same; the patterns are the field's only), so a Medical user still hears "by the way" for btw. The
-  three parts are applied in the order units → terms → patterns, right after the user's replacements, so
-  the user's own rules win:
+  three parts are applied in the order units → terms → patterns, for English voices only (the dictionaries
+  are English; a French voice keeps "5 km" as it is, like the number rule), right after the user's
+  replacements, so the user's own rules win:
   - **terms**: how the field says an acronym or shorthand aloud, spelled ("CPU" → "C P U"), as a word ("SQL" →
     "sequel") or expanded ("BP" → "blood pressure", "btw" → "by the way"); whole-word matches (neighbours
     neither letters nor digits), longest `from` first, each source span once; a `from` with an uppercase letter
@@ -518,18 +519,25 @@ the settings window and re-read by the engine when its modification time changes
     kept for the number rule and the unit becomes its words, singular for exactly 1 ("1 mg" → "1 milligram",
     "5mg" → "5 milligrams"); keys are matched exactly ("mL" and "ml" are two keys), longest key first
     ("mg/dL" before "mg"); units run before terms, so "yr" can be both a unit after a number and a
-    standalone term.
+    standalone term. A one-letter unit key (V, W, N, J, x, y) matches only glued to its number and never
+    before an apostrophe ("65W", "15x"; "Figure 5 W" and "the 5 W's" are labels); a dot right after a unit
+    with a lowercase letter following is swallowed ("5 min. later"), and a unit followed by an apostrophe
+    is left alone; a number glued to a letter ("x5mg") or to a currency sign ("$5mm") takes no unit.
   - **patterns** in code, switched on by the file: `military_time` (Military): a standalone four-digit `hhmm`
-    with hh 00-23 and mm 00-59, optionally followed by `Z`, `hrs`, `hours` or `h`, is read as the military
-    says it: "0600" → "zero six hundred", "1430" → "fourteen thirty", "0605" → "zero six zero five", "0015" →
+    with hh 00-23 and mm 00-59 is read as the military says it when it starts with 0 (0000-0959) or, for
+    1000-2359, when a suffix `Z`, `hrs`, `hours` or `h` follows (glued or after one space) or a cue word
+    precedes it (at, by, until, till, from, to, NLT, NET, before, after, between, around, approx,
+    approximately, @), so "2000 troops" and "1500 rounds" stay numbers while "at 2000" and "1430hrs" are
+    times; a range "a-b" is a time when its first number qualifies and both are valid; never after "UTC-"
+    or "GMT+", and a suffix is not taken when a dot and a letter follow it ("0600 H.Q."): "0600" → "zero six hundred", "1430" → "fourteen thirty", "0605" → "zero six zero five", "0015" →
     "zero zero fifteen", "2359" → "twenty three fifty nine", "0600Z" → "zero six hundred zulu", "0600 hrs" →
-    "zero six hundred hours"; "2400", "1260", three- or five-digit runs are untouched; a year such as 2026 is
-    read "twenty twenty six", which is how years are said. `money_magnitudes` (Financial): a number with a
+    "zero six hundred hours"; "2400", "1260", three- or five-digit runs are untouched; a year such as 2026 stays with the
+    number rule unless a cue precedes it ("by 2026" → "by twenty twenty six"). `money_magnitudes` (Financial): a number with a
     magnitude letter (K/k thousand, M/m/MM/mm/mn million, B/b/bn/bln billion, T/tn trillion), with an integer part of up
     to three digits and an optional decimal part, is read as an ordinary number plus the magnitude ("250K" →
     "two hundred fifty thousand", "1.5M" → "one point five million"); with a currency sign before it ($ € £ ¥)
-    the currency follows ("$1.5M" → "one point five million dollars", "£10k" → "ten thousand pounds", "one
-    dollar" for exactly 1); amounts without a magnitude ("$2.50") stay as they are (the voice reads them).
+    the currency follows ("$1.5M" → "one point five million dollars", "£10k" → "ten thousand pounds"; the currency is
+    always plural, since an amount with a magnitude is never one); amounts without a magnitude ("$2.50") stay as they are (the voice reads them).
   The engine loads the chosen file from the install folder when the lexicon names it and re-reads it when its
   modification time changes; a missing or malformed file is logged once and the other file still applies
   (the bias is off only when neither Common nor the field loads). The drop-down lists the
@@ -537,6 +545,12 @@ the settings window and re-read by the engine when its modification time changes
   in another language is still replaced (choose None or another bias); redundant entries (a reading the voice
   already gets right) are allowed; the researcher's exclusion rules (`data/bias/README.md`: no ordinary English
   words, no single letters, no profanity) and a checker script (`tools/check_bias.py`) guard the files.
+  Loader limits (decided after the Task 16 review): a file over 1 MB, an entry with a control character, a
+  `from` over 40 characters or without a letter or digit, is an error; error messages never echo nested
+  JSON; a file that exists but fails to read keeps its last good dictionary. The sentence splitter treats
+  rank, honorific, month and business abbreviations (Sgt., Lt., Col., Capt., Gov., Rep., Sept., Dec., Fig.,
+  Vol., Corp., …) as abbreviations from 1.3, so a dictionary entry such as "Sgt." is spoken without a
+  sentence break. Installed dictionaries are replaced by updates (a per-user copy is a later release).
 - **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
