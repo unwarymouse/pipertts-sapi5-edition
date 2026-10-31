@@ -408,7 +408,8 @@ offset into the fragment's text for the events.
 Between the sentence splitter and the host, the engine rewrites what each piece *says* without
 touching the original text that events refer to (word and sentence events keep their original-text
 offsets; the spoken text may be longer or shorter). Order: web links → symbol runs (1.1) → repeated
-letters (1.2) → lexicon replacements → swear filter → long words (1.2) → numbers. Rules live in a per-user JSON file, `%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by
+letters (1.2) → lexicon replacements → normalization bias (1.3: terms, units, patterns) → swear filter →
+long words (1.2) → numbers. Rules live in a per-user JSON file, `%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by
 the settings window and re-read by the engine when its modification time changes:
 
 ```json
@@ -420,7 +421,8 @@ the settings window and re-read by the engine when its modification time changes
   "symbols": true,
   "repeated_letters": true,
   "long_words": true,
-  "long_word_limit": 20 }
+  "long_word_limit": 20,
+  "bias": "common" }
 ```
 
 - **Replacements**: case-insensitive; `whole_word` (default true) matches at word boundaries, else
@@ -496,6 +498,37 @@ the settings window and re-read by the engine when its modification time changes
   the limit, untick the box, or add a replacement). The limit box is named "longer than (characters):" for
   screen readers. In "Say the site name" link mode a site label longer than the limit would be skipped
   ("link to dot com"), so such an address is spoken as "link" instead (the link rule gets the limit).
+- **Normalization bias** (1.3, user request 2026-10-31, approved design): a drop-down "Normalization bias" on
+  the Speech text tab, above the Numbers box: None, Common (default), Computers, Medical, Engineering,
+  Financial, Military; `"bias": "common"` in `lexicon.json` (a missing or unknown name reads as common,
+  "none" turns the bias off). Each bias is a dictionary shipped as `{app}ias\<name>.json` (format and
+  conventions: `data/bias/README.md`; researched per field) with three parts, applied in this order right
+  after the user's replacements, so the user's own rules win:
+  - **terms**: how the field says an acronym or shorthand aloud, spelled ("CPU" → "C P U"), as a word ("SQL" →
+    "sequel") or expanded ("BP" → "blood pressure", "btw" → "by the way"); whole-word matches (neighbours
+    neither letters nor digits), longest `from` first, each source span once; a `from` with an uppercase letter
+    matches that exact casing only ("IT" never touches "it"), an all-lowercase `from` matches any casing. The
+    same letters read differently per bias ("ER", "AC", "CO", "IR", "PT"), which is the point.
+  - **units** written after a number, glued or with one space (`5mg`, `5 mg`, `0.5mL`, `16GB`): the number is
+    kept for the number rule and the unit becomes its words, singular for exactly 1 ("1 mg" → "1 milligram",
+    "5mg" → "5 milligrams"); keys are matched exactly ("mL" and "ml" are two keys).
+  - **patterns** in code, switched on by the file: `military_time` (Military): a standalone four-digit `hhmm`
+    with hh 00-23 and mm 00-59, optionally followed by `Z`, `hrs`, `hours` or `h`, is read as the military
+    says it: "0600" → "zero six hundred", "1430" → "fourteen thirty", "0605" → "zero six zero five", "0015" →
+    "zero zero fifteen", "2359" → "twenty three fifty nine", "0600Z" → "zero six hundred zulu", "0600 hrs" →
+    "zero six hundred hours"; "2400", "1260", three- or five-digit runs are untouched; a year such as 2026 is
+    read "twenty twenty six", which is how years are said. `money_magnitudes` (Financial): a number with a
+    magnitude letter (K/k thousand, M/m/MM/mm million, B/b/bn billion, T trillion), with an integer part of up
+    to three digits and an optional decimal part, is read as an ordinary number plus the magnitude ("250K" →
+    "two hundred fifty thousand", "1.5M" → "one point five million"); with a currency sign before it ($ € £ ¥)
+    the currency follows ("$1.5M" → "one point five million dollars", "£10k" → "ten thousand pounds", "one
+    dollar" for exactly 1); amounts without a magnitude ("$2.50") stay as they are (the voice reads them).
+  The engine loads the chosen file from the install folder when the lexicon names it and re-reads it when its
+  modification time changes; a missing or malformed file means no bias (one log line). The drop-down lists the
+  seven fixed entries. Known and accepted: the dictionaries are English-centric; a term whose `from` is a word
+  in another language is still replaced (choose None or another bias); redundant entries (a reading the voice
+  already gets right) are allowed; the researcher's exclusion rules (`data/bias/README.md`: no ordinary English
+  words, no single letters, no profanity) and a checker script (`tools/check_bias.py`) guard the files.
 - **Volume boost**: HKCU `VolumeBoost` (REG_DWORD percent 0..200, default 100) multiplies the engine's
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
