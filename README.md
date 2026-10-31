@@ -9,6 +9,14 @@ connection, and Piper TTS is free software under the GNU GPL v3.
 
 ## What's new
 
+**1.3.0**
+
+- A "Normalization bias" drop-down on the Speech text tab: Common (the default), Computers, Medical,
+  Engineering, Financial or Military. The voice then reads the acronyms, shorthand and units of that field
+  the way people in it say them: "SQL" as "sequel" and "16GB" as "sixteen gigabytes" under Computers, "BP"
+  as "blood pressure" and "5mg" as "five milligrams" under Medical, "0600" as "zero six hundred" under
+  Military, "$1.5M" as "one point five million dollars" under Financial. None switches it off.
+
 **1.2.0**
 
 - Two more speech text rules, both on at first: "Shorten runs of the same letter to three" turns "wwww" into
@@ -31,7 +39,7 @@ You need 64-bit Windows 10 or Windows 11 and about 100 MB of disk space, plus 20
 you add later (most voices are about 63 MB). Nothing else has to be installed first, and the first voice
 needs no internet connection.
 
-1. Download `PiperTTS-Setup-1.2.0.exe`.
+1. Download `PiperTTS-Setup-1.3.0.exe`.
 2. Run it. When Windows asks whether the app may make changes to your device, answer Yes: the voice is
    installed for everyone who uses the computer.
 3. Click Next on each page. On the licence page, choose "I accept the agreement" first. The suggested
@@ -133,6 +141,15 @@ These rules change what Piper TTS says, never the text a program shows. They are
   button.
 - **Web links** (web and e-mail addresses): "Say the site name" (the default; `https://github.com/rhasspy`
   is spoken "link to github dot com"), "Say 'link'", "Skip links" or "Read in full".
+- **Normalization bias**: which field's acronyms, shorthand and units the voice reads the way that field says
+  them. Common (the default) covers everyday and chat shorthand ("btw" is "by the way", "e.g." is "for
+  example", "FYI" is "F Y I"); Computers, Medical, Engineering, Financial and Military each read the same
+  letters their own way ("ER" is "emergency room" under Medical; "CO" is "commanding officer" under
+  Military; "AC" is "alternating current" under Engineering). Units after numbers follow the field ("5mg",
+  "12mm", "16GB"); Military also reads four-digit times ("0600" is "zero six hundred"), Financial reads
+  money with magnitudes ("250K", "$1.5M"). Capital-letter entries match capitals only, so "IT" is spelled
+  out while "it" is left alone. Your own replacements are applied first and win. None switches the bias off.
+  The dictionaries are the files in `C:\Program Files\Piper TTS\bias`.
 - **Speak numbers the Piper TTS way** (on at first; English voices only): 0 to 99 as words; three digits
   split in two, so 934 is "nine thirty four" and 105 "one oh five"; four or more digits one by one, so 2026
   is "two zero two six"; decimals digit by digit after "point". Untick it to let the voice read numbers
