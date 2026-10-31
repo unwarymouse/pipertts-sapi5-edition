@@ -501,7 +501,7 @@ the settings window and re-read by the engine when its modification time changes
 - **Normalization bias** (1.3, user request 2026-10-31, approved design): a drop-down "Normalization bias" on
   the Speech text tab, above the Numbers box: None, Common (default), Computers, Medical, Engineering,
   Financial, Military; `"bias": "common"` in `lexicon.json` (a missing or unknown name reads as common,
-  "none" turns the bias off). Each bias is a dictionary shipped as `{app}ias\<name>.json` (format and
+  "none" turns the bias off). Each bias is a dictionary shipped as `{app}\bias\<name>.json` (format and
   conventions: `data/bias/README.md`; researched per field). Common is the base of every other bias: the
   engine merges the field's file over `common.json` (the field's entries win where a `from` or a unit key
   is the same; the patterns are the field's only), so a Medical user still hears "by the way" for btw. The
@@ -531,7 +531,8 @@ the settings window and re-read by the engine when its modification time changes
     the currency follows ("$1.5M" → "one point five million dollars", "£10k" → "ten thousand pounds", "one
     dollar" for exactly 1); amounts without a magnitude ("$2.50") stay as they are (the voice reads them).
   The engine loads the chosen file from the install folder when the lexicon names it and re-reads it when its
-  modification time changes; a missing or malformed file means no bias (one log line). The drop-down lists the
+  modification time changes; a missing or malformed file is logged once and the other file still applies
+  (the bias is off only when neither Common nor the field loads). The drop-down lists the
   seven fixed entries. Known and accepted: the dictionaries are English-centric; a term whose `from` is a word
   in another language is still replaced (choose None or another bias); redundant entries (a reading the voice
   already gets right) are allowed; the researcher's exclusion rules (`data/bias/README.md`: no ordinary English
