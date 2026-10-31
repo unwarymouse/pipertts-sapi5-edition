@@ -41,6 +41,11 @@ bool is_one_of(wchar_t c, std::wstring_view set) { return set.find(c) != std::ws
 wchar_t ascii_upper(wchar_t c) { return c >= L'a' && c <= L'z' ? static_cast<wchar_t>(c - L'a' + L'A') : c; }
 wchar_t ascii_lower(wchar_t c) { return c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c - L'A' + L'a') : c; }
 bool is_apostrophe(wchar_t c) { return c == L'\'' || c == 0x2019; }
+// A closing quote or bracket, as the splitter takes them after a sentence's terminator.
+bool is_closer(wchar_t c) {
+    return c == L'"' || c == L'\'' || c == L')' || c == L']' || c == L'}' || c == 0x201D || c == 0x2019 || c == 0x201C || c == 0x2018 ||
+           c == 0x00AB || c == 0x00BB;
+}
 // What no dictionary text may hold: a C0 or C1 control character (NUL included) or DEL.
 bool is_control(wchar_t c) { return c < 0x20 || (c >= 0x7F && c <= 0x9F); }
 
@@ -457,8 +462,10 @@ std::wstring apply_bias_terms(std::wstring_view text, const BiasDictionary& d) {
         if (const BiasTerm* hit = term_at(text, up, i, d)) {
             out += hit->to;
             i += hit->key.size();
-            // An abbreviation's full stop that ends the text is the sentence's too ("pears, etc."): it stays.
-            if (hit->from.back() == L'.' && hit->to.back() != L'.' && std::all_of(text.begin() + static_cast<std::ptrdiff_t>(i), text.end(), is_text_space))
+            // An abbreviation's full stop that ends the text, closing quotes and brackets aside, is the sentence's too
+            // ("pears, etc.", "Acme Corp.)"): it stays. The splitter ends a piece there before a capital letter.
+            const auto rest = text.substr(i);
+            if (hit->from.back() == L'.' && hit->to.back() != L'.' && std::all_of(rest.begin(), rest.end(), [](wchar_t c) { return is_text_space(c) || is_closer(c); }))
                 out += L'.';
         } else {
             out += text[i++];

@@ -202,7 +202,9 @@ TEST_CASE("bias terms: a full stop of the term that ends the sentence stays") {
     CHECK(apply_bias_terms(L"apples, pears, etc.", d) == L"apples, pears, et cetera.");
     CHECK(apply_bias_terms(L"apples, etc. \r\n", d) == L"apples, et cetera. \r\n");
     CHECK(apply_bias_terms(L"etc. and e.g. this", d) == L"et cetera and for example this");   // inside a sentence: said as written
-    CHECK(apply_bias_terms(L"(etc.)", d) == L"(et cetera)");
+    CHECK(apply_bias_terms(L"(etc.)", d) == L"(et cetera.)");                                  // closing brackets and quotes may follow
+    CHECK(apply_bias_terms(L"He said \"etc.\" ", d) == L"He said \"et cetera.\" ");
+    CHECK(apply_bias_terms(L"(etc.)) and more, etc.\u201D", d) == L"(et cetera)) and more, et cetera.\u201D");   // more text after: no stop
     CHECK(apply_bias_terms(L"in the U.S.", d) == L"in the U.S.");                              // a `to` that ends in one keeps just that
     CHECK(apply_bias_terms(L"high BP.", d) == L"high blood pressure.");                       // the text's own full stop
 }
@@ -445,6 +447,23 @@ TEST_CASE("spoken_texts hands the dictionary to every piece") {
 // What the engine keeps (controller's amendment 1): for a field bias, Common's dictionary with the field's over it, made
 // again when either file changes. A missing file adds nothing; a file that is there but cannot be read keeps its last
 // good dictionary, if it had one (review m9). Each problem is said once for each state a file is found in.
+// A sentence that ends in a dotted term keeps its end with the bias on (confirmation review I-1): the splitter ends the
+// piece at "Corp." before a capital, and the term's full stop stays at the end of the piece.
+TEST_CASE("spoken_texts: a sentence that ends in a dotted term keeps its full stop") {
+    const BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[{"from":"Corp.","to":"corporation"},{"from":"a.m.","to":"A M"},
+        {"from":"etc.","to":"et cetera"}],"units":{},"patterns":[]})");
+    const auto said_of = [&d](const wchar_t* text) {
+        PlanItem item;
+        item.text = text;
+        item.src_length = static_cast<ULONG>(item.text.size());
+        return spoken_texts(build_steps({item}, 200), TextRules{}, true, &d);
+    };
+    CHECK(said_of(L"He works for Acme Corp. Then he left.") == std::vector<std::wstring>{L"He works for Acme corporation.", L"Then he left."});
+    CHECK(said_of(L"Meet at 9 a.m. Then we go.") == std::vector<std::wstring>{L"Meet at nine eh M.", L"Then we go."});
+    CHECK(said_of(L"pens, paper, etc. We start at 9.") == std::vector<std::wstring>{L"pens, paper, et cetera.", L"We start at nine."});
+    CHECK(said_of(L"Acme Corp. is big, see you at 9 a.m. tomorrow.") == std::vector<std::wstring>{L"Acme corporation is big, see you at nine eh M tomorrow."});
+}
+
 TEST_CASE("BiasCache: Common under the field, both files followed, each problem said once") {
     const auto install = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"bias_cache";
     std::filesystem::remove_all(install);

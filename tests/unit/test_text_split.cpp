@@ -34,22 +34,41 @@ TEST_CASE("abbreviations and single letters do not end a sentence") {
           std::vector<std::wstring>{L"\u7d42\u308f\u308a\u3002", L"Dr. Smith came."});
 }
 
-// The titles and abbreviations the bias research met (Task 16 fix round): ranks, offices, months, and the shorthand of
-// addresses, companies and documents end no sentence either.
-TEST_CASE("titles and abbreviations of the bias fields do not end a sentence") {
+// The titles and abbreviations the bias research met (Task 16 fix round), in two kinds (confirmation review I-1). A title
+// that stands before a name or a number ends no sentence. An abbreviation that stands after a word (a company, a street,
+// a month, "etc.", "a.m.") ends one when whitespace and a capital letter follow, or an opening quote or bracket and a
+// capital, so a term that reads it ("Corp." -> "corporation") ends its piece and keeps the full stop.
+TEST_CASE("titles before a name end no sentence; abbreviations after a word end one before a capital") {
     CHECK(pieces_of(L"Sgt. Smith arrived.").size() == 1);
     CHECK(pieces_of(L"Sept. 5 is the day.").size() == 1);
     CHECK(pieces_of(L"Call Gov. Lee.").size() == 1);
     CHECK(pieces_of(L"The best. Then").size() == 2);                         // "best" is no title
     CHECK(pieces_of(L"Dr. Smith lives in the U.S. today. Mr. Jones too.").size() == 2);
-    for (const wchar_t* title : {L"Sgt", L"Lt", L"Col", L"Capt", L"Cpt", L"Maj", L"Gen", L"Cpl", L"Pvt", L"Pfc", L"Cmdr", L"Cdr", L"Adm",
-                                 L"Lcdr", L"Gov", L"Rep", L"Sen", L"Hon", L"Rev", L"Fr", L"Pres", L"Jan", L"Feb", L"Mar", L"Apr", L"Jun",
-                                 L"Jul", L"Aug", L"Sep", L"Sept", L"Oct", L"Nov", L"Dec", L"Fig", L"Figs", L"Vol", L"Mt", L"Rd", L"Ave",
-                                 L"Blvd", L"Bros", L"Corp", L"Esq", L"Dept", L"Est", L"Approx", L"Misc", L"Univ", L"Tel", L"Ext", L"Bldg",
-                                 L"Hwy", L"Pkwy", L"Apt", L"Assn", L"Mfg", L"Mgmt", L"Mgr", L"Pkg", L"Govt", L"Intl", L"Attn", L"Appt", L"Co",
-                                 L"SGT", L"sgt"}) {
+    CHECK(pieces_of(L"He works for Acme Corp. Then he left.") == std::vector<std::wstring>{L"He works for Acme Corp.", L"Then he left."});
+    CHECK(pieces_of(L"Acme Corp. is big").size() == 1);
+    CHECK(pieces_of(L"Meet at 9 a.m. Then we go.") == std::vector<std::wstring>{L"Meet at 9 a.m.", L"Then we go."});
+    CHECK(pieces_of(L"Meet at 9 A.M. Then we go. At 5 p.m. sharp.").size() == 3);
+    CHECK(pieces_of(L"I saw Dr. Smith. Then") == std::vector<std::wstring>{L"I saw Dr. Smith.", L"Then"});
+    CHECK(pieces_of(L"I met Jan. Then we left.").size() == 2);
+    CHECK(pieces_of(L"apples, etc. Then more.").size() == 2);
+    CHECK(pieces_of(L"etc. and more").size() == 1);
+    CHECK(pieces_of(L"Acme Corp. \"Then\" he said. Acme Inc. (Then) more.").size() == 4);   // an opening quote or bracket, then a capital
+    CHECK(pieces_of(L"I am. Then we go. I am. then").size() == 4);                         // "am" without its dots is a word
+    for (const wchar_t* title : {L"Mr", L"Mrs", L"Ms", L"Dr", L"Prof", L"St", L"No", L"Sgt", L"Lt", L"Col", L"Capt", L"Cpt", L"Maj", L"Gen",
+                                 L"Cpl", L"Pvt", L"Pfc", L"Cmdr", L"Cdr", L"Adm", L"Lcdr", L"Gov", L"Rep", L"Sen", L"Hon", L"Rev", L"Fr",
+                                 L"Pres", L"Fig", L"Figs", L"Vol", L"Mt", L"Dept", L"Tel", L"Ext", L"Attn", L"Appt", L"Mfg", L"Mgmt", L"Mgr",
+                                 L"Pkg", L"Govt", L"Intl", L"Assn", L"Est", L"Misc", L"Univ", L"Bldg", L"Hwy", L"Pkwy", L"Apt", L"Vs", L"SGT",
+                                 L"sgt"}) {
         const std::wstring text = std::wstring(L"See ") + title + L". Smith now.";
-        CHECK_MESSAGE(pieces_of(text).size() == 1, to_utf8(text));
+        CHECK_MESSAGE(pieces_of(text).size() == 1, to_utf8(text));             // before a name: no sentence end
+    }
+    for (const wchar_t* abbreviation : {L"Corp", L"Bros", L"Co", L"Inc", L"Ltd", L"Rd", L"Ave", L"Blvd", L"Esq", L"Jr", L"Sr", L"etc",
+                                        L"approx", L"Jan", L"Feb", L"Mar", L"Apr", L"Jun", L"Jul", L"Aug", L"Sep", L"Sept", L"Oct", L"Nov",
+                                        L"Dec", L"a.m", L"p.m", L"CORP"}) {
+        const std::wstring ends = std::wstring(L"See ") + abbreviation + L". Smith now.";
+        CHECK_MESSAGE(pieces_of(ends).size() == 2, to_utf8(ends));             // before a capital: a sentence end
+        const std::wstring goes_on = std::wstring(L"See ") + abbreviation + L". smith, 5 now.";
+        CHECK_MESSAGE(pieces_of(goes_on).size() == 1, to_utf8(goes_on));       // before a lower-case word: none
     }
 }
 

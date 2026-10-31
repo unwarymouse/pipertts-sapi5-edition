@@ -36,21 +36,39 @@ size_t skip_spaces(std::wstring_view text, size_t i) {
     return i;
 }
 
+// An uppercase letter, or an opening quote or bracket: what starts a sentence after an abbreviation's full stop.
+bool is_capital(wchar_t c) {
+    WORD type = 0;
+    return GetStringTypeW(CT_CTYPE1, &c, 1, &type) && (type & C1_UPPER) != 0;
+}
+bool is_opener(wchar_t c) {
+    return c == L'"' || c == L'\'' || c == L'(' || c == L'[' || c == L'{' || c == 0x201C || c == 0x2018 || c == 0x201E ||
+           c == 0x201A || c == 0x00AB || c == 0x00BB;
+}
+
 // true when the '.' at index dot directly follows a letter and the word it ends, which runs back to the
-// previous whitespace or to from (the piece's first character), is an abbreviation: it holds no digit
-// ("1990s", "1st") and either its last letter-run is a single letter ("A", "U.S", "e.g") or its letters
-// (lower-cased) are a title. Only letters count and only a '.' ends a letter-run: apostrophes, quotes,
-// brackets and hyphens are skipped, so "didn't" and "John's" are one run each.
-bool abbreviation_before(std::wstring_view text, size_t from, size_t dot) {
-    static constexpr std::wstring_view kTitles[] = {
-        L"mr", L"mrs", L"ms", L"dr", L"st", L"vs", L"etc", L"no", L"prof", L"sr", L"jr", L"inc", L"ltd",
-        // From the normalization bias research (1.3): ranks, offices, months, and the shorthand of addresses, companies
-        // and documents.
+// previous whitespace or to from (the piece's first character), is an abbreviation that ends no sentence
+// there: it holds no digit ("1990s", "1st") and either
+//   - its letters (lower-cased) are a title that stands before a name or a number ("Dr.", "Sgt.", "Fig."):
+//     never a sentence end;
+//   - or they are an abbreviation that stands after a word (a company, a street, a month, "etc.", the dotted
+//     "a.m." and "p.m.", checked before the single-letter rule): a sentence end when the text goes on at
+//     `next` (the first character after the dot's terminators, closers and whitespace) with a capital
+//     letter, or with an opening quote or bracket and a capital ("Acme Corp. Then", "Corp. is big");
+//   - or its last letter-run is a single letter ("A", "U.S", "e.g"): never a sentence end.
+// Only letters count and only a '.' ends a letter-run: apostrophes, quotes, brackets and hyphens are
+// skipped, so "didn't" and "John's" are one run each.
+bool abbreviation_before(std::wstring_view text, size_t from, size_t dot, size_t next) {
+    static constexpr std::wstring_view kBeforeName[] = {
+        L"mr", L"mrs", L"ms", L"dr", L"prof", L"st", L"no", L"vs",
+        // From the normalization bias research (1.3): ranks, offices, and the shorthand of documents and addresses.
         L"sgt", L"lt", L"col", L"capt", L"cpt", L"maj", L"gen", L"cpl", L"pvt", L"pfc", L"cmdr", L"cdr", L"adm", L"lcdr",
-        L"gov", L"rep", L"sen", L"hon", L"rev", L"fr", L"pres", L"jan", L"feb", L"mar", L"apr", L"jun", L"jul", L"aug",
-        L"sep", L"sept", L"oct", L"nov", L"dec", L"fig", L"figs", L"vol", L"mt", L"rd", L"ave", L"blvd", L"bros", L"corp",
-        L"esq", L"dept", L"est", L"approx", L"misc", L"univ", L"tel", L"ext", L"bldg", L"hwy", L"pkwy", L"apt", L"assn",
-        L"mfg", L"mgmt", L"mgr", L"pkg", L"govt", L"intl", L"attn", L"appt", L"co"};
+        L"gov", L"rep", L"sen", L"hon", L"rev", L"fr", L"pres", L"fig", L"figs", L"vol", L"mt", L"dept", L"tel", L"ext",
+        L"attn", L"appt", L"mfg", L"mgmt", L"mgr", L"pkg", L"govt", L"intl", L"assn", L"est", L"misc", L"univ", L"bldg",
+        L"hwy", L"pkwy", L"apt"};
+    static constexpr std::wstring_view kAfterWord[] = {
+        L"corp", L"bros", L"co", L"inc", L"ltd", L"rd", L"ave", L"blvd", L"esq", L"jr", L"sr", L"etc", L"approx",
+        L"jan", L"feb", L"mar", L"apr", L"jun", L"jul", L"aug", L"sep", L"sept", L"oct", L"nov", L"dec"};
     if (dot == from || !std::iswalpha(text[dot - 1])) return false;     // after a bracket or quote: "B)."
     size_t start = dot;
     while (start > from && !is_text_space(text[start - 1])) --start;
@@ -67,8 +85,13 @@ bool abbreviation_before(std::wstring_view text, size_t from, size_t dot) {
             ++last_run;
         }
     }
+    const bool sentence_next = next < text.size() &&
+                               (is_capital(text[next]) || (is_opener(text[next]) && next + 1 < text.size() && is_capital(text[next + 1])));
+    if (last_run == 1 && (letters == L"am" || letters == L"pm")) return !sentence_next;   // "a.m.", "p.m."
     if (last_run == 1) return true;
-    for (std::wstring_view title : kTitles)
+    for (std::wstring_view abbreviation : kAfterWord)
+        if (letters == abbreviation) return !sentence_next;
+    for (std::wstring_view title : kBeforeName)
         if (letters == title) return true;
     return false;
 }
@@ -151,7 +174,7 @@ std::vector<TextSpan> split_sentences(std::wstring_view text, size_t max_weight)
             size_t k = j + 1;                   // past the terminators and closers that follow
             bool cjk = is_cjk_terminator(text[j]);
             for (; k < n && (is_terminator(text[k]) || is_closer(text[k])); ++k) cjk = cjk || is_cjk_terminator(text[k]);
-            if ((cjk || k == n || is_text_space(text[k])) && !(text[j] == L'.' && abbreviation_before(text, start, j))) {
+            if ((cjk || k == n || is_text_space(text[k])) && !(text[j] == L'.' && abbreviation_before(text, start, j, skip_spaces(text, k)))) {
                 add_piece(text, start, k, max_weight, pieces);
                 start = k = skip_spaces(text, k);
             }

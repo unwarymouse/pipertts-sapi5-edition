@@ -58,8 +58,9 @@ bool load_bias_file(const std::wstring& path, BiasDictionary& out, std::string* 
 // as a whole word, i.e. neither neighbour in the original text a letter or digit (the test of apply_replacements), is
 // replaced by its `to`, and the pass goes on after the matched text (each source span once; the output is not searched
 // again). An exact_case term compares ordinally, the others on CharUpperBuffW copies. A `from` that ends in a full stop
-// with nothing but whitespace after it in the text ends the sentence too: the full stop stays after the `to` ("pears,
-// etc." -> "pears, et cetera.").
+// with nothing but whitespace and closing quotes or brackets after it in the text ends the sentence too: the full stop
+// stays after the `to` ("pears, etc." -> "pears, et cetera.", "(etc.)" -> "(et cetera.)"). The splitter ends a piece
+// after such an abbreviation before a capital letter ("Acme Corp. Then"), so the stop reaches the voice.
 std::wstring apply_bias_terms(std::wstring_view text, const BiasDictionary& d);
 // Units: a number (an ASCII digit run not glued to a letter, a digit or a currency sign before it, so an amount such
 // as "$5mm" is left to the money pattern, with an optional decimal part: "." and digits), then nothing or one space
