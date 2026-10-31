@@ -396,7 +396,6 @@
     "μm": ["micron", "microns"],
     "μs": ["microsecond", "microseconds"],
     "V": ["volt", "volts"],
-    "A": ["amp", "amps"],
     "W": ["watt", "watts"],
     "N": ["newton", "newtons"],
     "J": ["joule", "joules"]
