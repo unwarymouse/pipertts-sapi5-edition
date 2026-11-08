@@ -1,4 +1,5 @@
-// The Voice tab of the settings window (spec 3.3): installed voices, speaker, speed, volume boost, advanced values.
+// The Voice tab of the settings window (spec 3.3, 3.3b): installed voices, speaker, speed, volume boost, advanced
+// values; Test voice, Refresh, Add voice from zip.
 #include "voice_page.h"
 #include <commctrl.h>
 #include <commdlg.h>
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
+#include <filesystem>
 #include <iterator>
 #include <optional>
 #include <utility>
@@ -24,7 +26,8 @@ namespace piper_sapi::settings {
 namespace {
 constexpr wchar_t kTitle[] = L"Piper TTS";
 constexpr int kMaxPauseMs = 5000;
-constexpr wchar_t kNoVoices[] = L"No voices found. Use Get more voices... or Add voice files... to install one.";   // Open folder shows where
+constexpr UINT kTestDone = WM_APP + 3;   // posted by Test voice's thread as its last act (wParam: the test's generation)
+constexpr wchar_t kNoVoices[] = L"No voices found. Use Get more voices... or Add voice files... to install one.";   // Open voices folder shows where
 constexpr wchar_t kVoiceMissing[] = L"The selected voice is missing; pick one and press Use selected voice.";
 
 bool same_id(const std::wstring& a, const std::wstring& b) {
@@ -143,6 +146,8 @@ INT_PTR CALLBACK VoicePage::proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
                 SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, 0);
                 return TRUE;
             case WM_HSCROLL: page->on_scroll(reinterpret_cast<HWND>(lparam)); return TRUE;
+            case kTestDone: page->on_test_done(wparam); return TRUE;
+            case WM_DESTROY: page->tester_.stop(); return FALSE;   // quietly: no status line while the window goes
             default: break;
         }
     } catch (...) {   // nothing may unwind into the dialog manager
@@ -234,7 +239,10 @@ INT_PTR VoicePage::on_command(int id, int code) {
         case IDC_USE_VOICE: use_selected(); break;
         case IDC_GET_VOICES: get_voices(); break;
         case IDC_ADD_VOICE: add_voice(); break;
+        case IDC_ADD_ZIP: add_zip(); break;
         case IDC_REMOVE_VOICE: remove_selected(); break;
+        case IDC_TEST_VOICE: test_selected(); break;
+        case IDC_REFRESH: refresh(); break;
         case IDC_OPEN_FOLDER: open_folder(); break;
         case IDC_SPEAKER:
             if (code == CBN_SELCHANGE) events_.changed();
@@ -298,7 +306,7 @@ std::wstring VoicePage::list_name(const InstalledVoice& voice) const {
 void VoicePage::fill_list(const std::wstring& select_id) {
     const HWND list = item(IDC_VOICE_LIST);
     ListView_DeleteAllItems(list);
-    int select = -1;
+    int select = -1, active = -1;
     for (size_t i = 0; i < voices_.size(); ++i) {
         const InstalledVoice& v = voices_[i];
         const std::wstring name = list_name(v), speakers = std::to_wstring(v.config.num_speakers), size = format_size(v.size_bytes);
@@ -312,7 +320,9 @@ void VoicePage::fill_list(const std::wstring& select_id) {
         ListView_SetItemText(list, index, 3, const_cast<LPWSTR>(speakers.c_str()));
         ListView_SetItemText(list, index, 4, const_cast<LPWSTR>(size.c_str()));
         if (same_id(v.id, select_id)) select = index;
+        if (same_id(v.id, active_id_)) active = index;
     }
+    if (select < 0) select = active;   // the voice to select is gone: the active voice, else the first row
     if (select < 0 && !voices_.empty()) select = 0;
     if (select >= 0) {
         ListView_SetItemState(list, select, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
@@ -335,11 +345,9 @@ void VoicePage::mark_active() {
     }
 }
 
+// The status line names the active voice (spec 3.3b); here its speakers and, while its own values are used, its noise.
 void VoicePage::show_active(int speaker_id) {
     const InstalledVoice* v = find(active_id_);
-    const std::wstring label = v ? L"Active voice: " + v->display_name + L" (" + v->language_label + L", " + v->quality_label + L")"
-                                 : std::wstring(L"Active voice: (none)");
-    SetDlgItemTextW(hwnd_, IDC_ACTIVE_LABEL, label.c_str());
     fill_speakers(v, speaker_id);
     if (IsDlgButtonChecked(hwnd_, IDC_NOISE_DEFAULT) == BST_CHECKED) show_voice_noise();
 }
@@ -396,6 +404,7 @@ void VoicePage::update_buttons() {
     const int selected = selected_index();
     enable_control(item(IDC_USE_VOICE), selected >= 0);
     enable_control(item(IDC_REMOVE_VOICE), selected >= 0 && removable(voices_[static_cast<size_t>(selected)].id));
+    enable_control(item(IDC_TEST_VOICE), selected >= 0);
 }
 
 void VoicePage::use_selected() {
@@ -407,6 +416,81 @@ void VoicePage::use_selected() {
     show_active(speaker);
     update_buttons();
     events_.changed();
+    events_.status(L"Active voice: " + active_name() + L". OK or Apply saves it.");
+}
+
+std::wstring VoicePage::active_name() const {
+    const InstalledVoice* v = find(active_id_);
+    return v ? v->display_name : active_id_;
+}
+
+// Test voice (spec 3.3b): the Test group's sentence, spoken as typed with the selected voice and the page's values as
+// they stand, straight through that voice's host. The main dialog ends a Speak first (events_.test_sentence).
+void VoicePage::test_selected() {
+    const int selected = selected_index();
+    if (selected < 0) return;
+    const std::wstring sentence = events_.test_sentence ? events_.test_sentence() : std::wstring();
+    if (sentence.empty()) {
+        events_.status(L"Type a sentence to speak first.");
+        return;
+    }
+    const InstalledVoice& v = voices_[static_cast<size_t>(selected)];
+    const UserSettings s = read();
+    VoiceTestRequest request;
+    request.where.host_exe = join_path(join_path(ctx_->install_dir, L"bin"), L"PiperSapiHost.exe");
+    request.where.voices_dir = ctx_->voices_dir;
+    request.where.espeak_data = join_path(ctx_->install_dir, L"espeak-ng-data");
+    request.where.voice_id = v.id;
+    request.where.pipe_override = ctx_->test_pipe;
+    request.where.idle_seconds = ctx_->test_idle_seconds;
+    request.text = sentence;
+    request.speaker_id = same_id(v.id, active_id_) ? s.speaker_id : 0;
+    request.length_scale = length_scale_for(v.config.length_scale, s.speed, 0);
+    request.noise_scale = s.noise_scale.value_or(v.config.noise_scale);
+    request.noise_w = s.noise_w.value_or(v.config.noise_w);
+    request.gain = static_cast<float>(s.volume_boost) / 100.0f;
+    request.sentence_pause_ms = s.sentence_pause_ms;
+    request.play = !ctx_->selftest;
+    testing_name_ = v.display_name;
+    if (!tester_.start(request, hwnd_, kTestDone)) {
+        events_.status(L"The test of " + testing_name_ + L" failed: the test could not be started.");
+        return;
+    }
+    events_.status(L"Testing " + testing_name_ + L"...");
+}
+
+void VoicePage::on_test_done(WPARAM generation) {
+    if (!tester_.running() || generation != tester_.generation()) return;   // a test stopped meanwhile
+    const VoiceTester::Result r = tester_.finish();
+    last_test_samples_ = r.samples;
+    switch (r.outcome) {
+        case VoiceTester::Outcome::Finished: events_.status(L"Test of " + testing_name_ + L" finished."); break;
+        case VoiceTester::Outcome::Stopped: events_.status(L"Test stopped."); break;
+        case VoiceTester::Outcome::StartFailed:
+            events_.status(L"The voice " + testing_name_ + L" could not start: " + r.error + L". Check the logs in %LOCALAPPDATA%\\Piper TTS\\logs.");
+            break;
+        case VoiceTester::Outcome::PlayFailed: events_.status(L"The test could not play: " + r.error + L"."); break;
+        case VoiceTester::Outcome::Failed: events_.status(L"The test of " + testing_name_ + L" failed: " + r.error + L"."); break;
+    }
+}
+
+void VoicePage::stop_test() {
+    if (!tester_.running()) return;
+    tester_.stop();
+    events_.status(L"Test stopped.");
+}
+
+// Refresh (spec 3.3b): the voices folder scanned again, the selection kept on the same voice when it is still there
+// (else the active voice, else the first row); the active voice itself does not change.
+void VoicePage::refresh() {
+    const int selected = selected_index();
+    const std::wstring keep = selected >= 0 ? voices_[static_cast<size_t>(selected)].id : active_id_;
+    reload_voices(keep);
+    std::wstring line = voices_.empty() ? std::wstring(kNoVoices)
+                        : voices_.size() == 1 ? std::wstring(L"1 voice installed.")
+                                              : std::to_wstring(voices_.size()) + L" voices installed.";
+    if (!voices_.empty() && !find(active_id_)) line += L" " + std::wstring(kVoiceMissing);
+    events_.status(line);
 }
 
 // The Get more voices dialog; a voice it downloaded is listed and selected, and can become the active voice at once.
@@ -445,6 +529,44 @@ void VoicePage::add_voice() {
     if (MessageBoxW(root, question.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) use_selected();
 }
 
+// Add voice from zip (spec 3.3b): tar.exe unpacks it, every voice in it is added as Add voice files adds one. The
+// window stays responsive meanwhile (wait_responsive: painting, sent messages, screen readers).
+void VoicePage::add_zip() {
+    const HWND root = GetAncestor(hwnd_, GA_ROOT);
+    std::wstring file(32768, L'\0');
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = root;
+    ofn.lpstrFilter = L"Zip file (*.zip)\0*.zip\0";
+    ofn.lpstrFile = file.data();
+    ofn.nMaxFile = static_cast<DWORD>(file.size());
+    ofn.lpstrTitle = L"Add voice from zip";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return;
+    file.resize(wcslen(file.c_str()));
+    events_.status(L"Unpacking " + std::filesystem::path(file).filename().native() + L"...");
+    const HCURSOR cursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+    std::vector<std::wstring> added;
+    std::wstring error;
+    const bool ok = add_voices_from_zip(file, ctx_->voices_dir, [](HANDLE process) { return wait_responsive(process, 120000); }, added, error);
+    SetCursor(cursor ? cursor : LoadCursorW(nullptr, IDC_ARROW));
+    if (!ok) {
+        MessageBoxW(root, error.c_str(), kTitle, MB_OK | MB_ICONWARNING);
+        events_.status(L"Nothing was added.");
+        return;
+    }
+    reload_voices(added.front());
+    if (added.size() > 1) {
+        events_.status(std::to_wstring(added.size()) + L" voices were added.");
+        return;
+    }
+    const InstalledVoice* voice = find(added.front());
+    const std::wstring name = voice ? voice->display_name : added.front();
+    events_.status(L"The voice " + name + L" was added.");
+    const std::wstring question = L"The voice " + name + L" was added. Use this voice now?";
+    if (MessageBoxW(root, question.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) use_selected();
+}
+
 void VoicePage::remove_selected() {
     const HWND root = GetAncestor(hwnd_, GA_ROOT);
     const int selected = selected_index();
@@ -459,6 +581,7 @@ void VoicePage::remove_selected() {
     if (MessageBoxW(root, question.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
     // Stopping the host can take up to 5 s, and the files a moment longer: a wait cursor and a status line meanwhile,
     // and the window keeps painting and answering screen readers (wait_responsive).
+    stop_test();   // a test may be speaking with it: its pipe closes first
     events_.status(L"Stopping the voice and removing its files...");
     const HCURSOR cursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     stop_host(ctx_->install_dir, voice.id);

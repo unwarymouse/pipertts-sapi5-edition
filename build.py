@@ -252,6 +252,13 @@ def cmd_test(args):
              "--voice", BUNDLED_VOICE], cwd=ROOT)
     settings_exe = BUILD / "x64" / "src" / "settings" / "PiperVoiceSettings.exe"
     if settings_exe.exists():
+        # The self-test's voice tab checks start the staged host (on a pipe of their own): stage it when it is missing
+        # or older than the build.
+        built_host = BUILD / "x64" / "src" / "host" / "PiperSapiHost.exe"
+        staged_host = STAGE / "bin" / "PiperSapiHost.exe"
+        if not staged_host.exists() or (built_host.exists() and staged_host.stat().st_mtime < built_host.stat().st_mtime):
+            print("staging for the settings self-test")
+            cmd_stage(args)
         # Twice: driven through the dark painting (the self-test's default), and light, the default Windows look.
         for theme in ([], ["--theme", "light"]):
             rc = subprocess.call([str(settings_exe), "--selftest", "--voices-dir", str(ROOT / "voices"), "--install-dir", str(STAGE),

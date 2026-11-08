@@ -16,6 +16,11 @@ struct DialogContext {
     // The voice check: when the window opens and before each Speak, the active voice's files are looked at and then its
     // host is connected to (started when none runs). The self-test's own window turns it off: it starts no host.
     bool check_voice = true;
+    // Self-test only: every host a window starts (the voice check, Test voice) listens on this pipe name instead of the
+    // voice's own (the host's --pipe) and exits after test_idle_seconds idle: a host of the self-test's own, never the
+    // installed voice's (which the engine, NVDA included, is using meanwhile).
+    std::wstring test_pipe;
+    int test_idle_seconds = 0;
 };
 
 // IDD_MAIN's dialog procedure. WM_INITDIALOG's lParam is a const DialogContext*, copied by the dialog.

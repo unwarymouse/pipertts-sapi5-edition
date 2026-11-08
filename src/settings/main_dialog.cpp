@@ -146,7 +146,12 @@ BOOL MainDialog::init(HWND hwnd) {
     }
     const auto changed = [this] { on_change(); };
     const auto status = [this](const std::wstring& line) { set_status(line); };
-    voice.create(instance, hwnd, ctx_, {changed, status});
+    const auto test_sentence = [this] {   // Test voice ends a Speak still running (or waiting for the voice check) first
+        speak_after_check_ = false;
+        tester_.stop();
+        return window_text(item(IDC_TEST_TEXT));
+    };
+    voice.create(instance, hwnd, ctx_, {changed, status, test_sentence});
     text.create(instance, hwnd, ctx_.lexicon_path, {changed, status});
     if (!voice.hwnd() || !text.hwnd()) {
         close(-1);
@@ -239,6 +244,7 @@ INT_PTR MainDialog::command(int id, int code) {
         case IDC_STOP:
             speak_after_check_ = false;   // a Speak still waiting for the voice check says nothing either
             tester_.stop();
+            voice.stop_test();
             return TRUE;
         case IDC_DEFAULT_VOICE:
             if (code == BN_CLICKED) update_apply();
@@ -304,6 +310,7 @@ bool MainDialog::apply(bool with_default_voice) {
 // voice. Then the voice check, as when the window opens: the voice's files, then its host. SAPI speaks asynchronously
 // and keeps an engine's failure to itself, so a voice that cannot start is reported here, before anything is said.
 void MainDialog::speak() {
+    voice.stop_test();   // one voice speaks at a time
     apply(false);
     const std::wstring sentence = window_text(item(IDC_TEST_TEXT));
     if (sentence.empty()) {
@@ -338,6 +345,8 @@ void MainDialog::start_check() {
     where.voices_dir = ctx_.voices_dir;
     where.espeak_data = join_path(ctx_.install_dir, L"espeak-ng-data");
     where.voice_id = voice.active_id();
+    where.pipe_override = ctx_.test_pipe;   // the self-test's own host, never the installed voice's
+    where.idle_seconds = ctx_.test_idle_seconds;
     checking_voice_ = where.voice_id;
     check_abort_ = false;
     check_ok_ = false;
@@ -387,7 +396,7 @@ void MainDialog::check_done() {
     }
     if (!ready_said_) {
         ready_said_ = true;
-        report(L"Voice ready.");
+        report(L"Voice ready: " + voice.active_name() + L".");
     }
     if (speak_now) say(sentence_);
 }
@@ -807,6 +816,157 @@ RECT rect_in(HWND page, HWND control) {
     GetWindowRect(control, &rect);
     MapWindowPoints(HWND_DESKTOP, page, reinterpret_cast<POINT*>(&rect), 2);
     return rect;
+}
+
+// The display name scan_voices gives the voice `id` in `voices_dir`; empty when it is not there.
+std::wstring voice_name_in(const std::wstring& voices_dir, const std::wstring& id) {
+    for (const InstalledVoice& v : scan_voices(voices_dir))
+        if (same_text(v.id, id)) return v.display_name;
+    return {};
+}
+
+// The first column of a report-view list's row; empty for no row.
+std::wstring row_text(HWND list, int row) {
+    if (row < 0) return {};
+    wchar_t text[512] = {};
+    ListView_GetItemText(list, row, 0, text, static_cast<int>(std::size(text)));
+    return text;
+}
+
+// The first row whose first column is `text`; -1 when there is none.
+int row_with_text(HWND list, const std::wstring& text) {
+    const int rows = ListView_GetItemCount(list);
+    for (int i = 0; i < rows; ++i)
+        if (row_text(list, i) == text) return i;
+    return -1;
+}
+
+// This thread's messages until `done` holds, `ms` milliseconds at most. True when it holds.
+template <typename Done>
+bool pump_until(Done done, DWORD ms) {
+    const ULONGLONG until = GetTickCount64() + ms;
+    while (!done()) {
+        if (GetTickCount64() >= until) return false;
+        pump(50);
+    }
+    return true;
+}
+
+// The Voice page's two button rows (spec 3.3b), in the hidden window: the eight buttons lie inside the page and their
+// labels fit on one line; Test voice (T), Refresh (H), Open voices folder (F) and Add voice from zip (Z) have access
+// keys no other control of the page or of the window around the tabs has; the Volume boost's Reset has none any more
+// and the speed's Reset keeps E.
+void check_button_rows(HWND dlg, HWND page, SelfTestLog& t) {
+    const int ids[] = {IDC_USE_VOICE, IDC_GET_VOICES, IDC_ADD_VOICE, IDC_ADD_ZIP, IDC_REMOVE_VOICE, IDC_TEST_VOICE, IDC_REFRESH, IDC_OPEN_FOLDER};
+    RECT area{};
+    GetClientRect(page, &area);
+    std::wstring outside, clipped, spare;
+    for (const int id : ids) {
+        const HWND button = GetDlgItem(page, id);
+        if (!button) {
+            outside += (outside.empty() ? L"" : L", ") + std::wstring(L"control ") + std::to_wstring(id) + L" missing";
+            continue;
+        }
+        std::wstring label = window_text(button);
+        std::erase(label, L'&');
+        const RECT r = rect_in(page, button);
+        if (r.left < area.left || r.top < area.top || r.right > area.right || r.bottom > area.bottom) outside += (outside.empty() ? L"" : L", ") + label;
+        const int room = room_left(button, 0);
+        if (room < 0) clipped += (clipped.empty() ? L"" : L", ") + label + L" (" + std::to_wstring(room) + L" px)";
+        spare += (spare.empty() ? L"" : L", ") + std::to_wstring(room);
+    }
+    t.check(outside.empty() && clipped.empty(), L"the Voice page's two button rows: all eight buttons inside the page, every label on one line (" + spare +
+                                                     L" px to spare)" +
+                                                     failed_parts({{outside.empty(), (L"outside: " + outside).c_str()}, {clipped.empty(), (L"clipped: " + clipped).c_str()}}));
+    const std::pair<int, wchar_t> owners[] = {{IDC_TEST_VOICE, L'T'}, {IDC_REFRESH, L'H'}, {IDC_OPEN_FOLDER, L'F'}, {IDC_ADD_ZIP, L'Z'}};
+    std::wstring shared;
+    for (const auto& [id, key] : owners)
+        if (access_key(GetDlgItem(page, id)) != key || controls_with_key(dlg, page, key) != 1) shared += (shared.empty() ? L"Alt+" : L", Alt+") + std::wstring(1, key);
+    const bool boost_none = access_key(GetDlgItem(page, IDC_BOOST_RESET)) == 0;
+    const bool speed_e = access_key(GetDlgItem(page, IDC_SPEED_RESET)) == L'E';
+    t.check(shared.empty() && boost_none && speed_e,
+            L"the new buttons' access keys are their own: Alt+T Test voice, Alt+H Refresh, Alt+F Open voices folder, Alt+Z Add voice from zip; "
+            L"the Volume boost's Reset has none, the speed's Reset keeps Alt+E" +
+                failed_parts({{shared.empty(), (L"not their own: " + shared).c_str()}, {boost_none, L"boost Reset"}, {speed_e, L"speed Reset"}}));
+}
+
+// Stops the self-test's own host: PiperSapiHost.exe --shutdown on the private pipe (hidden, waited for at most 5 s),
+// then up to 2 s for its pipe to go. True when the pipe is gone.
+bool shut_down_test_host(const std::wstring& host, const std::wstring& voice_id, const std::wstring& pipe) {
+    std::wstring command = L"\"" + host + L"\" --shutdown --voice \"" + voice_id + L"\" --pipe \"" + pipe + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return pump_until([&pipe] { return !pipe_exists(pipe); }, 2000);
+}
+
+// The Voice tab with its hosts (spec 3.3b), in a window whose voice check is on and whose hosts listen on a private
+// pipe (DialogContext::test_pipe, 20 s idle): never the installed voice's pipe, which the engine (NVDA included) uses
+// meanwhile. The voice check says "Voice ready: <name>."; Test voice speaks "Hello." to the end (samples counted, not
+// played: the machine may have no sound device); Refresh keeps the selection and the "(active)" marker; an empty
+// sentence starts nothing. The private host is shut down on every path.
+void check_voice_tab(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
+    const std::wstring host = join_path(join_path(ctx.install_dir, L"bin"), L"PiperSapiHost.exe");
+    if (!file_exists(host) || !directory_exists(join_path(ctx.install_dir, L"espeak-ng-data"))) {
+        t.check(false, L"the voice tab checks need the staged host at " + host + L" (python build.py stage)");
+        return;
+    }
+    delete_user_settings(ctx.settings_key.c_str());   // check_missing_voice stored a voice that is not there
+    DialogContext live = ctx;
+    live.check_voice = true;
+    live.test_pipe = L"\\\\.\\pipe\\PiperTTS.selftest." + std::to_wstring(GetCurrentProcessId());
+    live.test_idle_seconds = 20;
+    const size_t installed = scan_voices(ctx.voices_dir).size();
+    const HWND dlg = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&live));
+    const auto* d = dlg ? reinterpret_cast<const MainDialog*>(GetWindowLongPtrW(dlg, DWLP_USER)) : nullptr;
+    const std::wstring voice_id = d ? d->voice.active_id() : ctx.default_voice;
+    [&] {   // the checks; every way out of them leads to the shutdown below
+        t.check(d != nullptr, L"the voice tab: a window with the voice check on the self-test's own pipe is created");
+        if (!d) return;
+        const HWND page = d->voice.hwnd(), status = GetDlgItem(dlg, IDC_STATUS), list = GetDlgItem(page, IDC_VOICE_LIST);
+        const std::wstring name = voice_name_in(ctx.voices_dir, voice_id);
+        pump_until([status] {
+            const std::wstring line = window_text(status);
+            return line.starts_with(L"Voice ready") || line.starts_with(L"The voice could not start");
+        }, 40000);
+        const std::wstring ready = window_text(status);
+        t.check(!name.empty() && ready == L"Voice ready: " + name + L".", L"the voice check, its host on the self-test's own pipe: \"" + ready + L"\"");
+
+        SetDlgItemTextW(dlg, IDC_TEST_TEXT, L"Hello.");
+        click(page, IDC_TEST_VOICE);
+        const std::wstring testing = window_text(status);
+        t.check(testing == L"Testing " + name + L"...", L"Test voice starts: \"" + testing + L"\"");
+        pump_until([status, &testing] { return window_text(status) != testing; }, 40000);
+        const std::wstring tested = window_text(status);
+        const size_t samples = d->voice.last_test_samples();
+        t.check(tested == L"Test of " + name + L" finished." && samples > 0,
+                L"Test voice speaks \"Hello.\" to the end through the voice's host (" + std::to_wstring(samples) + L" samples counted): \"" + tested + L"\"");
+
+        const int before = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+        const std::wstring selected = row_text(list, before);
+        click(page, IDC_REFRESH);
+        const std::wstring refreshed = window_text(status);
+        const std::wstring expected = installed == 1 ? std::wstring(L"1 voice installed.") : std::to_wstring(installed) + L" voices installed.";
+        const int after = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+        const bool same_row = before >= 0 && after == before && row_text(list, after) == selected;
+        const bool marked = row_with_text(list, name + L" (active)") >= 0;
+        t.check(refreshed == expected && same_row && marked, L"Refresh: \"" + refreshed + L"\", the same row selected, the (active) marker still there" +
+                                                                 failed_parts({{refreshed == expected, L"status"}, {same_row, L"selection"}, {marked, L"marker"}}));
+
+        SetDlgItemTextW(dlg, IDC_TEST_TEXT, L"");
+        const int checks = d->checks_started();
+        click(page, IDC_TEST_VOICE);
+        const std::wstring refused = window_text(status);
+        t.check(refused == L"Type a sentence to speak first." && d->checks_started() == checks,
+                L"Test voice with no sentence asks for one and starts nothing: \"" + refused + L"\"");
+    }();
+    if (dlg) DestroyWindow(dlg);   // ends a test or a check that still runs
+    t.check(shut_down_test_host(host, voice_id, live.test_pipe), L"the self-test's own host is shut down: " + live.test_pipe + L" is gone");
 }
 
 // A file that holds exactly `bytes` (a lexicon file as 1.1 wrote it, which save_lexicon no longer writes).
@@ -1363,15 +1523,19 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     const HWND list = GetDlgItem(voice_page, IDC_VOICE_LIST);
     t.check(ListView_GetItemCount(list) == static_cast<int>(scan_voices(ctx.voices_dir).size()), L"one row per installed voice");
     t.check(ListView_GetNextItem(list, -1, LVNI_SELECTED) >= 0, L"a voice row is selected");
-    t.check(window_text(GetDlgItem(voice_page, IDC_ACTIVE_LABEL)).find(L"(none)") == std::wstring::npos, L"the active voice is named");
+    const std::wstring active_name = voice_name_in(ctx.voices_dir, d->voice.active_id());
+    t.check(!active_name.empty() && d->voice.active_name() == active_name && row_with_text(list, active_name + L" (active)") >= 0,
+            L"the active voice is marked: its row says " + active_name + L" (active)");
     t.check(window_text(voice_page) == L"Voice" && window_text(text_page) == L"Speech text", L"the pages are named for screen readers: Voice, Speech text");
 
     const std::vector<HWND> voice_order = enabled_controls(dlg, voice_page, {
-        IDC_TABS, IDC_VOICE_LIST, IDC_USE_VOICE, IDC_GET_VOICES, IDC_ADD_VOICE, IDC_REMOVE_VOICE, IDC_OPEN_FOLDER, IDC_SPEAKER,
+        IDC_TABS, IDC_VOICE_LIST, IDC_USE_VOICE, IDC_GET_VOICES, IDC_ADD_VOICE, IDC_ADD_ZIP, IDC_REMOVE_VOICE, IDC_TEST_VOICE,
+        IDC_REFRESH, IDC_OPEN_FOLDER, IDC_SPEAKER,
         IDC_SPEED, IDC_SPEED_RESET, IDC_BOOST, IDC_BOOST_RESET, IDC_NOISE_DEFAULT, IDC_NOISE_SCALE, IDC_NOISE_W, IDC_PAUSE,
         IDC_TEST_TEXT, IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL, IDC_APPLY});
     const std::vector<HWND> voice_cycle = tab_cycle(dlg);
     t.check(voice_cycle == voice_order, L"Tab visits the tab strip, the Voice page, then the rest:" + control_ids(voice_cycle));
+    check_button_rows(dlg, voice_page, t);
 
     // Whatever the real keyboard holds meanwhile (the user may type while the suite runs) is no part of the press: here
     // Alt, held in this thread's key state, which the filter would take for Ctrl+Alt+Tab.
@@ -1436,6 +1600,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
 
     if (IsWindow(dlg)) DestroyWindow(dlg);
     check_missing_voice(instance, ctx, t);
+    check_voice_tab(instance, ctx, t);
     check_symbols_box(instance, ctx, t);
     check_filter_boxes(instance, ctx, t);
     check_bias_box(instance, ctx, t);
