@@ -488,6 +488,7 @@ void VoicePage::refresh() {
     const std::wstring keep = selected >= 0 ? voices_[static_cast<size_t>(selected)].id : active_id_;
     reload_voices(keep);
     show_active(current_speaker());   // the speaker combo (and the voice's own noise values) as the voice's config reads now
+    events_.changed();   // a speaker list that changed on disk may have moved the speaker: Apply follows what read() says
     std::wstring line = voices_.empty() ? std::wstring(kNoVoices)
                         : voices_.size() == 1 ? std::wstring(L"1 voice installed.")
                                               : std::to_wstring(voices_.size()) + L" voices installed.";

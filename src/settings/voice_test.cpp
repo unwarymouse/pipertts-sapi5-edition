@@ -265,8 +265,10 @@ VoiceTester::Result VoiceTester::run(const VoiceTestRequest& request) {
                     if (!proto::decode_done(frame.payload, done) || done.request_id != in_flight) continue;
                     in_flight = 0;
                     if (done.status == proto::kDoneCancelled) end(Outcome::Stopped, {});
-                    else if (done.status != proto::kDoneOk)
+                    else if (done.status != proto::kDoneOk) {
+                        while (!host_error.empty() && (host_error.back() == '.' || host_error.back() == ' ')) host_error.pop_back();   // the status line adds the full stop
                         end(Outcome::Failed, L"the voice host could not synthesize the sentence" + (host_error.empty() ? std::wstring() : L": " + to_utf16(host_error)));
+                    }
                 } else if (frame.type == proto::MsgType::Error) {
                     proto::ErrorMsg host;
                     if (proto::decode_error(frame.payload, host) && (host.request_id == in_flight || host.request_id == 0)) host_error = host.message;
