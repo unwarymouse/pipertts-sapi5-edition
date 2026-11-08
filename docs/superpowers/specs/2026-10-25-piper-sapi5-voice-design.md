@@ -253,8 +253,9 @@ below the tabs and apply to both.
 
 1. **Voice** group: a list view of installed voices (columns Name, Language, Quality, Speakers, Size),
    scanned from `VoicesDir` (`*.onnx` with a readable `.onnx.json`); the active voice is selected and
-   marked "(active)". Buttons: **Use selected voice**, **Get more voices...**, **Add voice files...**,
-   **Remove voice**, **Open voices folder**.
+   marked "(active)". Buttons in two rows (1.4, §3.3b): **Use selected voice**, **Get more voices...**,
+   **Add voice files...**, **Add voice from zip...**, **Remove voice**; **Test voice**, **Refresh**,
+   **Open voices folder**.
 2. **Speaker**: combo box, enabled only for multi-speaker voices, names from `speaker_id_map`.
 3. **Speed**: trackbar −10..+10 (the `Speed` setting; a program's own SAPI rate adds to it, so
    +10 here ≈ 3× the voice's own pace); label shows the resulting factor ("1.6× faster"); **Reset**.
@@ -340,6 +341,64 @@ Replacement, Swear words) follows the Windows app mode with no setting of its ow
 - **Accessibility unchanged**: every control stays a standard control with the same names, roles, values
   and keyboard behaviour; contrast of text on its background ≥ 7:1 for ordinary text and ≥ 4.5:1 for
   selection highlights (white on `#0A5BBF` is 6.4:1; decided 2026-10-26).
+
+### 3.3b Voice tab buttons: Test voice, Refresh, Open voices folder, Add voice from zip (1.4, user request 2026-11-07)
+
+The Voice tab's buttons become two rows under the list, and the "Active voice:" label of 1.0-1.3 goes:
+the status line names the voice instead (below). Row 1: Use selected voice, Get more voices..., Add voice
+files..., **Add voice from zip...** (new), Remove voice. Row 2 (new): **Test voice**, **Refresh**, **Open
+voices folder** (the 1.0 "Open folder" under its full name). Access keys: T Test voice (the Volume boost's
+Reset gives up its Alt+T and keeps its label and Tab stop), H Refresh, F Open voices folder, Z Add voice
+from zip; every other control keeps its key. The list gives up 2 DLU of height and the Advanced group 3 DLU
+to make room; the page stays 205 DLU high and nothing moves outside it.
+
+- **Test voice** speaks the Test group's sentence with the voice *selected* in the list, which need not be
+  the active one, straight through that voice's host (`HostClient`: the host the engine uses too, started
+  when none runs), with the page's values as they stand at that moment, saved or not: Speed (as
+  `length_scale_for(voice length_scale, speed, 0)`), Volume boost (the engine's limiter gain), the
+  expressiveness sliders when "Use the voice's own expressiveness settings" is unticked (else the selected
+  voice's own values), Speaker (the combo's choice when the selected voice is the active one, else the first
+  speaker) and Pause between sentences (silence between the sentences `split_sentences` finds). The sentence
+  is spoken as typed: the speech text rules (§3.4a) belong to the Speak button, which goes through SAPI and
+  the installed engine. The audio plays on the default output device through waveOut (16-bit mono at the
+  host's rate), streamed as it arrives; one SYNTH request is in flight at a time (the next sentence is sent
+  when the previous one's DONE arrives, so it is synthesised while its predecessor plays). The work runs on a
+  thread of its own and the window stays responsive. **Stop** (the Test group's button) ends the test at
+  once (playback reset, the request cancelled, the pipe closed); Speak ends a running test first, Test voice
+  ends a running Speak and a running test first, Remove voice ends the test before stopping the host, and
+  closing the window ends it. Status line: "Testing <name>...", then "Test of <name> finished.", "Test
+  stopped.", "The voice <name> could not start: <error>. Check the logs in %LOCALAPPDATA%\Piper TTS\logs.",
+  "The test of <name> failed: <error>." (the host lost, or a sentence not finished within 90 s, the engine's
+  limit) or "The test could not play: <sound device error>."; an empty sentence gives "Type a sentence to
+  speak first." (as Speak does) and starts nothing. The button is enabled while a row is selected.
+- **Refresh** scans the voices folder again (as the window does after Add and Remove) and fills the list,
+  keeping the selection on the same voice when it is still there (else the active voice, else the first
+  row); the "(active)" marker follows; the active voice itself is not changed. Status line: "N voices
+  installed." ("1 voice installed."; none: the no-voices line), followed by the missing-voice line when the
+  active voice is no longer in the folder.
+- **Open voices folder**: the 1.0 button under its full name; same behaviour.
+- **Add voice from zip...** opens a zip file (Open dialog, `*.zip`) holding a voice's `.onnx`, `.onnx.json`
+  and, when there is one, `MODEL_CARD`, at any folder depth inside the zip (three at most), and installs it
+  as Add voice files... does: the zip is unpacked by Windows' own `tar.exe` (bsdtar, in System32 since
+  Windows 10 1803; no window; it refuses `..` paths and strips absolute ones) into a fresh folder under
+  %TEMP%, every `<stem>.onnx` with its `.onnx.json` beside it goes through `add_voice_from_file` (the same
+  checks and messages: phoneme type, already installed) and the folder is deleted. No elevation: Users have
+  Modify on the voices folder (§3.6). One voice added: "The voice <name> was added. Use this voice now?" as
+  Add voice files; several: all added, the first selected, status "N voices were added."; none found: "The
+  zip file holds no voice: no .onnx file with its .onnx.json beside it."; no `tar.exe`: "This Windows has
+  no tar.exe to unpack zip files. Unpack the zip yourself and use Add voice files..."; unpack failure: "The
+  zip file could not be unpacked: <tar's first error line>."; a voice refused: its message, as from Add
+  voice files. While it runs: wait cursor and "Unpacking <file name>..." in the status line, the window
+  responsive (sent messages, painting, screen readers).
+- **Status line instead of the label**: the voice check's "Voice ready." becomes "Voice ready: <name>.";
+  Use selected voice says "Active voice: <name>. OK or Apply saves it."
+- **Self-test**: the hosts a self-test window starts listen on a private pipe (`DialogContext::test_pipe`,
+  the host's `--pipe`, 20 s idle) so that they never take the installed voice's pipe; with it the self-test
+  drives the voice check ("Voice ready: <name>."), Test voice ("Hello." spoken to the end, samples counted
+  instead of played: the machine running the suite may have no sound device), Refresh ("1 voice
+  installed."), the empty-sentence refusal, the two rows' Tab order, access keys and label room, and shuts
+  the private host down. `build.py test` stages the host first when the stage is missing or older than the
+  build.
 
 ### 3.4 Speak: from SAPI fragments to audio
 
