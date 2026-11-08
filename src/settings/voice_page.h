@@ -37,6 +37,7 @@ public:
     std::wstring active_name() const;         // the active voice's display name; its id when it is not installed
     void stop_test();                         // ends a running Test voice: "Test stopped." (Stop, Speak, Remove voice)
     size_t last_test_samples() const { return last_test_samples_; }   // of the last test that ended (the self-test)
+    bool test_running() const { return tester_.running(); }   // a Test voice started and not ended yet (the self-test)
 
 private:
     static INT_PTR CALLBACK proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);

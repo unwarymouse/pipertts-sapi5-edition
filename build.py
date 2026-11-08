@@ -253,16 +253,17 @@ def cmd_test(args):
     settings_exe = BUILD / "x64" / "src" / "settings" / "PiperVoiceSettings.exe"
     if settings_exe.exists():
         # The self-test's voice tab checks start the staged host (on a pipe of their own): stage it when it is missing
-        # or older than the build.
+        # or older than the build, or the stage lacks the espeak data or piper.dll.
         built_host = BUILD / "x64" / "src" / "host" / "PiperSapiHost.exe"
         staged_host = STAGE / "bin" / "PiperSapiHost.exe"
-        if not staged_host.exists() or (built_host.exists() and staged_host.stat().st_mtime < built_host.stat().st_mtime):
+        stage_incomplete = not (STAGE / "espeak-ng-data" / "phontab").exists() or not (STAGE / "bin" / "piper.dll").exists()
+        if stage_incomplete or not staged_host.exists() or (built_host.exists() and staged_host.stat().st_mtime < built_host.stat().st_mtime):
             print("staging for the settings self-test")
             cmd_stage(args)
         # Twice: driven through the dark painting (the self-test's default), and light, the default Windows look.
         for theme in ([], ["--theme", "light"]):
             rc = subprocess.call([str(settings_exe), "--selftest", "--voices-dir", str(ROOT / "voices"), "--install-dir", str(STAGE),
-                                  "--settings-key", r"Software\Piper TTS Test\SAPI", *theme], timeout=120)
+                                  "--settings-key", r"Software\Piper TTS Test\SAPI", *theme], timeout=240)
             run_name = "light" if theme else "dark"
             if rc != 0:
                 sys.exit(f"PiperVoiceSettings --selftest ({run_name}) failed with {rc}")

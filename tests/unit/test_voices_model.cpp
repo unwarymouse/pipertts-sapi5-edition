@@ -32,15 +32,54 @@ bool make_zip(const std::filesystem::path& zip, const std::filesystem::path& fol
     return code == 0 && std::filesystem::exists(zip);
 }
 
-// The folders add_voices_from_zip unpacks into, of this process, still under %TEMP%.
-int unzip_leftovers() {
+// The folders (and .log files) add_voices_from_zip unpacks into, of this process, still under `temp` (%TEMP%).
+int unzip_leftovers(const std::filesystem::path& temp = std::filesystem::temp_directory_path()) {
     const std::wstring prefix = L"PiperTTS-unzip-" + std::to_wstring(GetCurrentProcessId()) + L"-";
     int found = 0;
     std::error_code ec;
-    for (std::filesystem::directory_iterator it(std::filesystem::temp_directory_path(), ec), end; !ec && it != end; it.increment(ec))
+    for (std::filesystem::directory_iterator it(temp, ec), end; !ec && it != end; it.increment(ec))
         if (it->path().filename().wstring().starts_with(prefix)) ++found;
     return found;
 }
+
+// `prefix` followed by two characters outside any Western ANSI code page (Cyrillic zhe, CJK zhong), built at run time.
+std::wstring outside_code_page(const wchar_t* prefix) {
+    std::wstring name = prefix;
+    name += wchar_t(0x0436);
+    name += wchar_t(0x4E2D);
+    return name;
+}
+
+// One voice (zz_ZZ-<name>-low) written into `folder`.
+void write_voice(const std::filesystem::path& folder, const std::wstring& name, const char* json) {
+    std::filesystem::create_directories(folder);
+    { std::ofstream(folder / (L"zz_ZZ-" + name + L"-low.onnx")) << "model"; }
+    { std::ofstream(folder / (L"zz_ZZ-" + name + L"-low.onnx.json")) << json; }
+}
+
+// TEMP and TMP point at `folder` while it lives; they come back as they were also when the scope is left by a throw.
+class TempOverride {
+public:
+    explicit TempOverride(const std::wstring& folder) {
+        for (int i = 0; i < 2; ++i) {
+            wchar_t value[32768] = {};
+            const DWORD n = GetEnvironmentVariableW(kNames[i], value, 32768);
+            had_[i] = n > 0 && n < 32768;
+            old_[i] = had_[i] ? value : L"";
+            SetEnvironmentVariableW(kNames[i], folder.c_str());
+        }
+    }
+    TempOverride(const TempOverride&) = delete;
+    TempOverride& operator=(const TempOverride&) = delete;
+    ~TempOverride() {
+        for (int i = 0; i < 2; ++i) SetEnvironmentVariableW(kNames[i], had_[i] ? old_[i].c_str() : nullptr);
+    }
+
+private:
+    static constexpr const wchar_t* kNames[2] = {L"TEMP", L"TMP"};
+    bool had_[2] = {};
+    std::wstring old_[2];
+};
 
 bool wait_for(HANDLE p) { return WaitForSingleObject(p, 60000) == WAIT_OBJECT_0; }
 constexpr char kVoiceJson[] = R"({"audio":{"sample_rate":16000},"num_speakers":1,"phoneme_type":"espeak"})";
@@ -178,5 +217,109 @@ TEST_CASE("a zip whose voice lies more than three folders deep holds no voice") 
     CHECK(err == L"The zip file holds no voice: no .onnx file with its .onnx.json beside it.");
     CHECK(added.empty());
     CHECK(unzip_leftovers() == 0);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a zip whose path holds characters outside the ANSI code page") {
+    const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"voices_zip_names";
+    std::filesystem::remove_all(dir);
+    write_voice(dir / L"src", L"named", kVoiceJson);
+    std::filesystem::create_directories(dir / L"dst");
+    if (!make_zip(dir / L"plain.zip", dir / L"src")) return;   // no tar.exe
+    // (a) the zip's own name: made under a plain name (make_zip passes it in tar's argv), then renamed
+    const auto odd_zip = dir / (outside_code_page(L"zz_") + L".zip");
+    std::filesystem::rename(dir / L"plain.zip", odd_zip);
+    std::vector<std::wstring> added; std::wstring err;
+    REQUIRE_MESSAGE(add_voices_from_zip(odd_zip.wstring(), (dir / L"dst").wstring(), wait_for, added, err), to_utf8(err));
+    REQUIRE(added.size() == 1);
+    CHECK(added[0] == L"zz_ZZ-named-low");
+    // (b) the unpack folder: %TEMP% itself holds a space and those characters
+    const auto odd_temp = dir / outside_code_page(L"temp dir ");
+    std::filesystem::create_directories(odd_temp);
+    std::filesystem::remove_all(dir / L"dst");
+    std::filesystem::create_directories(dir / L"dst");
+    bool ok = false;
+    {
+        const TempOverride temp(odd_temp.wstring());
+        ok = add_voices_from_zip(odd_zip.wstring(), (dir / L"dst").wstring(), wait_for, added, err);
+    }
+    REQUIRE_MESSAGE(ok, to_utf8(err));
+    CHECK(added.size() == 1);
+    CHECK(std::filesystem::exists(dir / L"dst" / L"zz_ZZ-named-low.onnx"));
+    CHECK(unzip_leftovers(odd_temp) == 0);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a zip with an inner folder whose name holds characters outside the ANSI code page") {
+    const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"voices_zip_inner";
+    std::filesystem::remove_all(dir);
+    write_voice(dir / L"src" / outside_code_page(L"voice "), L"inner", kVoiceJson);
+    std::filesystem::create_directories(dir / L"dst");
+    if (!make_zip(dir / L"inner.zip", dir / L"src")) return;
+    std::vector<std::wstring> added; std::wstring err;
+    REQUIRE_MESSAGE(add_voices_from_zip((dir / L"inner.zip").wstring(), (dir / L"dst").wstring(), wait_for, added, err), to_utf8(err));
+    REQUIRE(added.size() == 1);
+    CHECK(added[0] == L"zz_ZZ-inner-low");
+    CHECK(unzip_leftovers() == 0);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a refused voice beside an added one is reported, not hidden") {
+    const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"voices_zip_refused";
+    std::filesystem::remove_all(dir);
+    write_voice(dir / L"src", L"good", kVoiceJson);
+    write_voice(dir / L"src" / L"sub", L"pinyin", R"({"audio":{"sample_rate":16000},"phoneme_type":"pinyin"})");
+    std::filesystem::create_directories(dir / L"dst");
+    if (!make_zip(dir / L"mixed.zip", dir / L"src")) return;
+    std::vector<std::wstring> added; std::wstring err;
+    REQUIRE_MESSAGE(add_voices_from_zip((dir / L"mixed.zip").wstring(), (dir / L"dst").wstring(), wait_for, added, err), to_utf8(err));
+    REQUIRE(added.size() == 1);
+    CHECK(added[0] == L"zz_ZZ-good-low");
+    CHECK(err.find(L"phonemizer") != std::wstring::npos);
+    // every voice added: no message
+    std::filesystem::remove_all(dir / L"src" / L"sub");
+    std::filesystem::remove_all(dir / L"dst");
+    std::filesystem::create_directories(dir / L"dst");
+    REQUIRE(make_zip(dir / L"good.zip", dir / L"src"));
+    err = L"stale";
+    REQUIRE(add_voices_from_zip((dir / L"good.zip").wstring(), (dir / L"dst").wstring(), wait_for, added, err));
+    CHECK(err.empty());
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a zip of read-only folders and files leaves nothing behind") {
+    const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"voices_zip_readonly";
+    std::filesystem::remove_all(dir);
+    const auto sub = dir / L"src" / L"locked";
+    write_voice(sub, L"locked", kVoiceJson);
+    std::filesystem::create_directories(dir / L"dst");
+    const auto file = sub / L"zz_ZZ-locked-low.onnx.json";
+    SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY);
+    SetFileAttributesW(sub.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY);
+    const bool zipped = make_zip(dir / L"locked.zip", dir / L"src");
+    SetFileAttributesW(sub.c_str(), FILE_ATTRIBUTE_DIRECTORY);
+    SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (!zipped) return;
+    std::vector<std::wstring> added; std::wstring err;
+    REQUIRE_MESSAGE(add_voices_from_zip((dir / L"locked.zip").wstring(), (dir / L"dst").wstring(), wait_for, added, err), to_utf8(err));
+    REQUIRE(added.size() == 1);
+    CHECK(unzip_leftovers() == 0);
+    const DWORD copied = GetFileAttributesW((dir / L"dst" / L"zz_ZZ-locked-low.onnx.json").c_str());
+    CHECK((copied != INVALID_FILE_ATTRIBUTES && !(copied & FILE_ATTRIBUTE_READONLY)));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a tar.exe that is given up on leaves no folder and no log") {
+    const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"voices_zip_giveup";
+    std::filesystem::remove_all(dir);
+    write_voice(dir / L"src", L"slow", kVoiceJson);
+    std::filesystem::create_directories(dir / L"dst");
+    if (!make_zip(dir / L"slow.zip", dir / L"src")) return;
+    std::vector<std::wstring> added; std::wstring err;
+    CHECK_FALSE(add_voices_from_zip((dir / L"slow.zip").wstring(), (dir / L"dst").wstring(), [](HANDLE) { return false; }, added, err));
+    CHECK(err == L"The zip file could not be unpacked: tar.exe did not finish.");
+    CHECK(added.empty());
+    CHECK(unzip_leftovers() == 0);
+    CHECK(scan_voices((dir / L"dst").wstring()).empty());
     std::filesystem::remove_all(dir);
 }

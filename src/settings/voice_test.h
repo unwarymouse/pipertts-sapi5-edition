@@ -31,7 +31,9 @@ public:
     // Finished: every sentence played to the end. Stopped: stop() or the window closing. StartFailed: the host could
     // not be connected to (error: HostClient's message, or "the voice host did not answer within 30 s"). PlayFailed:
     // the output device could not be opened or written (error: waveOutGetErrorTextW's text). Failed: the host was
-    // lost, did not finish a sentence within 90 s (the engine's kPieceTimeoutMs) or answered DONE with an error.
+    // lost, did not finish a sentence within 90 s (the engine's kPieceTimeoutMs) or answered DONE with an error (error:
+    // "the voice host could not synthesize the sentence", followed by ": <message>" of the host's last Error frame for
+    // that request when it sent one).
     enum class Outcome { Finished, Stopped, StartFailed, PlayFailed, Failed };
     struct Result { Outcome outcome = Outcome::Failed; std::wstring error; size_t samples = 0; };
     VoiceTester() = default;

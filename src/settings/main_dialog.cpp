@@ -891,7 +891,8 @@ void check_button_rows(HWND dlg, HWND page, SelfTestLog& t) {
 }
 
 // Stops the self-test's own host: PiperSapiHost.exe --shutdown on the private pipe (hidden, waited for at most 5 s),
-// then up to 2 s for its pipe to go. True when the pipe is gone.
+// then up to 2 s for its pipe to go. True when the pipe is gone. Run also when the pipe was never seen (a host that
+// may still be starting), though the caller's check then fails.
 bool shut_down_test_host(const std::wstring& host, const std::wstring& voice_id, const std::wstring& pipe) {
     std::wstring command = L"\"" + host + L"\" --shutdown --voice \"" + voice_id + L"\" --pipe \"" + pipe + L"\"";
     STARTUPINFOW si{};
@@ -908,8 +909,10 @@ bool shut_down_test_host(const std::wstring& host, const std::wstring& voice_id,
 // The Voice tab with its hosts (spec 3.3b), in a window whose voice check is on and whose hosts listen on a private
 // pipe (DialogContext::test_pipe, 20 s idle): never the installed voice's pipe, which the engine (NVDA included) uses
 // meanwhile. The voice check says "Voice ready: <name>."; Test voice speaks "Hello." to the end (samples counted, not
-// played: the machine may have no sound device); Refresh keeps the selection and the "(active)" marker; an empty
-// sentence starts nothing. The private host is shut down on every path.
+// played: the machine may have no sound device); the host listens on the private pipe and no host of ours took the
+// voice's real one; the main dialog's Stop ends a running test at once and the tester can test again; Refresh keeps the
+// selection and the "(active)" marker; an empty or blank sentence starts nothing. The private host is shut down on
+// every path, and the check passes only when its pipe was there and is gone.
 void check_voice_tab(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
     const std::wstring host = join_path(join_path(ctx.install_dir, L"bin"), L"PiperSapiHost.exe");
     if (!file_exists(host) || !directory_exists(join_path(ctx.install_dir, L"espeak-ng-data"))) {
@@ -921,10 +924,17 @@ void check_voice_tab(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& 
     live.check_voice = true;
     live.test_pipe = L"\\\\.\\pipe\\PiperTTS.selftest." + std::to_wstring(GetCurrentProcessId());
     live.test_idle_seconds = 20;
-    const size_t installed = scan_voices(ctx.voices_dir).size();
+    const std::vector<InstalledVoice> voices = scan_voices(ctx.voices_dir);
+    const size_t installed = voices.size();
+    // The voice the window will make active (no stored settings: the default voice, else the first one), and whether
+    // its real pipe exists before the window starts anything (it may: the installed engine, NVDA included).
+    std::wstring expected_id = ctx.default_voice;
+    if (!voices.empty() && voice_name_in(ctx.voices_dir, expected_id).empty()) expected_id = voices.front().id;
+    const std::wstring real_pipe = pipe_name_for_voice(expected_id);
+    const bool real_before = pipe_exists(real_pipe);
     const HWND dlg = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&live));
     const auto* d = dlg ? reinterpret_cast<const MainDialog*>(GetWindowLongPtrW(dlg, DWLP_USER)) : nullptr;
-    const std::wstring voice_id = d ? d->voice.active_id() : ctx.default_voice;
+    const std::wstring voice_id = d ? d->voice.active_id() : expected_id;
     [&] {   // the checks; every way out of them leads to the shutdown below
         t.check(d != nullptr, L"the voice tab: a window with the voice check on the self-test's own pipe is created");
         if (!d) return;
@@ -936,6 +946,11 @@ void check_voice_tab(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& 
         }, 40000);
         const std::wstring ready = window_text(status);
         t.check(!name.empty() && ready == L"Voice ready: " + name + L".", L"the voice check, its host on the self-test's own pipe: \"" + ready + L"\"");
+        const bool private_up = pipe_exists(live.test_pipe);
+        const bool real_same = same_text(voice_id, expected_id) && pipe_exists(real_pipe) == real_before;
+        t.check(private_up && real_same, L"the self-test's host listens on " + live.test_pipe + L"; the voice's real pipe is as it was before the window (" +
+                                             (real_before ? L"there" : L"absent") + L")" +
+                                             failed_parts({{private_up, L"private pipe"}, {real_same, L"real pipe"}}));
 
         SetDlgItemTextW(dlg, IDC_TEST_TEXT, L"Hello.");
         click(page, IDC_TEST_VOICE);
@@ -946,6 +961,28 @@ void check_voice_tab(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& 
         const size_t samples = d->voice.last_test_samples();
         t.check(tested == L"Test of " + name + L" finished." && samples > 0,
                 L"Test voice speaks \"Hello.\" to the end through the voice's host (" + std::to_wstring(samples) + L" samples counted): \"" + tested + L"\"");
+
+        std::wstring long_text;   // six sentences of ten words: still speaking when Stop comes
+        for (int i = 1; i <= 6; ++i) long_text += L"This is sentence number " + std::to_wstring(i) + L" of a rather long test. ";
+        SetDlgItemTextW(dlg, IDC_TEST_TEXT, long_text.c_str());
+        click(page, IDC_TEST_VOICE);
+        pump(300);
+        const bool was_running = d->voice.test_running();
+        click(dlg, IDC_STOP);   // the main dialog's Stop
+        const std::wstring stopped = window_text(status);
+        const bool ended = !d->voice.test_running();
+        pump(1500);
+        const std::wstring later = window_text(status);
+        SetDlgItemTextW(dlg, IDC_TEST_TEXT, L"Hello.");
+        click(page, IDC_TEST_VOICE);
+        const std::wstring again = window_text(status);
+        pump_until([status, &again] { return window_text(status) != again; }, 40000);
+        const std::wstring retested = window_text(status);
+        const bool stop_ok = was_running && stopped == L"Test stopped." && ended;
+        const bool stale_ok = later == L"Test stopped.";
+        const bool reuse_ok = retested == L"Test of " + name + L" finished.";
+        t.check(stop_ok && stale_ok && reuse_ok, L"Stop during a test: \"" + stopped + L"\" at once, still \"" + later + L"\" 1.5 s later; then \"" + retested + L"\"" +
+                                                     failed_parts({{stop_ok, L"stop"}, {stale_ok, L"stale done message"}, {reuse_ok, L"test again"}}));
 
         const int before = ListView_GetNextItem(list, -1, LVNI_SELECTED);
         const std::wstring selected = row_text(list, before);
@@ -958,15 +995,24 @@ void check_voice_tab(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& 
         t.check(refreshed == expected && same_row && marked, L"Refresh: \"" + refreshed + L"\", the same row selected, the (active) marker still there" +
                                                                  failed_parts({{refreshed == expected, L"status"}, {same_row, L"selection"}, {marked, L"marker"}}));
 
-        SetDlgItemTextW(dlg, IDC_TEST_TEXT, L"");
-        const int checks = d->checks_started();
-        click(page, IDC_TEST_VOICE);
-        const std::wstring refused = window_text(status);
-        t.check(refused == L"Type a sentence to speak first." && d->checks_started() == checks,
-                L"Test voice with no sentence asks for one and starts nothing: \"" + refused + L"\"");
+        for (const wchar_t* blank : {L"", L"   "}) {
+            SetDlgItemTextW(dlg, IDC_TEST_TEXT, blank);
+            const size_t samples_before = d->voice.last_test_samples();
+            click(page, IDC_TEST_VOICE);
+            const std::wstring refused = window_text(status);
+            const bool idle_now = !d->voice.test_running();
+            pump(200);
+            const bool idle_later = !d->voice.test_running() && d->voice.last_test_samples() == samples_before;
+            t.check(refused == L"Type a sentence to speak first." && idle_now && idle_later,
+                    std::wstring(blank[0] ? L"Test voice with a sentence of spaces" : L"Test voice with no sentence") + L" asks for one and starts nothing: \"" +
+                        refused + L"\"" + failed_parts({{idle_now, L"running at once"}, {idle_later, L"running later"}}));
+        }
     }();
     if (dlg) DestroyWindow(dlg);   // ends a test or a check that still runs
-    t.check(shut_down_test_host(host, voice_id, live.test_pipe), L"the self-test's own host is shut down: " + live.test_pipe + L" is gone");
+    const bool existed = pump_until([&live] { return pipe_exists(live.test_pipe); }, 2000);   // a host still starting is caught too
+    const bool gone = shut_down_test_host(host, voice_id, live.test_pipe);
+    t.check(existed && gone, L"the self-test's own host is shut down: " + live.test_pipe + L" was there and is gone" +
+                                 failed_parts({{existed, L"never there"}, {gone, L"still there"}}));
 }
 
 // A file that holds exactly `bytes` (a lexicon file as 1.1 wrote it, which save_lexicon no longer writes).

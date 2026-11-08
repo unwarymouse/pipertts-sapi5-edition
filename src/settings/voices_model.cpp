@@ -251,44 +251,79 @@ std::string read_file_bytes(const std::wstring& path) {
 }
 
 // The unpack folder and tar's stderr file go on every path out.
+// Clears read-only, hidden and system from `root` and everything below it (links and junctions are left alone and not
+// followed): bsdtar gives a folder stored with mode 0555 the read-only attribute, which can make deleting it fail.
+void make_deletable(const fs::path& root) {
+    constexpr DWORD kStrip = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    const auto clear = [](const fs::path& path) {
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) || !(attributes & kStrip)) return;
+        SetFileAttributesW(path.c_str(), attributes & ~kStrip);
+    };
+    clear(root);
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+        clear(it->path());
+}
+
 struct UnpackPlace {
     fs::path folder, log;
     ~UnpackPlace() {
         std::error_code ec;
-        if (!folder.empty()) fs::remove_all(folder, ec);
+        if (!folder.empty()) {
+            make_deletable(folder);
+            fs::remove_all(folder, ec);
+        }
         if (!log.empty()) fs::remove(log, ec);
     }
 };
 
-// Runs tar.exe -x into `folder`, its stdout and stderr into `log`. Empty when it unpacked, else the reason.
+// Runs `tar.exe -x -f -` with `place.folder` as its current directory, the zip on its stdin and its stdout and stderr
+// in `place.log`. No path stands in tar's argv: bsdtar converts its arguments through the ANSI code page, so a zip (or
+// a %TEMP%) whose path holds other characters could not be opened (probed with bsdtar 3.5.2). Only the zip and the log
+// are inherited (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), never another inheritable handle of this process. Empty when it
+// unpacked, else the reason.
 std::wstring run_tar(const std::wstring& tar, const std::wstring& zip_path, const UnpackPlace& place, const ProcessWait& wait) {
     SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+    const HANDLE zip = CreateFileW(zip_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, &inherit, OPEN_EXISTING,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (zip == INVALID_HANDLE_VALUE) return win32_message(GetLastError());
     const HANDLE log = CreateFileW(place.log.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &inherit,
                                    CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-    if (log == INVALID_HANDLE_VALUE) return L"its error output could not be captured: " + win32_message(GetLastError());
-    // Only the log handle is inherited (the attribute list), never another inheritable handle of this process.
+    if (log == INVALID_HANDLE_VALUE) {
+        const DWORD code = GetLastError();
+        CloseHandle(zip);
+        return L"its error output could not be captured: " + win32_message(code);
+    }
+    HANDLE inherited[2] = {zip, log};
     SIZE_T list_size = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
     std::vector<unsigned char> list_memory(list_size);
     auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list_memory.data());
-    HANDLE inherited = log;
-    const bool listed = list_size && InitializeProcThreadAttributeList(list, 1, 0, &list_size) &&
-                        UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited, sizeof inherited, nullptr, nullptr);
+    const bool initialized = list_size && InitializeProcThreadAttributeList(list, 1, 0, &list_size);
+    const bool listed = initialized && UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof inherited, nullptr, nullptr);
+    if (!listed) {   // never run with every inheritable handle of this process
+        const DWORD code = GetLastError();
+        if (initialized) DeleteProcThreadAttributeList(list);
+        CloseHandle(log);
+        CloseHandle(zip);
+        return L"tar.exe could not be started: " + win32_message(code);
+    }
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof si;
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdInput = nullptr;
+    si.StartupInfo.hStdInput = zip;
     si.StartupInfo.hStdOutput = log;
     si.StartupInfo.hStdError = log;
-    si.lpAttributeList = listed ? list : nullptr;
-    std::wstring command = L"\"" + tar + L"\" -x -f \"" + zip_path + L"\" -C \"" + place.folder.native() + L"\"";
+    si.lpAttributeList = list;
+    std::wstring command = L"\"" + tar + L"\" -x -f -";
     PROCESS_INFORMATION pi{};
-    const BOOL started = CreateProcessW(tar.c_str(), command.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW | (listed ? EXTENDED_STARTUPINFO_PRESENT : 0), nullptr, nullptr,
-                                        &si.StartupInfo, &pi);
+    const BOOL started = CreateProcessW(tar.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                                        nullptr, place.folder.c_str(), &si.StartupInfo, &pi);
     const DWORD start_error = started ? 0 : GetLastError();
-    CloseHandle(log);   // the child holds its own copy
-    if (listed) DeleteProcThreadAttributeList(list);
+    CloseHandle(log);   // the child holds its own copies
+    CloseHandle(zip);
+    DeleteProcThreadAttributeList(list);
     if (!started) return L"tar.exe could not be started: " + win32_message(start_error);
     CloseHandle(pi.hThread);
     const bool exited = wait ? wait(pi.hProcess) : WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0;
@@ -307,7 +342,8 @@ std::wstring run_tar(const std::wstring& tar, const std::wstring& zip_path, cons
 }
 
 // Every <stem>.onnx with <stem>.onnx.json beside it, at most three folders below `root`, shallowest first. Links and
-// junctions are not followed. The files lose a read-only attribute the zip gave them (the copies would keep it, and
+// junctions are not followed, and a voice any of whose files (.onnx, .onnx.json, <stem>.MODEL_CARD, MODEL_CARD) is a
+// reparse point is no voice. The files lose a read-only attribute the zip gave them (the copies would keep it, and
 // Remove voice could not delete them).
 std::vector<fs::path> find_voices(const fs::path& root) {
     std::vector<fs::path> found;
@@ -333,16 +369,25 @@ std::vector<fs::path> find_voices(const fs::path& root) {
         const auto depth_a = std::distance(a.begin(), a.end()), depth_b = std::distance(b.begin(), b.end());
         return depth_a != depth_b ? depth_a < depth_b : a < b;
     });
+    std::vector<fs::path> voices;
     for (const fs::path& onnx : found) {
         const fs::path dir = onnx.parent_path();
         const std::wstring stem = onnx.stem().native();
-        for (const fs::path& f : {onnx, fs::path(onnx.native() + L".json"), dir / (stem + L".MODEL_CARD"), dir / L"MODEL_CARD"}) {
+        const fs::path files[] = {onnx, fs::path(onnx.native() + L".json"), dir / (stem + L".MODEL_CARD"), dir / L"MODEL_CARD"};
+        bool linked = false;
+        for (const fs::path& f : files) {
+            const DWORD attributes = GetFileAttributesW(f.c_str());
+            linked = linked || (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT));
+        }
+        if (linked) continue;
+        for (const fs::path& f : files) {
             const DWORD attributes = GetFileAttributesW(f.c_str());
             if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY))
                 SetFileAttributesW(f.c_str(), attributes & ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY));
         }
+        voices.push_back(onnx);
     }
-    return found;
+    return voices;
 }
 } // namespace
 
@@ -390,11 +435,8 @@ bool add_voices_from_zip(const std::wstring& zip_path, const std::wstring& voice
         if (add_voice_from_file(onnx.native(), voices_dir, id, message) == AddResult::Ok) added.push_back(id);
         else if (first_refusal.empty()) first_refusal = message;
     }
-    if (added.empty()) {
-        error = first_refusal;
-        return false;
-    }
-    return true;
+    error = first_refusal;   // also on success: a voice of the zip that was refused is said, not hidden
+    return !added.empty();
 }
 
 } // namespace piper_sapi::settings

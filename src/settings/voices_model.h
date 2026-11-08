@@ -34,10 +34,14 @@ bool remove_voice(const std::wstring& voices_dir, const std::wstring& id, std::w
 
 // Add voice from zip (spec 3.3b). Unpacks `zip_path` with Windows' own tar.exe (%SystemRoot%\System32\tar.exe:
 // bsdtar, which reads zip files, in Windows 10 since 1803; CREATE_NO_WINDOW; it refuses ".." paths and strips
-// absolute ones) into a fresh folder under %TEMP% (PiperTTS-unzip-<pid>-<tick>), waits for it through `wait` (true
+// absolute ones; it runs as `tar.exe -x -f -` with the zip on its stdin and the unpack folder as its current
+// directory, since it converts paths in its argv through the ANSI code page) into a fresh folder under %TEMP%
+// (PiperTTS-unzip-<pid>-<tick>, made deletable and deleted on every path), waits for it through `wait` (true
 // when it exited; false: give up, the process is terminated), adds every <stem>.onnx that has <stem>.onnx.json beside
 // it, at most three folders deep, with add_voice_from_file (MODEL_CARD or <stem>.MODEL_CARD beside it comes along, as
-// there), and deletes the folder. `added`: the ids added, in the order found. True when at least one voice was added.
+// there), and deletes the folder. `added`: the ids added, shallowest first. True when at least one voice was added;
+// then `error` holds the first refusal's message when some voice of the zip was refused, and is empty when every voice
+// found was added.
 // False with `error`: "This Windows has no tar.exe to unpack zip files. Unpack the zip yourself and use Add voice
 // files...", "The zip file could not be unpacked: <tar's first stderr line, or 'exit code N'>.", "The zip file holds
 // no voice: no .onnx file with its .onnx.json beside it.", or the first refusal's message (phoneme type, already

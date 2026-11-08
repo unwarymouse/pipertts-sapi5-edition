@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <list>
+#include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -29,10 +30,12 @@ std::wstring wave_error(MMRESULT code) {
 
 // The default output device, opened at the first block: 16-bit mono at that block's rate. Each block is a WAVEHDR of
 // its own, unprepared once it has played. `wave` is the tester's handle, which stop() resets from the UI thread (under
-// `mutex`); closing resets it too, so whatever is queued ends at once.
+// `mutex`); closing resets it too, so whatever is queued ends at once. Once `abort` is set (stop() sets it before it
+// takes the mutex) no block is queued any more, so nothing starts playing after stop() returns.
 class Playback {
 public:
-    Playback(bool play, std::mutex& mutex, HWAVEOUT& wave) : play_(play), mutex_(mutex), wave_(wave) {}
+    Playback(bool play, const std::atomic<bool>& abort, std::mutex& mutex, HWAVEOUT& wave)
+        : play_(play), abort_(abort), mutex_(mutex), wave_(wave) {}
     Playback(const Playback&) = delete;
     Playback& operator=(const Playback&) = delete;
     ~Playback() { close(); }
@@ -40,7 +43,8 @@ public:
     bool opened() const { return rate_ != 0; }
     uint32_t rate() const { return rate_; }
 
-    // Queues `pcm`. False with `error` when the device cannot be opened or written. Without play, nothing is done.
+    // Queues `pcm`. False with `error` when the device cannot be opened or written. Without play, or once the test is
+    // aborted, nothing is done (true: the caller's next read reports the abort).
     bool write(std::vector<int16_t> pcm, uint32_t rate, std::wstring& error) {
         if (!play_ || pcm.empty()) return true;
         if (!event_ && !(event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr))) {
@@ -48,6 +52,7 @@ public:
             return false;
         }
         std::lock_guard lock(mutex_);
+        if (abort_) return true;   // under the mutex: stop() has reset the device or is about to; nothing new is queued
         if (!wave_) {
             WAVEFORMATEX format{};
             format.wFormatTag = WAVE_FORMAT_PCM;
@@ -129,6 +134,7 @@ private:
     }
 
     bool play_;
+    const std::atomic<bool>& abort_;
     std::mutex& mutex_;
     HWAVEOUT& wave_;
     HANDLE event_ = nullptr;
@@ -201,7 +207,7 @@ VoiceTester::Result VoiceTester::run(const VoiceTestRequest& request) {
     };
     uint32_t in_flight = 0;
     {
-        Playback playback(request.play, wave_mutex_, wave_);
+        Playback playback(request.play, abort_, wave_mutex_, wave_);
         r.outcome = Outcome::Finished;
         bool pause_before = false;
         for (const TextSpan& span : split_sentences(request.text)) {
@@ -230,6 +236,7 @@ VoiceTester::Result VoiceTester::run(const VoiceTestRequest& request) {
                 break;
             }
             in_flight = synth.request_id;
+            std::string host_error;   // the last Error frame's message for this request (or for none)
             const ULONGLONG deadline = GetTickCount64() + kPieceTimeoutMs;
             while (in_flight != 0 && r.outcome == Outcome::Finished) {
                 const ULONGLONG now = GetTickCount64();
@@ -258,7 +265,11 @@ VoiceTester::Result VoiceTester::run(const VoiceTestRequest& request) {
                     if (!proto::decode_done(frame.payload, done) || done.request_id != in_flight) continue;
                     in_flight = 0;
                     if (done.status == proto::kDoneCancelled) end(Outcome::Stopped, {});
-                    else if (done.status != proto::kDoneOk) end(Outcome::Failed, L"the voice host could not synthesize the sentence");
+                    else if (done.status != proto::kDoneOk)
+                        end(Outcome::Failed, L"the voice host could not synthesize the sentence" + (host_error.empty() ? std::wstring() : L": " + to_utf16(host_error)));
+                } else if (frame.type == proto::MsgType::Error) {
+                    proto::ErrorMsg host;
+                    if (proto::decode_error(frame.payload, host) && (host.request_id == in_flight || host.request_id == 0)) host_error = host.message;
                 }
             }
             if (r.outcome != Outcome::Finished) break;

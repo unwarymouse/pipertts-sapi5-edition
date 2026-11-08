@@ -18,6 +18,7 @@
 #include "paths.h"
 #include "rate_map.h"
 #include "resource.h"
+#include "text_split.h"
 #include "theme.h"
 #include "utf.h"
 
@@ -430,7 +431,7 @@ void VoicePage::test_selected() {
     const int selected = selected_index();
     if (selected < 0) return;
     const std::wstring sentence = events_.test_sentence ? events_.test_sentence() : std::wstring();
-    if (sentence.empty()) {
+    if (std::all_of(sentence.begin(), sentence.end(), [](wchar_t c) { return is_text_space(c); })) {   // empty, or only spaces
         events_.status(L"Type a sentence to speak first.");
         return;
     }
@@ -486,6 +487,7 @@ void VoicePage::refresh() {
     const int selected = selected_index();
     const std::wstring keep = selected >= 0 ? voices_[static_cast<size_t>(selected)].id : active_id_;
     reload_voices(keep);
+    show_active(current_speaker());   // the speaker combo (and the voice's own noise values) as the voice's config reads now
     std::wstring line = voices_.empty() ? std::wstring(kNoVoices)
                         : voices_.size() == 1 ? std::wstring(L"1 voice installed.")
                                               : std::to_wstring(voices_.size()) + L" voices installed.";
@@ -556,13 +558,14 @@ void VoicePage::add_zip() {
         return;
     }
     reload_voices(added.front());
+    const std::wstring refused = error.empty() ? std::wstring() : L" " + error;   // a voice of the zip that was refused
     if (added.size() > 1) {
-        events_.status(std::to_wstring(added.size()) + L" voices were added.");
+        events_.status(std::to_wstring(added.size()) + L" voices were added." + refused);
         return;
     }
     const InstalledVoice* voice = find(added.front());
     const std::wstring name = voice ? voice->display_name : added.front();
-    events_.status(L"The voice " + name + L" was added.");
+    events_.status(L"The voice " + name + L" was added." + refused);
     const std::wstring question = L"The voice " + name + L" was added. Use this voice now?";
     if (MessageBoxW(root, question.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) use_selected();
 }
