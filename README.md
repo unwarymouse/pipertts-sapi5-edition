@@ -53,7 +53,7 @@ You need 64-bit Windows 10 or Windows 11 and about 100 MB of disk space, plus 20
 you add later (most voices are about 63 MB). Nothing else has to be installed first, and the first voice
 needs no internet connection.
 
-1. Download `PiperTTS-Setup-1.3.0.exe`.
+1. Download `PiperTTS-Setup-1.4.0.exe`.
 2. Run it. When Windows asks whether the app may make changes to your device, answer Yes: the voice is
    installed for everyone who uses the computer.
 3. Click Next on each page. On the licence page, choose "I accept the agreement" first. The suggested
