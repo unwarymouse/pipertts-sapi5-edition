@@ -9,6 +9,19 @@ connection, and Piper TTS is free software under the GNU GPL v3.
 
 ## What's new
 
+**1.4.0**
+
+- Three more buttons on the Voice tab: **Test voice** speaks the test sentence with the voice selected in
+  the list, whether or not it is the active one, at the speed, volume boost and expressiveness the tab
+  shows (Stop stops it); **Refresh** reads the voices folder again, for voices you copied in yourself;
+  **Open voices folder** is the old Open folder under its full name.
+- **Add voice from zip...**: put a voice's files (`.onnx`, `.onnx.json` and `MODEL_CARD`) in a zip file,
+  pick it, and Piper TTS installs the voice. No administrator rights are needed: the voices folder belongs
+  to every user of the computer.
+- The line below the tabs now names the voice: "Voice ready: Northern English Male." when the window
+  opens, "Active voice: ..." when you press Use selected voice. The Volume boost's Reset gave its Alt+T
+  shortcut to Test voice (Tab still reaches it).
+
 **1.3.0**
 
 - A "Normalization bias" drop-down on the Speech text tab: Common (the default), Computers, Medical,
@@ -106,7 +119,8 @@ light otherwise; a High Contrast theme always wins.
 ### Voice tab
 
 - **Installed voices**: your voices, with language, quality, number of speakers and size. "(active)"
-  marks the voice Piper TTS speaks with.
+  marks the voice Piper TTS speaks with; the line below the tabs names it when the window opens ("Voice
+  ready: ...") and when you press Use selected voice.
 - **Use selected voice**: makes the selected voice the active one.
 - **Get more voices...**: downloads voices from the internet (see below).
 - **Add voice files...**: adds a voice you downloaded yourself, for example from
@@ -114,9 +128,18 @@ light otherwise; a High Contrast theme always wins.
   must be in the same folder under the same name plus `.json` (`en_US-amy-medium.onnx` and
   `en_US-amy-medium.onnx.json`). Both are copied into the voices folder, together with the voice's
   `MODEL_CARD` when it is there.
+- **Add voice from zip...**: the same, from a zip file that holds the voice's files, in any folder inside
+  the zip. Windows unpacks it with its own `tar.exe`; no administrator rights are needed.
 - **Remove voice**: deletes the selected voice's files. The active voice cannot be removed; make another
   voice active first.
-- **Open folder**: opens the voices folder, `C:\ProgramData\Piper TTS\voices`.
+- **Test voice**: speaks the text from "Text to speak" (below the tabs) with the voice selected in the
+  list, even when it is not the active one, at the speed, volume boost and expressiveness the tab shows,
+  saved or not. It plays the voice directly, so the Speech text rules are not applied; Speak below the
+  tabs tests everything together, through Windows speech. Stop stops it.
+- **Refresh**: reads the voices folder again, for voices you copied in or deleted outside this window.
+  The line below the tabs then says how many voices are installed.
+- **Open voices folder**: opens the voices folder, `C:\ProgramData\Piper TTS\voices`. Every user of the
+  computer may add and remove files there.
 - **Speaker**: for voices with several speakers (some have more than a hundred), chooses who speaks.
 - **Speed**: from -10 to +10; the label beside it shows the result, for example "1.6× faster". +10 is
   about three times the voice's normal pace, -10 about a third of it. A program's own speed setting adds
@@ -180,7 +203,7 @@ These rules change what Piper TTS says, never the text a program shows. They are
 ### Below the tabs
 
 - **Text to speak**, **Speak**, **Stop**: speaks the text through Windows speech, as programs will hear
-  it. Speak saves the changes on both tabs first.
+  it. Speak saves the changes on both tabs first. Stop also ends a Test voice from the Voice tab.
 - **Use Piper TTS as the default Windows voice**: programs that speak with the Windows default voice use
   Piper TTS. It applies to your Windows user account.
 
@@ -246,9 +269,10 @@ If a program still had the voice loaded, Windows removes the last files at the n
 **No sound, or the program reports an error.**
 
 - Open Piper TTS Voice Settings. When it opens it checks the active voice: first its files, then it starts
-  the voice (the first time takes a second or two). Below the tabs it then says "Voice ready.", or what is
-  wrong: missing voice files, or "The voice could not start:" with the reason. Speak runs the same check
-  before it speaks, so a voice that cannot start is reported there instead of staying silent.
+  the voice (the first time takes a second or two). Below the tabs it then says "Voice ready:" and the
+  voice's name, or what is wrong: missing voice files, or "The voice could not start:" with the reason.
+  Speak runs the same check before it speaks, so a voice that cannot start is reported there instead of
+  staying silent. Test voice on the Voice tab reports in the same place.
 - Look in the logs folder: paste `%LOCALAPPDATA%\Piper TTS\logs` into File Explorer's address bar.
   `host-<voice>.log` comes from the voice host, the background program that runs the Piper voice (one
   line per request). `sapi.log` comes from the voice inside the program that speaks and is written when
