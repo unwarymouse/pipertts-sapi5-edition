@@ -205,4 +205,196 @@ bool remove_voice(const std::wstring& voices_dir, const std::wstring& id, std::w
     return true;
 }
 
+namespace {
+// tar's stderr as text: UTF-8 when it is valid UTF-8, else the ANSI code page.
+std::wstring decode_output(const std::string& bytes) {
+    if (bytes.empty()) return {};
+    const int size = static_cast<int>(std::min<size_t>(bytes.size(), 1 << 16));
+    for (const UINT page : {static_cast<UINT>(CP_UTF8), static_cast<UINT>(CP_ACP)}) {
+        const DWORD flags = page == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
+        const int n = MultiByteToWideChar(page, flags, bytes.data(), size, nullptr, 0);
+        if (n <= 0) continue;
+        std::wstring text(static_cast<size_t>(n), L'\0');
+        MultiByteToWideChar(page, flags, bytes.data(), size, text.data(), n);
+        return text;
+    }
+    return {};
+}
+
+// The first line of `text` that holds more than whitespace, trimmed; empty when there is none.
+std::wstring first_line(const std::wstring& text) {
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t end = text.find_first_of(L"\r\n", start);
+        if (end == std::wstring::npos) end = text.size();
+        std::wstring line = text.substr(start, end - start);
+        const size_t first = line.find_first_not_of(L" \t");
+        if (first != std::wstring::npos) {
+            line = line.substr(first, line.find_last_not_of(L" \t") - first + 1);
+            return line;
+        }
+        start = end + 1;
+    }
+    return {};
+}
+
+std::string read_file_bytes(const std::wstring& path) {
+    std::string bytes;
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return bytes;
+    char buffer[4096];
+    DWORD got = 0;
+    while (bytes.size() < (1u << 16) && ReadFile(file, buffer, sizeof buffer, &got, nullptr) && got > 0) bytes.append(buffer, got);
+    CloseHandle(file);
+    return bytes;
+}
+
+// The unpack folder and tar's stderr file go on every path out.
+struct UnpackPlace {
+    fs::path folder, log;
+    ~UnpackPlace() {
+        std::error_code ec;
+        if (!folder.empty()) fs::remove_all(folder, ec);
+        if (!log.empty()) fs::remove(log, ec);
+    }
+};
+
+// Runs tar.exe -x into `folder`, its stdout and stderr into `log`. Empty when it unpacked, else the reason.
+std::wstring run_tar(const std::wstring& tar, const std::wstring& zip_path, const UnpackPlace& place, const ProcessWait& wait) {
+    SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+    const HANDLE log = CreateFileW(place.log.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &inherit,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (log == INVALID_HANDLE_VALUE) return L"its error output could not be captured: " + win32_message(GetLastError());
+    // Only the log handle is inherited (the attribute list), never another inheritable handle of this process.
+    SIZE_T list_size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
+    std::vector<unsigned char> list_memory(list_size);
+    auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list_memory.data());
+    HANDLE inherited = log;
+    const bool listed = list_size && InitializeProcThreadAttributeList(list, 1, 0, &list_size) &&
+                        UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited, sizeof inherited, nullptr, nullptr);
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof si;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nullptr;
+    si.StartupInfo.hStdOutput = log;
+    si.StartupInfo.hStdError = log;
+    si.lpAttributeList = listed ? list : nullptr;
+    std::wstring command = L"\"" + tar + L"\" -x -f \"" + zip_path + L"\" -C \"" + place.folder.native() + L"\"";
+    PROCESS_INFORMATION pi{};
+    const BOOL started = CreateProcessW(tar.c_str(), command.data(), nullptr, nullptr, TRUE,
+                                        CREATE_NO_WINDOW | (listed ? EXTENDED_STARTUPINFO_PRESENT : 0), nullptr, nullptr,
+                                        &si.StartupInfo, &pi);
+    const DWORD start_error = started ? 0 : GetLastError();
+    CloseHandle(log);   // the child holds its own copy
+    if (listed) DeleteProcThreadAttributeList(list);
+    if (!started) return L"tar.exe could not be started: " + win32_message(start_error);
+    CloseHandle(pi.hThread);
+    const bool exited = wait ? wait(pi.hProcess) : WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0;
+    DWORD code = 1;
+    if (!exited) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 5000);
+    } else {
+        GetExitCodeProcess(pi.hProcess, &code);
+    }
+    CloseHandle(pi.hProcess);
+    if (!exited) return L"tar.exe did not finish";
+    if (code == 0) return {};
+    const std::wstring line = first_line(decode_output(read_file_bytes(place.log.native())));
+    return line.empty() ? L"exit code " + std::to_wstring(code) : line;
+}
+
+// Every <stem>.onnx with <stem>.onnx.json beside it, at most three folders below `root`, shallowest first. Links and
+// junctions are not followed. The files lose a read-only attribute the zip gave them (the copies would keep it, and
+// Remove voice could not delete them).
+std::vector<fs::path> find_voices(const fs::path& root) {
+    std::vector<fs::path> found;
+    std::error_code ec;
+    fs::recursive_directory_iterator it(root, fs::directory_options::none, ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        std::error_code entry_ec;
+        if (it->is_symlink(entry_ec)) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_directory(entry_ec)) {
+            if (it.depth() >= 3) it.disable_recursion_pending();   // a fourth level folder: nothing in it is looked at
+            continue;
+        }
+        const fs::path& path = it->path();
+        if (!it->is_regular_file(entry_ec) || !iequals(path.extension().native(), L".onnx")) continue;
+        if (!file_exists(path.native() + L".json")) continue;
+        found.push_back(path);
+    }
+    // Shallower first, then by path: a voice at the top of the zip comes before ones in its subfolders.
+    std::sort(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) {
+        const auto depth_a = std::distance(a.begin(), a.end()), depth_b = std::distance(b.begin(), b.end());
+        return depth_a != depth_b ? depth_a < depth_b : a < b;
+    });
+    for (const fs::path& onnx : found) {
+        const fs::path dir = onnx.parent_path();
+        const std::wstring stem = onnx.stem().native();
+        for (const fs::path& f : {onnx, fs::path(onnx.native() + L".json"), dir / (stem + L".MODEL_CARD"), dir / L"MODEL_CARD"}) {
+            const DWORD attributes = GetFileAttributesW(f.c_str());
+            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY))
+                SetFileAttributesW(f.c_str(), attributes & ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY));
+        }
+    }
+    return found;
+}
+} // namespace
+
+bool add_voices_from_zip(const std::wstring& zip_path, const std::wstring& voices_dir, const ProcessWait& wait,
+                         std::vector<std::wstring>& added, std::wstring& error) {
+    added.clear();
+    error.clear();
+    wchar_t system[MAX_PATH] = {};
+    const UINT length = GetSystemDirectoryW(system, MAX_PATH);
+    const std::wstring tar = length > 0 && length < MAX_PATH ? join_path(system, L"tar.exe") : std::wstring();
+    if (tar.empty() || !file_exists(tar)) {
+        error = L"This Windows has no tar.exe to unpack zip files. Unpack the zip yourself and use Add voice files...";
+        return false;
+    }
+    UnpackPlace place;
+    std::error_code ec;
+    const fs::path temp = fs::temp_directory_path(ec);
+    if (ec) {
+        error = L"The zip file could not be unpacked: there is no folder for temporary files.";
+        return false;
+    }
+    const std::wstring base = L"PiperTTS-unzip-" + std::to_wstring(GetCurrentProcessId()) + L"-";
+    const ULONGLONG tick = GetTickCount64();
+    for (ULONGLONG n = 0; n < 100 && place.folder.empty(); ++n) {
+        const fs::path candidate = temp / (base + std::to_wstring(tick + n));
+        if (fs::create_directory(candidate, ec) && !ec) place.folder = candidate;
+    }
+    if (place.folder.empty()) {
+        error = L"The zip file could not be unpacked: no temporary folder could be created.";
+        return false;
+    }
+    place.log = fs::path(place.folder.native() + L".log");
+    if (const std::wstring failure = run_tar(tar, zip_path, place, wait); !failure.empty()) {
+        error = L"The zip file could not be unpacked: " + failure + L".";
+        return false;
+    }
+    const std::vector<fs::path> voices = find_voices(place.folder);
+    if (voices.empty()) {
+        error = L"The zip file holds no voice: no .onnx file with its .onnx.json beside it.";
+        return false;
+    }
+    std::wstring first_refusal;
+    for (const fs::path& onnx : voices) {
+        std::wstring id, message;
+        if (add_voice_from_file(onnx.native(), voices_dir, id, message) == AddResult::Ok) added.push_back(id);
+        else if (first_refusal.empty()) first_refusal = message;
+    }
+    if (added.empty()) {
+        error = first_refusal;
+        return false;
+    }
+    return true;
+}
+
 } // namespace piper_sapi::settings

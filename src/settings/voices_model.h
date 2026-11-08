@@ -1,5 +1,7 @@
 #pragma once
+#include <windows.h>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include "voice_config.h"
@@ -29,5 +31,19 @@ enum class AddResult { Ok, NoConfig, Unsupported, Exists, CopyFailed };
 // Copies <stem>.onnx, <stem>.onnx.json (and MODEL_CARD / <stem>.MODEL_CARD if present) into voices_dir.
 AddResult add_voice_from_file(const std::wstring& onnx_path, const std::wstring& voices_dir, std::wstring& new_id, std::wstring& error);
 bool remove_voice(const std::wstring& voices_dir, const std::wstring& id, std::wstring& error);   // deletes the files of that id
+
+// Add voice from zip (spec 3.3b). Unpacks `zip_path` with Windows' own tar.exe (%SystemRoot%\System32\tar.exe:
+// bsdtar, which reads zip files, in Windows 10 since 1803; CREATE_NO_WINDOW; it refuses ".." paths and strips
+// absolute ones) into a fresh folder under %TEMP% (PiperTTS-unzip-<pid>-<tick>), waits for it through `wait` (true
+// when it exited; false: give up, the process is terminated), adds every <stem>.onnx that has <stem>.onnx.json beside
+// it, at most three folders deep, with add_voice_from_file (MODEL_CARD or <stem>.MODEL_CARD beside it comes along, as
+// there), and deletes the folder. `added`: the ids added, in the order found. True when at least one voice was added.
+// False with `error`: "This Windows has no tar.exe to unpack zip files. Unpack the zip yourself and use Add voice
+// files...", "The zip file could not be unpacked: <tar's first stderr line, or 'exit code N'>.", "The zip file holds
+// no voice: no .onnx file with its .onnx.json beside it.", or the first refusal's message (phoneme type, already
+// installed, copy failed) when every voice found was refused.
+using ProcessWait = std::function<bool(HANDLE process)>;
+bool add_voices_from_zip(const std::wstring& zip_path, const std::wstring& voices_dir, const ProcessWait& wait,
+                         std::vector<std::wstring>& added, std::wstring& error);
 
 } // namespace piper_sapi::settings
