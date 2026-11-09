@@ -9,6 +9,19 @@ connection, and Piper TTS is free software under the GNU GPL v3.
 
 ## What's new
 
+**1.5.0**
+
+- Speech starts sooner. The voice host now uses up to four processor cores for each sentence instead of one,
+  and reuses its working memory from one step of a sentence to the next instead of asking Windows for it
+  each time. On the developer's 16-core computer the benchmark's ten texts took 2.65 to 2.81 times less time
+  than with 1.4.0's settings; a computer with fewer cores gains less (see "Response time" below).
+- An interrupted sentence stops at once. When a screen reader cuts speech short (you press a key, or arrow to
+  the next line), the voice used to finish synthesizing the sentence nobody would hear, and the next one
+  waited behind it; now that work ends within about 15 ms.
+- A long first sentence starts after its first clause: the voice speaks the part up to the first comma,
+  semicolon, colon or dash while it prepares the rest.
+- Nothing to set: there is no new control in the settings window.
+
 **1.4.0**
 
 - Three more buttons on the Voice tab: **Test voice** speaks the test sentence with the voice selected in
@@ -53,7 +66,7 @@ You need 64-bit Windows 10 or Windows 11 and about 100 MB of disk space, plus 20
 you add later (most voices are about 63 MB). Nothing else has to be installed first, and the first voice
 needs no internet connection.
 
-1. Download `PiperTTS-Setup-1.4.0.exe`.
+1. Download `PiperTTS-Setup-1.5.0.exe`.
 2. Run it. When Windows asks whether the app may make changes to your device, answer Yes: the voice is
    installed for everyone who uses the computer.
 3. Click Next on each page. On the licence page, choose "I accept the agreement" first. The suggested
@@ -78,6 +91,14 @@ Smart App Control settings; read Windows' own warning there first) or to wait fo
 closes a program that is using the voice (a screen reader, for example); if one is, Setup may ask you to
 restart Windows to finish replacing the files.
 
+**Updating to 1.5.0 while a screen reader speaks with Piper TTS.** The screen reader keeps the part of the
+voice it loaded until it closes, so Setup asks you to restart Windows. The faster synthesis and the
+interrupted sentence that stops at once belong to the voice host, which Setup stops before it copies the
+files: they arrive with the next thing the screen reader says, which starts the new host. The early start of
+a long first sentence belongs to the part the screen reader holds, and arrives after the restart. If the
+screen reader spoke while Setup was still copying, the host it started may run with the old Piper library
+and speak as 1.4.0 did until the restart; its log (see Troubleshooting) then says so.
+
 ## Use it
 
 Programs list the voice as **Piper TTS**. Which of your Piper voices it speaks with is chosen in Piper TTS
@@ -100,6 +121,18 @@ SAPI 5 tab). Programs built on `System.Speech` or the `SAPI.SpVoice` object find
 
 **Narrator** may list Piper TTS among its voices too (Settings → Accessibility → Narrator; on Windows 10,
 Settings → Ease of Access → Narrator). This is not guaranteed.
+
+**Response time.** Speech starts when the voice has synthesized its first piece of text. Since 1.5.0 the
+voice host uses up to four processor cores for a sentence, and never every processor the computer has, so
+the screen reader always has one to itself; an interrupted sentence stops at once instead of delaying the
+next one; and a long first sentence starts speaking after its first comma, semicolon, colon or dash. On the
+developer's 16-core computer, in two runs, a sentence of 72 characters took 248 and 233 ms to synthesize
+with 1.4.0's settings and 89 and 80 ms with 1.5.0's. How much faster your computer gets depends on its
+processor: one with two cores and no second thread per core uses one synthesis thread, as 1.4.0 did, and
+gains roughly 1.3 to 1.5 times. There is nothing to set. The voice host uses more memory than in 1.4.0:
+with a medium voice it rests at about 140 to 195 MB (about 105 to 110 MB in 1.4.0), and while it synthesizes
+a long piece of text it needs about 300 to 400 MB (about 255 to 315 MB in 1.4.0), about 720 to 830 MB at the
+slowest Speed (about 570 to 700 MB in 1.4.0).
 
 ## Piper TTS Voice Settings
 
@@ -297,6 +330,26 @@ the voice from your other programs.
 closes after 10 minutes without use, to free memory. The first sentence after that takes about a second
 longer while the voice loads.
 
+**Two hidden settings for the response time.** Nothing in Piper TTS writes them and the settings window has
+no control for them; they are DWORD values under `HKEY_CURRENT_USER\Software\Piper TTS\SAPI`, set from a
+command prompt as `Debug` is above.
+
+- `QuickStart`: 0 stops the early start of a long first sentence, so the voice waits for the whole sentence
+  again, as in 1.4.0. Absent or any other number leaves it on. It is read at every utterance, so it applies
+  from the next thing a program says.
+- `Threads`: how many processor threads the voice host uses for a sentence, 1 to 64; absent, 0 or a number
+  above 64 means automatic (the performance cores, at most 4, and never every logical processor). It is read
+  only when the voice host starts. A running host stays as long as any program has the voice open (a
+  running screen reader always has) and for ten minutes after the last one closes, so for a new value
+  close the screen reader and every other program that speaks with Piper TTS, wait ten minutes, then start
+  the screen reader again; restarting Windows does the same. The lines that `host-<voice>.log` gets when
+  the host starts say how many threads it chose and why ("synthesis threads: ...").
+
+  ```
+  reg add "HKCU\Software\Piper TTS\SAPI" /v QuickStart /t REG_DWORD /d 0 /f
+  reg delete "HKCU\Software\Piper TTS\SAPI" /v QuickStart /f
+  ```
+
 **The voice reads numbers digit by digit, says "bleep", says "link to ...", skips repeated punctuation
 or leaves out a long word.** These are the rules on the Speech text tab of Piper TTS Voice Settings;
 change or switch them off there.
@@ -323,7 +376,9 @@ restore the file and allow it, and report the false alarm to the antivirus maker
 - Programs that highlight the word being spoken get estimated word positions (Piper voices carry no word
   timing), so the highlight can run slightly ahead or behind the voice.
 - Voices that need Japanese, Thai, Hebrew, Lithuanian or Chinese phonemizers are not offered: the Piper
-  library this version is built on (libpiper 1.8.0) cannot speak them.
+  library this version is built on (libpiper 1.8.0, with this project's small patch) cannot speak them.
+- Response time was measured on one 16-core computer only. Nothing was measured on a computer with two cores,
+  on one with performance and efficiency cores, or with a high-quality voice.
 - The number rules work for English voices only.
 - 64-bit Windows 10 or 11 only, and the programs are not code-signed (see Install).
 
@@ -350,9 +405,14 @@ From the repository root, in this order (the elevated steps need a command promp
    existing libpiper install tree instead; it must be a patched build's (one whose `piper.h` has
    `piper_synthesize_cancel`).
 3. `python build.py build`: `build\x64` and `build\x86` with Ninja and MSVC.
-4. `python build.py test`: unit tests (x64 and x86), the host test and the settings window's self-test.
+4. `python build.py test`: unit tests (x64 and x86), the host test, the libpiper test (the patched API on the
+   included voice: thread counts, a cancel from a second thread, reuse after a cancel) and the settings
+   window's self-test, in the dark and the light theme.
    `python build.py bench` (not part of `test` or `all`): the synthesis benchmark, written to
-   `build\bench\bench-<stamp>.csv`; `--quick` runs a one-minute smoke test, `--part N` one part only.
+   `build\bench\bench-<stamp>.csv`. It has six parts: 1 thread counts, 2 session options one at a time, 3 small
+   CPUs (the process confined to 2 and 4 cores), 4 priority under load, 5 the memory arena and its shrinkage, 6
+   the configuration that ships against 1.4.0's. Without options it runs parts 1 to 4; `--part N` runs one
+   part, `--quick` a short smoke test (the included voice with 1 and 4 threads).
 5. `python build.py stage`: `dist\stage` in the install layout.
 6. `python build.py register-dev` (elevated): registers `dist\stage` as the Piper TTS voice, for testing
    without the installer. Then `python build.py test --sapi` runs the tests above plus the end-to-end
@@ -378,9 +438,10 @@ Repository layout:
 | `src/engine/` | `PiperSapi.dll`, the SAPI 5 engine (x64 and x86) and the Settings... button |
 | `src/host/` | `PiperSapiHost.exe`, the synthesis host (libpiper and ONNX Runtime behind a named pipe) |
 | `src/settings/` | `PiperVoiceSettings.exe`, the settings window and the voice downloader |
-| `tests/` | unit tests (doctest), the host test, the SAPI smoke test, test data |
+| `tests/` | unit tests (doctest), the host test, the libpiper test (`libpiper_test/`), the benchmark (`bench/`), the SAPI smoke test, test data |
+| `patches/` | `libpiper/`: the patch `build.py libpiper` applies to piper1-gpl v1.8.0 (session options and the cancel call) |
 | `installer/` | Inno Setup script, the installer's information page, the icon |
-| `tools/` | the installer test, the icon generator; `fetch` unpacks Inno Setup here |
+| `tools/` | the installer test, the icon generator, the bias checker, the host log analyser (`analyze_host_log.py`); `fetch` unpacks Inno Setup here |
 | `LICENSES/` | licence texts installed with the product |
 | `vendor/` | single-header libraries: doctest and nlohmann/json (versions and hashes in `vendor/README.md`) |
 | `voices/` | the included voice's config and model card (the model itself is downloaded, see above) |
@@ -398,7 +459,8 @@ where their sources are.
 
 It is built on:
 
-- **Piper** (libpiper from OHF-Voice/piper1-gpl, v1.8.0), GPL v3: https://github.com/OHF-Voice/piper1-gpl
+- **Piper** (libpiper from OHF-Voice/piper1-gpl, v1.8.0, built with this project's small patch in
+  `patches/libpiper`), GPL v3: https://github.com/OHF-Voice/piper1-gpl
 - **eSpeak NG** (pronunciation; built into libpiper), GPL v3: https://github.com/espeak-ng/espeak-ng
 - **ONNX Runtime** by Microsoft, MIT licence: https://github.com/microsoft/onnxruntime
 - **nlohmann/json**, MIT licence: https://github.com/nlohmann/json
