@@ -771,8 +771,9 @@ user's two voices.
 length repeatable. A libpiper test (x64, `build.py test`): the patched API on the bundled voice (threads 1 and 4
 give audio of the same length within 1 %; a cancel from a second thread during a long sentence returns
 `PIPER_CANCELLED` within 100 ms; the next synthesis after `reset_cancel` succeeds; a second cancel before any
-synthesis makes the next `piper_synthesize_next` return `PIPER_CANCELLED` at once). Host test: a `CANCEL` 30 ms
-into a long sentence gets `DONE 1` within 150 ms and a request right behind it finishes in its own time; the
+synthesis makes the next `piper_synthesize_next` return `PIPER_CANCELLED` at once). Host test, on a host with
+one thread: a `CANCEL` sent once that host has spent 20 ms of CPU time on a long sentence (so the inference is
+running, not queued) gets `DONE 1` within 150 ms and a request right behind it finishes in its own time; the
 same when the first client just closes its pipe; `--threads 1` and the automatic count both synthesize, and the
 log names the count; a host the test starts runs at above-normal priority. Unit tests: the early cut (weights at the limits, marks too early or too late, no mark,
 only the first piece, SpellOut first, offsets, `sentence_end`, bookmarks, `QuickStart` 0), the skip count
