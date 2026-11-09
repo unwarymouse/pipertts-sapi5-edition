@@ -781,7 +781,10 @@ only the first piece, SpellOut first, offsets, `sentence_end`, bookmarks, `Quick
 thread, a hybrid CPU, the overrides and their limits, when the priority is raised). The host test also compares
 the thread counts of a one-thread and a three-thread host. Checked by hand once: a 1.5 host beside 1.4.0's
 `piper.dll` speaks and logs that it cannot cancel. At the release gate the SAPI smoke speaks a sentence that is
-cut early and counts its sentence and word events.
+cut early and counts its sentence and word events. No test may count on a text still being synthesized
+after a fixed wait, because the host only gets faster: the settings self-test's Stop check speaks 400
+sentences (about 30 s of synthesis on the developer's machine, stopped 0.3 s into them) and requires Stop to
+return within 1 s, and the host test's cancel after the first chunk speaks 40 sentences.
 
 **Not in 1.5.** Upstream's streaming for split voices (an encoder and a decoder file beside the model, the
 decoder run in chunks, first audio after one chunk whatever the sentence's length): it needs every voice split
