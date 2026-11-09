@@ -123,8 +123,8 @@ SAPI 5 tab). Programs built on `System.Speech` or the `SAPI.SpVoice` object find
 Settings → Ease of Access → Narrator). This is not guaranteed.
 
 **Response time.** Speech starts when the voice has synthesized its first piece of text. Since 1.5.0 the
-voice host uses up to four processor cores for a sentence, and never every processor the computer has, so
-the screen reader always has one to itself; an interrupted sentence stops at once instead of delaying the
+voice host uses up to four processor cores for a sentence, and on its own never every processor the
+computer has, so the screen reader keeps one to itself; an interrupted sentence stops at once instead of delaying the
 next one; and a long first sentence starts speaking after its first comma, semicolon, colon or dash. On the
 developer's 16-core computer, in two runs, a sentence of 72 characters took 248 and 233 ms to synthesize
 with 1.4.0's settings and 89 and 80 ms with 1.5.0's. How much faster your computer gets depends on its
@@ -340,7 +340,7 @@ command prompt as `Debug` is above.
 - `Threads`: how many processor threads the voice host uses for a sentence, 1 to 64; absent, 0 or a number
   above 64 means automatic (the performance cores, at most 4, and never every logical processor). It is read
   only when the voice host starts. A running host stays as long as any program has the voice open (a
-  running screen reader always has) and for ten minutes after the last one closes, so for a new value
+  screen reader that speaks with Piper TTS has it open while it runs) and for ten minutes after the last one closes, so for a new value
   close the screen reader and every other program that speaks with Piper TTS, wait ten minutes, then start
   the screen reader again; restarting Windows does the same. The lines that `host-<voice>.log` gets when
   the host starts say how many threads it chose and why ("synthesis threads: ...").
@@ -377,7 +377,8 @@ restore the file and allow it, and report the false alarm to the antivirus maker
   timing), so the highlight can run slightly ahead or behind the voice.
 - Voices that need Japanese, Thai, Hebrew, Lithuanian or Chinese phonemizers are not offered: the Piper
   library this version is built on (libpiper 1.8.0, with this project's small patch) cannot speak them.
-- Response time was measured on one 16-core computer only. Nothing was measured on a computer with two cores,
+- Response time was measured on one 16-core computer only; smaller processors were imitated by confining
+  the voice to 2 and 4 of its cores. Nothing was measured on a computer without a second thread per core,
   on one with performance and efficiency cores, or with a high-quality voice.
 - The number rules work for English voices only.
 - 64-bit Windows 10 or 11 only, and the programs are not code-signed (see Install).
