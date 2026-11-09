@@ -74,6 +74,8 @@ enum class Config { plain, old_struct, options };
 static piper_synthesizer* create(const std::string& model, const std::string& espeak, int threads,
                                  Config config = Config::plain) {
     static const char* const kSessionConfig[] = {"session.intra_op.allow_spinning", "0", nullptr};
+    // Shrinking the CPU arena after each run needs the arena on, which this configuration turns on
+    static const char* const kRunConfig[] = {"memory.enable_memory_arena_shrinkage", "cpu:0", nullptr};
     piper_create_options o;
     piper_init_create_options(&o);
     o.model_path = model.c_str();
@@ -83,6 +85,7 @@ static piper_synthesizer* create(const std::string& model, const std::string& es
         o.graph_optimization_level = 4;
         o.enable_cpu_mem_arena = 1;
         o.session_config = kSessionConfig;
+        o.run_config = kRunConfig;
     } else if (config == Config::old_struct) {
         // What a v1.8.0 caller passes: its struct ends before the new fields, which hold whatever lies beyond it. A
         // library that read them anyway would start more threads, or crash on this session_config.
@@ -163,8 +166,8 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(one.threads > 0 && four.threads == one.threads + 3, "4 intra-op threads start exactly 3 more threads than 1");
     CHECK(old.samples > 0, "a struct of v1.8.0's size (new fields 4 threads and a bad pointer beyond it) speaks");
     CHECK(old.samples > 0 && old.threads == one.threads, "and its fields beyond struct_size are not read (1 thread's count)");
-    std::printf("  options (level 4, memory arena, allow_spinning 0): %zu samples\n", options.samples);
-    CHECK(options.samples > 0, "graph_optimization_level, enable_cpu_mem_arena and session_config: it speaks");
+    std::printf("  options (level 4, memory arena, allow_spinning 0, arena shrinkage): %zu samples\n", options.samples);
+    CHECK(options.samples > 0, "graph_optimization_level, enable_cpu_mem_arena, session_config and run_config: it speaks");
 
     std::printf("2. this process: 4 threads\n");
     piper_synthesizer* synth = create(narrow(voice), narrow(espeak), 4);

@@ -3,11 +3,13 @@
 // stdout that `python build.py bench` parses. Not a test: it passes or fails nothing, it measures.
 //
 // piper_bench --voice <voice.onnx> --espeak-data <dir> [--threads N] [--opt N] [--arena 0|1] [--config key=value]...
-//             [--length-scale F] [--repeat N] [--affinity HEXMASK] [--priority normal|above] [--label TEXT]
+//             [--run-config key=value]... [--length-scale F] [--repeat N] [--affinity HEXMASK]
+//             [--priority normal|above] [--label TEXT]
+// --config entries are session configuration (session_config), --run-config entries run configuration (run_config).
 //
 // Records, one per line, fields separated by tabs:
-//   config   <label> threads=<n> opt=<n> arena=<n> config=<k=v;k=v or -> length_scale=<f> affinity=<hex or ->
-//            priority=<normal|above>
+//   config   <label> threads=<n> opt=<n> arena=<n> config=<k=v;k=v or -> run_config=<k=v;k=v or ->
+//            length_scale=<f> affinity=<hex or -> priority=<normal|above>
 //   load_ms  <ms>
 //   text     <id> <bytes> <median ms> <min ms> <audio ms> <median ms / audio ms>   (one per text)
 //   memory_mb <peak working set> <working set at the end>
@@ -107,6 +109,21 @@ double filetime_ms(const FILETIME& t) {
     return static_cast<double>(u.QuadPart) / 10000.0;   // 100 ns units
 }
 
+// key, value, key, value, ... as "k=v;k=v", or "-" when there are none.
+std::string entries_text(const std::vector<std::string>& entries) {
+    std::string text;
+    for (size_t i = 0; i + 1 < entries.size(); i += 2) text += (i ? ";" : "") + entries[i] + "=" + entries[i + 1];
+    return text.empty() ? "-" : text;
+}
+
+// The same entries as libpiper takes them: key, value, ..., NULL (pointers into `entries`, which must outlive them).
+std::vector<const char*> entries_array(const std::vector<std::string>& entries) {
+    std::vector<const char*> a;
+    for (const std::string& s : entries) a.push_back(s.c_str());
+    a.push_back(nullptr);
+    return a;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -118,7 +135,7 @@ int wmain(int argc, wchar_t** argv) {
     int threads = 1, opt = 0, arena = 0, repeat = 5;
     float length_scale = 1.0f;
     unsigned long long affinity = 0;
-    std::vector<std::string> config;   // key, value, key, value, ...
+    std::vector<std::string> config, run_config;   // key, value, key, value, ...
     for (int i = 1; i < argc; ++i) {
         const std::wstring name = argv[i];
         if (i + 1 >= argc) return fail(3, "every option takes a value");
@@ -133,12 +150,13 @@ int wmain(int argc, wchar_t** argv) {
         else if (name == L"--affinity") affinity = wcstoull(value, nullptr, 16);
         else if (name == L"--priority") priority = value;
         else if (name == L"--label") label = value;
-        else if (name == L"--config") {
+        else if (name == L"--config" || name == L"--run-config") {
             const std::wstring entry = value;
             const size_t eq = entry.find(L'=');
-            if (eq == std::wstring::npos || eq == 0) return fail(3, "--config takes key=value");
-            config.push_back(narrow(entry.substr(0, eq), CP_UTF8));
-            config.push_back(narrow(entry.substr(eq + 1), CP_UTF8));
+            if (eq == std::wstring::npos || eq == 0) return fail(3, "--config and --run-config take key=value");
+            std::vector<std::string>& into = name == L"--config" ? config : run_config;
+            into.push_back(narrow(entry.substr(0, eq), CP_UTF8));
+            into.push_back(narrow(entry.substr(eq + 1), CP_UTF8));
         } else {
             return fail(3, "unknown option (see the file header)");
         }
@@ -153,19 +171,14 @@ int wmain(int argc, wchar_t** argv) {
     if (priority == L"above" && !SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
         return fail(3, "SetPriorityClass failed");
 
-    std::string config_text;
-    for (size_t i = 0; i < config.size(); i += 2)
-        config_text += (i ? ";" : "") + config[i] + "=" + config[i + 1];
     char affinity_text[32] = "-";
     if (affinity) std::snprintf(affinity_text, sizeof affinity_text, "%llx", affinity);
-    std::printf("config\t%s\tthreads=%d\topt=%d\tarena=%d\tconfig=%s\tlength_scale=%.2f\taffinity=%s\tpriority=%ls\n",
-                narrow(label, CP_UTF8).c_str(), threads, opt, arena, config.empty() ? "-" : config_text.c_str(),
-                static_cast<double>(length_scale), affinity_text, priority.c_str());
+    std::printf("config\t%s\tthreads=%d\topt=%d\tarena=%d\tconfig=%s\trun_config=%s\tlength_scale=%.2f\taffinity=%s\t"
+                "priority=%ls\n", narrow(label, CP_UTF8).c_str(), threads, opt, arena, entries_text(config).c_str(),
+                entries_text(run_config).c_str(), static_cast<double>(length_scale), affinity_text, priority.c_str());
     std::fflush(stdout);
 
-    std::vector<const char*> session_config;
-    for (const std::string& s : config) session_config.push_back(s.c_str());
-    session_config.push_back(nullptr);
+    const std::vector<const char*> session_entries = entries_array(config), run_entries = entries_array(run_config);
 
     // ANSI paths: libpiper opens its files through the ANSI code page.
     const std::string model = narrow(voice, CP_ACP), espeak_dir = narrow(espeak, CP_ACP);
@@ -176,7 +189,8 @@ int wmain(int argc, wchar_t** argv) {
     o.intra_op_num_threads = threads;
     o.graph_optimization_level = opt;
     o.enable_cpu_mem_arena = arena;
-    o.session_config = config.empty() ? nullptr : session_config.data();
+    o.session_config = config.empty() ? nullptr : session_entries.data();
+    o.run_config = run_config.empty() ? nullptr : run_entries.data();
 
     try {
         const double t0 = now_ms();

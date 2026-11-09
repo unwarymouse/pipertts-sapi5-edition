@@ -1,5 +1,5 @@
 diff --git a/libpiper/include/piper.h b/libpiper/include/piper.h
-index 398b2da..07cfcd8 100644
+index 398b2da..2da4cb8 100644
 --- a/libpiper/include/piper.h
 +++ b/libpiper/include/piper.h
 @@ -39,6 +39,8 @@ extern "C" {
@@ -11,12 +11,12 @@ index 398b2da..07cfcd8 100644
  
  /**
   * \brief Text-to-speech synthesizer.
-@@ -220,6 +222,33 @@ typedef struct piper_create_options {
+@@ -220,6 +222,39 @@ typedef struct piper_create_options {
     * data_dir/espeak-ng-data and data_dir/g2pw / data_dir.
     */
    const char *data_dir;
 +
-+  /* The four fields below were added by the Piper TTS SAPI 5 edition (patches/libpiper in its
++  /* The five fields below were added by the Piper TTS SAPI 5 edition (patches/libpiper in its
 +   * source). They are not in upstream piper1-gpl v1.8.0. Each is read only when struct_size
 +   * covers it, and 0 or NULL keeps v1.8.0's behaviour. */
 +
@@ -42,10 +42,16 @@ index 398b2da..07cfcd8 100644
 +   * NULL.
 +   */
 +  const char *const *session_config;
++
++  /**
++   * \brief Extra ONNX Runtime run configuration, applied to every inference: NULL, or key,
++   * value, key, value, ..., NULL.
++   */
++  const char *const *run_config;
  } piper_create_options;
  
  /**
-@@ -235,6 +264,10 @@ static inline void piper_init_create_options(piper_create_options *opts) {
+@@ -235,6 +270,11 @@ static inline void piper_init_create_options(piper_create_options *opts) {
      opts->espeak_data_path = NULL;
      opts->g2pw_model_dir = NULL;
      opts->data_dir = NULL;
@@ -53,10 +59,11 @@ index 398b2da..07cfcd8 100644
 +    opts->graph_optimization_level = 0;
 +    opts->enable_cpu_mem_arena = 0;
 +    opts->session_config = NULL;
++    opts->run_config = NULL;
    }
  }
  
-@@ -324,6 +357,32 @@ int piper_synthesize_start(piper_synthesizer *synth, const char *text,
+@@ -324,6 +364,32 @@ int piper_synthesize_start(piper_synthesizer *synth, const char *text,
  EXPORT_SYMBOL
  int piper_synthesize_next(piper_synthesizer *synth, piper_audio_chunk *chunk);
  
@@ -120,7 +127,7 @@ index f02eec0..5b9b91d 100644
    // g2pw dict dir - for pinyin (zh-CN) - monophonic fallback only (Phase 1)
    // Full BERT disambiguation deferred; see PR 271 review
 diff --git a/libpiper/src/piper.cpp b/libpiper/src/piper.cpp
-index 56b61b0..15f47a5 100644
+index 56b61b0..154bb48 100644
 --- a/libpiper/src/piper.cpp
 +++ b/libpiper/src/piper.cpp
 @@ -4,6 +4,7 @@
@@ -131,7 +138,7 @@ index 56b61b0..15f47a5 100644
  #include <filesystem>
  #include <fstream>
  #include <limits>
-@@ -58,6 +59,31 @@ auto piper_create_with_options(const piper_create_options *options)
+@@ -58,6 +59,36 @@ auto piper_create_with_options(const piper_create_options *options)
      data_dir_opt = options->data_dir;
    }
  
@@ -159,11 +166,16 @@ index 56b61b0..15f47a5 100644
 +                                  sizeof(options->session_config)) {
 +    session_config = options->session_config;
 +  }
++  const char *const *run_config = nullptr;
++  if (options->struct_size >= offsetof(piper_create_options, run_config) +
++                                  sizeof(options->run_config)) {
++    run_config = options->run_config;
++  }
 +
    // Resolve espeak_data_path via data_dir fallback
    std::string resolved_espeak_data;
    const char *final_espeak_data_path = espeak_data_path;
-@@ -260,14 +286,31 @@ auto piper_create_with_options(const piper_create_options *options)
+@@ -260,14 +291,37 @@ auto piper_create_with_options(const piper_create_options *options)
    }
  
    // Load onnx model
@@ -196,10 +208,16 @@ index 56b61b0..15f47a5 100644
 +       entry += 2) {
 +    synth->session_options.AddConfigEntry(entry[0], entry[1]);
 +  }
++  // Every Run uses synth->run_options, so its entries apply to every inference
++  for (auto entry = run_config;
++       entry != nullptr && entry[0] != nullptr && entry[1] != nullptr;
++       entry += 2) {
++    synth->run_options.AddConfigEntry(entry[0], entry[1]);
++  }
  
  #if !defined(WIN32)
    const auto *model_path_ort = model_path;
-@@ -625,6 +668,14 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
+@@ -625,6 +679,14 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
    chunk->alignments = nullptr;
    chunk->num_alignments = 0;
  
@@ -214,7 +232,7 @@ index 56b61b0..15f47a5 100644
    if (synth->phoneme_id_queue.empty()) {
      chunk->is_last = true;
      return PIPER_DONE;
-@@ -679,9 +730,23 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
+@@ -679,9 +741,23 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
      output_names.push_back(name.c_str());
    }
  
@@ -241,7 +259,7 @@ index 56b61b0..15f47a5 100644
  
    if ((output_tensors.empty()) || (!output_tensors.front().IsTensor())) {
      return PIPER_ERR_GENERIC;
-@@ -742,4 +807,22 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
+@@ -742,4 +818,22 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
    return chunk->is_last ? PIPER_DONE : PIPER_OK;
  }
  

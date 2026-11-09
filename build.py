@@ -9,8 +9,10 @@
     python build.py test [--sapi]          unit tests (x64 + x86), the host test, the libpiper test and the settings self-test
                                            (dark, then light);
                                            --sapi adds the SAPI smoke (after register-dev)
-    python build.py bench [--quick]        the synthesis benchmark (spec 3.4b; not part of test or all): build/bench/bench-<stamp>.csv
-                                           and a summary; --quick: the bundled voice with 1 and 4 threads only
+    python build.py bench [--quick] [--part N] [--threads N]
+                                           the synthesis benchmark (spec 3.4b; not part of test or all): build/bench/bench-<stamp>.csv
+                                           and a summary; --quick: the bundled voice with 1 and 4 threads only; --part: one part
+                                           (1-4 by default, 5 = the arena); --threads: T* for parts 2 and 4 without part 1
     python build.py stage                  dist/stage in the install layout
     python build.py installer              source-zip, then dist/PiperTTS-Setup-<version>.exe (which installs that zip too)
     python build.py source-zip             dist/PiperTTS-Source-<version>.zip: the committed sources (git archive HEAD)
@@ -350,8 +352,8 @@ def cmd_test(args):
 
 
 PROGRAMDATA_VOICES = Path(r"C:\ProgramData\Piper TTS\voices")   # read only: the installed product's voices
-BENCH_CSV_FIELDS = ("part", "label", "voice", "threads", "opt", "arena", "config", "length_scale", "affinity",
-                    "priority", "text", "bytes", "median_ms", "min_ms", "audio_ms", "ratio", "load_ms", "peak_mb",
+BENCH_CSV_FIELDS = ("part", "label", "voice", "threads", "opt", "arena", "config", "run_config", "length_scale",
+                    "affinity", "priority", "text", "bytes", "median_ms", "min_ms", "audio_ms", "ratio", "load_ms", "peak_mb",
                     "end_mb", "cpu_ms", "wall_ms")
 
 
@@ -416,7 +418,8 @@ def _bench_one(writer, part: str, label: str, voice: tuple[str, Path, float], ex
     c = r["config"]
     for tid, t in r["texts"].items():
         writer.writerow({"part": part, "label": label, "voice": name, "threads": c.get("threads"), "opt": c.get("opt"),
-                         "arena": c.get("arena"), "config": c.get("config"), "length_scale": c.get("length_scale"),
+                         "arena": c.get("arena"), "config": c.get("config"), "run_config": c.get("run_config"),
+                         "length_scale": c.get("length_scale"),
                          "affinity": c.get("affinity"), "priority": c.get("priority"), "text": tid, **t,
                          "load_ms": r["load_ms"], "peak_mb": r["peak_mb"], "end_mb": r["end_mb"],
                          "cpu_ms": r["cpu_ms"], "wall_ms": r["wall_ms"]})
@@ -433,10 +436,68 @@ def _bench_table(title: str, runs: list[dict], reference: dict | None):
               f"{r['load_ms']:8.0f} {r['peak_mb']:8.0f} {r['end_mb']:7.0f} {r['cpu_ms'] / r['wall_ms']:8.2f}")
 
 
+def _bench_t_star(scores: dict[int, float], cores: int, name: str, what: str = "") -> int:
+    """Rule 1 of spec 3.4b: the smallest of 2, 3, 4, 6, 8 (never more than the cores) whose score is within 10 % of the
+    best score."""
+    best = min(scores.values())
+    candidates = [t for t in (2, 3, 4, 6, 8) if t <= cores and t in scores]
+    within = [t for t in candidates if scores[t] <= 1.10 * best]
+    if not within:   # only 1 thread is within 10 % of the best: report it and go on with the best of the others
+        print("no thread count of 2 or more is within 10 % of the best score")
+    t_star = within[0] if within else min(candidates, key=lambda t: scores[t])
+    print(f"\nT* = {t_star}{' ' + what if what else ''} (on {name}: best score {best:.0f} ms, T*'s "
+          f"{scores[t_star]:.0f} ms)")
+    return t_star
+
+
+def _bench_part4(writer, f, bundled, logical: int, t_star: int):
+    """Part 4: priority, in the upper half of the logical processors, without and with load."""
+    import ctypes
+    import time
+    # Part 4: priority, in the upper half of the logical processors, without and with one busy process per
+    # logical processor of that half. The lower half stays free for the user, whose screen reader must stay
+    # responsive: the load is confined to the upper half from its first instruction (it inherits this process's
+    # mask, set around its start) and is killed in the finally.
+    upper = ((1 << logical) - 1) ^ ((1 << (logical // 2)) - 1)
+    base = ["--threads", str(t_star), "--affinity", f"{upper:x}"]
+    runs = [_bench_one(writer, "4", f"p4 upper half t{t_star} normal, idle", bundled, base + ["--priority", "normal"]),
+            _bench_one(writer, "4", f"p4 upper half t{t_star} above, idle", bundled, base + ["--priority", "above"])]
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    k32.SetProcessAffinityMask.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+    k32.GetProcessAffinityMask.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+                                           ctypes.POINTER(ctypes.c_size_t))
+    own, system = ctypes.c_size_t(0), ctypes.c_size_t(0)
+    k32.GetProcessAffinityMask(k32.GetCurrentProcess(), ctypes.byref(own), ctypes.byref(system))
+    load: list[subprocess.Popen] = []
+    try:
+        k32.SetProcessAffinityMask(k32.GetCurrentProcess(), upper)
+        try:
+            for _ in range(logical - logical // 2):
+                p = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+                load.append(p)
+                if not k32.SetProcessAffinityMask(ctypes.c_void_p(int(p._handle)), upper):
+                    raise SystemExit("SetProcessAffinityMask failed for a load process")
+        finally:
+            k32.SetProcessAffinityMask(k32.GetCurrentProcess(), own.value)
+        time.sleep(1.0)   # let the load reach full speed
+        runs.append(_bench_one(writer, "4", f"p4 upper half t{t_star} normal, load", bundled,
+                               base + ["--priority", "normal"]))
+        runs.append(_bench_one(writer, "4", f"p4 upper half t{t_star} above, load", bundled,
+                               base + ["--priority", "above"]))
+    finally:
+        for p in load:
+            p.kill()
+        for p in load:
+            p.wait()
+    f.flush()
+    _bench_table(f"Part 4: priority, upper half (mask {upper:x}), {logical - logical // 2} busy processes in the "
+                 f"load runs, {bundled[0]} (vs ref = speed-up over normal priority idle)", runs, runs[0])
+
+
 def cmd_bench(args):
     """The synthesis benchmark of spec 3.4b (not a test): one piper_bench.exe process per configuration."""
     import csv
-    import ctypes
     import time
     exe = BUILD / "x64" / "tests" / "piper_bench.exe"
     if not exe.exists():
@@ -450,6 +511,7 @@ def cmd_bench(args):
     out_dir = BUILD / "bench"
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"bench-{time.strftime('%Y%m%d-%H%M%S')}.csv"
+    parts = {args.part} if args.part else {1, 2, 3, 4}   # part 5 runs only when asked for
     print(f"{logical} logical processors, {cores} cores; voices: " +
           ", ".join(f"{n} at length scale {s}" for n, _, s in voices))
     with open(out, "w", newline="", encoding="utf-8") as f:
@@ -457,91 +519,77 @@ def cmd_bench(args):
         writer.writeheader()
 
         # Part 1: threads, everything else as in 1.8.0.
-        thread_counts = (1, 4) if args.quick else (1, 2, 3, 4, 6, 8)
-        part1: dict[str, dict[int, dict]] = {}
-        for voice in (voices[:1] if args.quick else voices):
-            part1[voice[0]] = {t: _bench_one(writer, "1", f"p1 {short[voice[0]]} t{t}", voice, ["--threads", str(t)])
-                               for t in thread_counts}
-            f.flush()
-        for name, runs in part1.items():
-            _bench_table(f"Part 1: threads, {name}", list(runs.values()), runs[1])
-        if args.quick:
-            print(f"\nCSV: {out}")
-            return
-        ref_name = voices[-1][0]   # the user's voice, or the bundled one when there is no other
-        best = min(r["score"] for r in part1[ref_name].values())
-        candidates = [t for t in (2, 3, 4, 6, 8) if t <= cores]   # never more threads than cores
-        within = [t for t in candidates if part1[ref_name][t]["score"] <= 1.10 * best]
-        if not within:   # only 1 thread is within 10 % of the best: report it and go on with the best of the others
-            print("no thread count of 2 or more is within 10 % of the best score")
-        t_star = within[0] if within else min(candidates, key=lambda t: part1[ref_name][t]["score"])
-        print(f"\nT* = {t_star} (on {ref_name}: best score {best:.0f} ms, T*'s {part1[ref_name][t_star]['score']:.0f} ms)")
+        t_star = args.threads or 3   # parts 2 and 4 without part 1: the thread count given, or 3
+        if 1 in parts:
+            thread_counts = (1, 4) if args.quick else (1, 2, 3, 4, 6, 8)
+            part1: dict[str, dict[int, dict]] = {}
+            for voice in (voices[:1] if args.quick else voices):
+                part1[voice[0]] = {t: _bench_one(writer, "1", f"p1 {short[voice[0]]} t{t}", voice,
+                                                 ["--threads", str(t)]) for t in thread_counts}
+                f.flush()
+            for name, runs in part1.items():
+                _bench_table(f"Part 1: threads, {name}", list(runs.values()), runs[1])
+            if args.quick:
+                print(f"\nCSV: {out}")
+                return
+            t_star = _bench_t_star({t: r["score"] for t, r in part1[voices[-1][0]].items()}, cores, voices[-1][0])
+        elif {2, 4} & parts:
+            print(f"T* = {t_star} (part 1 not run: --threads, or 3)")
 
         # Part 2: session options at T*, one change at a time, each against a baseline run next to it in time.
-        options = (("opt 3", ["--opt", "3"]), ("opt 4", ["--opt", "4"]), ("arena 1", ["--arena", "1"]),
-                   ("allow_spinning=0", ["--config", "session.intra_op.allow_spinning=0"]),
-                   ("set_denormal_as_zero=1", ["--config", "session.set_denormal_as_zero=1"]))
-        for voice in voices:
-            base = ["--threads", str(t_star)]
-            runs = [_bench_one(writer, "2", f"p2 {short[voice[0]]} t{t_star} baseline", voice, base)]
-            runs += [_bench_one(writer, "2", f"p2 {short[voice[0]]} t{t_star} {n}", voice, base + extra)
-                     for n, extra in options]
-            f.flush()
-            _bench_table(f"Part 2: session options at T* = {t_star}, {voice[0]} (vs ref = speed-up over the baseline)",
-                         runs, runs[0])
+        if 2 in parts:
+            options = (("opt 3", ["--opt", "3"]), ("opt 4", ["--opt", "4"]), ("arena 1", ["--arena", "1"]),
+                       ("allow_spinning=0", ["--config", "session.intra_op.allow_spinning=0"]),
+                       ("set_denormal_as_zero=1", ["--config", "session.set_denormal_as_zero=1"]))
+            for voice in voices:
+                base = ["--threads", str(t_star)]
+                runs = [_bench_one(writer, "2", f"p2 {short[voice[0]]} t{t_star} baseline", voice, base)]
+                runs += [_bench_one(writer, "2", f"p2 {short[voice[0]]} t{t_star} {n}", voice, base + extra)
+                         for n, extra in options]
+                f.flush()
+                _bench_table(f"Part 2: session options at T* = {t_star}, {voice[0]} (vs ref = speed-up over the "
+                             f"baseline)", runs, runs[0])
 
-        if logical < 8:
+        if logical < 8 and {3, 4} & parts:
             print("\nfewer than 8 logical processors: parts 3 and 4 skipped")
-            print(f"\nCSV: {out}")
-            return
+            parts = parts - {3, 4}
 
         # Part 3: small CPUs: the process confined to 2 and to 4 cores (the first logical processors).
-        smt = logical >= 2 * cores
-        for n_cores, mask in ((2, 0xF if smt else 0x3), (4, 0xFF if smt else 0xF)):
-            runs = [_bench_one(writer, "3", f"p3 {n_cores} cores (mask {mask:x}) t{t}", bundled,
-                               ["--threads", str(t), "--affinity", f"{mask:x}"]) for t in (1, 2, 4)]
-            f.flush()
-            _bench_table(f"Part 3: confined to {n_cores} cores, {bundled[0]}", runs, runs[0])
+        if 3 in parts:
+            smt = logical >= 2 * cores
+            for n_cores, mask in ((2, 0xF if smt else 0x3), (4, 0xFF if smt else 0xF)):
+                runs = [_bench_one(writer, "3", f"p3 {n_cores} cores (mask {mask:x}) t{t}", bundled,
+                                   ["--threads", str(t), "--affinity", f"{mask:x}"]) for t in (1, 2, 4)]
+                f.flush()
+                _bench_table(f"Part 3: confined to {n_cores} cores, {bundled[0]}", runs, runs[0])
 
-        # Part 4: priority, in the upper half of the logical processors, without and with one busy process per
-        # logical processor of that half. The lower half stays free for the user, whose screen reader must stay
-        # responsive: the load is confined to the upper half from its first instruction (it inherits this process's
-        # mask, set around its start) and is killed in the finally.
-        upper = ((1 << logical) - 1) ^ ((1 << (logical // 2)) - 1)
-        base = ["--threads", str(t_star), "--affinity", f"{upper:x}"]
-        runs = [_bench_one(writer, "4", f"p4 upper half t{t_star} normal, idle", bundled, base + ["--priority", "normal"]),
-                _bench_one(writer, "4", f"p4 upper half t{t_star} above, idle", bundled, base + ["--priority", "above"])]
-        k32 = ctypes.windll.kernel32
-        k32.GetCurrentProcess.restype = ctypes.c_void_p
-        k32.SetProcessAffinityMask.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
-        k32.GetProcessAffinityMask.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
-                                               ctypes.POINTER(ctypes.c_size_t))
-        own, system = ctypes.c_size_t(0), ctypes.c_size_t(0)
-        k32.GetProcessAffinityMask(k32.GetCurrentProcess(), ctypes.byref(own), ctypes.byref(system))
-        load: list[subprocess.Popen] = []
-        try:
-            k32.SetProcessAffinityMask(k32.GetCurrentProcess(), upper)
-            try:
-                for _ in range(logical - logical // 2):
-                    p = subprocess.Popen([sys.executable, "-c", "while True: pass"])
-                    load.append(p)
-                    if not k32.SetProcessAffinityMask(ctypes.c_void_p(int(p._handle)), upper):
-                        raise SystemExit("SetProcessAffinityMask failed for a load process")
-            finally:
-                k32.SetProcessAffinityMask(k32.GetCurrentProcess(), own.value)
-            time.sleep(1.0)   # let the load reach full speed
-            runs.append(_bench_one(writer, "4", f"p4 upper half t{t_star} normal, load", bundled,
-                                   base + ["--priority", "normal"]))
-            runs.append(_bench_one(writer, "4", f"p4 upper half t{t_star} above, load", bundled,
-                                   base + ["--priority", "above"]))
-        finally:
-            for p in load:
-                p.kill()
-            for p in load:
-                p.wait()
-        f.flush()
-        _bench_table(f"Part 4: priority, upper half (mask {upper:x}), {logical - logical // 2} busy processes in the "
-                     f"load runs, {bundled[0]} (vs ref = speed-up over normal priority idle)", runs, runs[0])
+        if 4 in parts:
+            _bench_part4(writer, f, bundled, logical, t_star)
+
+        # Part 5: the CPU memory arena, its shrinkage after each run, and the thread curve with the arena on.
+        if 5 in parts:
+            arena = ["--arena", "1"]
+            shrink = ["--run-config", "memory.enable_memory_arena_shrinkage=cpu:0"]
+            no_spin = ["--config", "session.intra_op.allow_spinning=0"]
+            curves: dict[str, dict[int, float]] = {}
+            for voice in voices:
+                s = short[voice[0]]
+                steps = (("baseline", []), ("arena", arena), ("arena+shrink", arena + shrink),
+                         ("arena+shrink+no_spin", arena + shrink + no_spin), ("arena+no_spin", arena + no_spin))
+                runs = [_bench_one(writer, "5", f"p5 {s} t3 {n}", voice, ["--threads", "3"] + extra)
+                        for n, extra in steps]
+                f.flush()
+                _bench_table(f"Part 5: the arena at 3 threads, {voice[0]} (vs ref = speed-up over the baseline)",
+                             runs, runs[0])
+                curve = {t: _bench_one(writer, "5", f"p5 {s} t{t} arena+shrink", voice,
+                                       ["--threads", str(t)] + arena + shrink) for t in (1, 2, 3, 4, 6, 8)}
+                cross = [_bench_one(writer, "5", f"p5 {s} t{t} arena", voice, ["--threads", str(t)] + arena)
+                         for t in (3, 4)]
+                f.flush()
+                _bench_table(f"Part 5: threads with arena and shrinkage, {voice[0]} (vs ref = speed-up over 1 thread)",
+                             list(curve.values()) + cross, curve[1])
+                curves[voice[0]] = {t: r["score"] for t, r in curve.items()}
+            _bench_t_star(curves[voices[-1][0]], cores, voices[-1][0], "with arena and shrinkage")
     print(f"\nCSV: {out}")
 
 
@@ -756,6 +804,8 @@ def main():
     t.set_defaults(fn=cmd_test)
     bn = sub.add_parser("bench")
     bn.add_argument("--quick", action="store_true", help="the bundled voice with 1 and 4 threads only")
+    bn.add_argument("--part", type=int, choices=range(1, 6), help="run this part only (5: the arena; default 1-4)")
+    bn.add_argument("--threads", type=int, default=0, help="T* for parts 2 and 4 when part 1 does not run (default 3)")
     bn.set_defaults(fn=cmd_bench)
     sub.add_parser("stage").set_defaults(fn=cmd_stage)
     sub.add_parser("installer").set_defaults(fn=cmd_installer)

@@ -1,8 +1,9 @@
 # Synthesis benchmark: the measurements of 2026-11-08
 
 What the ONNX Runtime session options of the patched libpiper (spec 3.4b, Task 18) buy, measured with
-`tests/bench/piper_bench.cpp` driven by `python build.py bench`. This note holds the numbers and what the spec's three
-rules yield from them; the decisions are written in section 4 of `2026-11-08-assessment.md`.
+`tests/bench/piper_bench.cpp` driven by `python build.py bench`; part 5 (Task 19b, `python build.py bench --part 5`)
+measures the arena's shrinkage and the thread curve with the arena on. This note holds the numbers and what the spec's
+three rules yield from them; the decisions are written in section 4 of `2026-11-08-assessment.md`.
 
 ## The machine, the method and the runs
 
@@ -35,7 +36,8 @@ configuration running:
 | `bench-20261108-203957.csv` (run 2) | 20:40 | ten UZDoom engines during part 1 of the user's voice, part 2 of the user's voice and the 2-core part 3 | not used: its user-voice thread curve is distorted (it gives T* = 6) |
 | `bench-20261108-205039.csv` (run 3) | 20:50 | one UZDoom engine (about one core) for the whole run; the load matched the benchmark's own threads plus 3-5 % | **the numbers below** |
 
-Every number in the tables and in the last section comes from run 3 unless it says otherwise. The medians absorb
+Every number in parts 1-4 and in the last section's first part comes from run 3 unless it says otherwise; part 5
+names its own CSVs. The medians absorb
 short spikes, but a busy machine still shifts them: run-to-run differences of 5-10 % in a score are within what these
 three runs show for the same configuration (bundled voice, 3 threads, runs 1, 2, 3: 1909, 2074, 2032 ms in part 1,
 an undisturbed stretch of each run; runs 1 and 3: 1996, 1948 ms in part 2), so a gain under 10 % cannot be told from noise here.
@@ -238,6 +240,175 @@ Per text (median ms, and ms/audio):
 | 6 | 694 / 907 | 256 / 313 | 107 / 113 | 5.36 / 5.29 |
 | 8 | 686 / 923 | 257 / 313 | 106 / 113 | 7.17 / 6.95 |
 
+## Part 5: the arena, shrinkage and the thread curve with the arena on (Task 19b)
+
+`python build.py bench --part 5`, after libpiper gained a fifth create option, `run_config` (ONNX Runtime run
+configuration entries applied to every inference). "Shrink" is the run option
+`memory.enable_memory_arena_shrinkage=cpu:0`: after each `Run` the CPU arena gives back the memory it does not hold
+for the session. "no_spin" is `session.intra_op.allow_spinning=0`. Order per voice: at 3 threads baseline (arena off),
+arena, arena + shrink, arena + shrink + no_spin, arena + no_spin; then threads 1, 2, 3, 4, 6, 8 with arena + shrink;
+then threads 3 and 4 with the arena and no shrink (a cross-check). Both noise scales 0: the audio of every text was
+identical in every configuration (0.00 % difference) in all four passes.
+
+**The user's voice changed between Task 19 and this part.** `HKCU\Software\Piper TTS\SAPI` `ActiveVoice` read
+`en_US-lorath-medium` from about 21:00 on (installed in `C:\ProgramData\Piper TTS\voices` at 20:23; the same file size
+as `en_US-deckard_cain_2h-medium`, 63,516,051 bytes, so the same medium architecture). Part 5's "user" is therefore
+lorath at length scale 1.25 (73.8 s of audio for the ten texts, against deckard's 68.4 s); its baseline runs at the
+same time per second of audio as deckard's in part 2 (0.038-0.042 against 0.039).
+
+### The passes and their disturbance
+
+The other session's UZDoom gates went on (bursts of up to ten engines). I ran part 5 four times, logging the load and
+the `uzdoom.exe` count every ~5 s:
+
+| CSV in `build/bench/` | disturbance (UZDoom engines beyond the usual one) | used for |
+|---|---|---|
+| `bench-20261108-210807.csv` (pass 1) | only during the user's 8-thread run (4 engines) | **the main numbers** |
+| `bench-20261108-211217.csv` (pass 2) | 2-6 engines over the bundled arena runs and most of the user's part | spread only |
+| `bench-20261108-211638.csv` (pass 3) | 2 engines over the bundled part, 10 over the user's curve | spread only |
+| `bench-20261108-212119.csv` (pass 4) | none over the bundled voice and the user's 3-thread sequence; 2-5 engines over the user's curve from 4 threads on and the cross-check | **the second pass** (bundled voice whole; user voice up to its 3-thread runs) |
+
+### Scores
+
+Pass 1, bundled voice (vs baseline = the baseline's score / the run's score):
+
+| run | score ms | vs baseline | score / audio | load ms | peak MB | end MB | CPU / wall |
+|---|---|---|---|---|---|---|---|
+| t3 baseline | 2107 | 1.00 | 0.043 | 741 | 257 | 107 | 2.75 |
+| t3 arena | 1052 | 2.00 | 0.021 | 682 | 298 | 298 | 2.68 |
+| t3 arena+shrink | 1115 | 1.89 | 0.023 | 703 | 298 | 173 | 2.70 |
+| t3 arena+shrink+no_spin | 1110 | 1.90 | 0.023 | 700 | 297 | 169 | 2.01 |
+| t3 arena+no_spin | 1068 | 1.97 | 0.022 | 692 | 303 | 303 | 2.13 |
+| t1 arena+shrink | 2073 | 1.02 | 0.042 | 666 | 298 | 174 | 1.00 |
+| t2 arena+shrink | 1332 | 1.58 | 0.027 | 715 | 297 | 169 | 1.87 |
+| t3 arena+shrink (curve) | 1153 | 1.83 | 0.023 | 692 | 299 | 175 | 2.71 |
+| t4 arena+shrink | 1002 | 2.10 | 0.020 | 742 | 298 | 170 | 3.52 |
+| t6 arena+shrink | 1003 | 2.10 | 0.020 | 699 | 299 | 175 | 5.18 |
+| t8 arena+shrink | 964 | 2.19 | 0.020 | 725 | 298 | 170 | 6.75 |
+| t3 arena (cross-check) | 1077 | 1.96 | 0.022 | 728 | 297 | 297 | 2.71 |
+| t4 arena (cross-check) | 942 | 2.24 | 0.019 | 716 | 297 | 297 | 3.44 |
+
+Pass 1, user's voice (lorath):
+
+| run | score ms | vs baseline | score / audio | load ms | peak MB | end MB | CPU / wall |
+|---|---|---|---|---|---|---|---|
+| t3 baseline | 2817 | 1.00 | 0.038 | 851 | 316 | 111 | 2.73 |
+| t3 arena | 1578 | 1.78 | 0.021 | 869 | 389 | 388 | 2.64 |
+| t3 arena+shrink | 1644 | 1.71 | 0.022 | 906 | 399 | 178 | 2.64 |
+| t3 arena+shrink+no_spin | 1657 | 1.70 | 0.022 | 848 | 399 | 178 | 2.07 |
+| t3 arena+no_spin | 1619 | 1.74 | 0.022 | 880 | 387 | 386 | 2.09 |
+| t1 arena+shrink | 3035 | 0.93 | 0.041 | 939 | 398 | 177 | 1.00 |
+| t2 arena+shrink | 1990 | 1.42 | 0.027 | 877 | 400 | 179 | 1.86 |
+| t3 arena+shrink (curve) | 1767 | 1.59 | 0.024 | 914 | 400 | 179 | 2.66 |
+| t4 arena+shrink | 1556 | 1.81 | 0.021 | 937 | 400 | 179 | 3.41 |
+| t6 arena+shrink | 1528 | 1.84 | 0.021 | 850 | 400 | 179 | 5.00 |
+| t8 arena+shrink (4 engines) | 1487 | 1.90 | 0.020 | 959 | 400 | 179 | 6.44 |
+| t3 arena (cross-check) | 1588 | 1.77 | 0.022 | 902 | 386 | 385 | 2.62 |
+| t4 arena (cross-check) | 1477 | 1.91 | 0.020 | 899 | 386 | 385 | 3.38 |
+
+Pass 4, bundled voice (undisturbed):
+
+| run | score ms | vs baseline | score / audio | load ms | peak MB | end MB | CPU / wall |
+|---|---|---|---|---|---|---|---|
+| t3 baseline | 2233 | 1.00 | 0.045 | 830 | 256 | 106 | 2.78 |
+| t3 arena | 1140 | 1.96 | 0.023 | 758 | 298 | 298 | 2.69 |
+| t3 arena+shrink | 1220 | 1.83 | 0.025 | 743 | 297 | 170 | 2.71 |
+| t3 arena+shrink+no_spin | 1247 | 1.79 | 0.025 | 785 | 297 | 173 | 1.99 |
+| t3 arena+no_spin | 1152 | 1.94 | 0.023 | 794 | 298 | 298 | 1.97 |
+| t1 arena+shrink | 2298 | 0.97 | 0.047 | 738 | 293 | 110 | 1.00 |
+| t2 arena+shrink | 1399 | 1.60 | 0.028 | 711 | 297 | 170 | 1.88 |
+| t3 arena+shrink (curve) | 1208 | 1.85 | 0.024 | 754 | 297 | 169 | 2.69 |
+| t4 arena+shrink | 1068 | 2.09 | 0.022 | 739 | 298 | 173 | 3.49 |
+| t6 arena+shrink | 1071 | 2.09 | 0.022 | 721 | 298 | 170 | 5.12 |
+| t8 arena+shrink | 1035 | 2.16 | 0.021 | 717 | 297 | 170 | 6.80 |
+| t3 arena (cross-check) | 1155 | 1.93 | 0.023 | 732 | 298 | 298 | 2.69 |
+| t4 arena (cross-check) | 1030 | 2.17 | 0.021 | 768 | 297 | 297 | 3.48 |
+
+Pass 4, user's voice (the rows marked * ran with 2-5 extra UZDoom engines):
+
+| run | score ms | vs baseline | score / audio | load ms | peak MB | end MB | CPU / wall |
+|---|---|---|---|---|---|---|---|
+| t3 baseline | 3065 | 1.00 | 0.042 | 983 | 314 | 112 | 2.73 |
+| t3 arena | 1606 | 1.91 | 0.022 | 864 | 386 | 385 | 2.65 |
+| t3 arena+shrink | 1831 | 1.67 | 0.025 | 966 | 401 | 180 | 2.62 |
+| t3 arena+shrink+no_spin | 1804 | 1.70 | 0.024 | 881 | 399 | 178 | 2.01 |
+| t3 arena+no_spin | 1584 | 1.93 | 0.021 | 1115 | 386 | 385 | 2.03 |
+| t1 arena+shrink | 3198 | 0.96 | 0.043 | 872 | 398 | 177 | 1.00 |
+| t2 arena+shrink | 2143 | 1.43 | 0.029 | 1022 | 399 | 178 | 1.85 |
+| t3 arena+shrink (curve) | 1686 | 1.82 | 0.023 | 928 | 400 | 178 | 2.64 |
+| t4 arena+shrink * | 1905 | 1.61 | 0.026 | 933 | 398 | 178 | 3.45 |
+| t6 arena+shrink * | 1748 | 1.75 | 0.024 | 1127 | 399 | 178 | 4.91 |
+| t8 arena+shrink * | 1706 | 1.80 | 0.023 | 1077 | 400 | 178 | 6.33 |
+| t3 arena (cross-check) * | 2040 | 1.50 | 0.028 | 1178 | 386 | 385 | 2.63 |
+| t4 arena (cross-check) * | 1828 | 1.68 | 0.025 | 1173 | 387 | 386 | 3.39 |
+
+The disturbed passes, for the spread (scores in ms; arena / arena+shrink at 3 threads, and the arena+shrink curve for
+1/2/3/4/6/8 threads): pass 2 bundled 1146 / 1240, curve 2348 / 1483 / 1230 / 1113 / 1053 / 1124; user 1774 / 1854,
+curve 3204 / 2057 / 1712 / 1707 / 1568 / 1475. Pass 3 bundled 1130 / 1278, curve 2179 / 1476 / 1229 / 1326 / 1270 /
+1182; user 1932 / 1730, curve 3476 / 2524 / 2115 / 1937 / 1773 / 1692.
+
+The CSVs label the curve's 3-thread arena+shrink run and the cross-check's 3-thread arena run like the sequence's
+runs of the same configuration (`p5 <voice> t3 arena+shrink`, `p5 <voice> t3 arena`); the first of the two in the
+file is the sequence's. The tables above call the second "(curve)" and "(cross-check)".
+
+### Per text at 3 threads (pass 1, median ms)
+
+Bundled voice:
+
+| text | audio ms | baseline | arena | arena+shrink | arena+shrink+no_spin | arena+no_spin |
+|---|---|---|---|---|---|---|
+| `ok` | 650 | 28.6 | 16.6 | 16.5 | 17.3 | 17.8 |
+| `item` | 1672 | 68.4 | 36.2 | 35.0 | 36.2 | 35.8 |
+| `pangram` | 2403 | 94.1 | 52.7 | 50.3 | 51.1 | 50.9 |
+| `medium` | 3262 | 151.7 | 70.4 | 72.1 | 69.0 | 67.9 |
+| `long` | 5584 | 219.7 | 119.7 | 125.4 | 118.6 | 116.1 |
+| `full` | 9276 | 437.6 | 200.2 | 207.6 | 213.3 | 207.9 |
+| `words` | 5108 | 232.6 | 104.8 | 106.4 | 112.5 | 108.3 |
+| `digits` | 6478 | 289.0 | 135.9 | 146.5 | 147.9 | 143.2 |
+| `letters` | 5968 | 253.4 | 122.9 | 140.4 | 132.7 | 126.6 |
+| `code` | 8928 | 331.9 | 192.1 | 214.9 | 211.4 | 194.0 |
+
+User's voice (lorath):
+
+| text | audio ms | baseline | arena | arena+shrink | arena+shrink+no_spin | arena+no_spin |
+|---|---|---|---|---|---|---|
+| `ok` | 1382 | 45.2 | 28.0 | 28.4 | 30.0 | 33.7 |
+| `item` | 2914 | 102.8 | 58.3 | 56.9 | 57.4 | 61.8 |
+| `pangram` | 3437 | 109.7 | 73.3 | 70.8 | 73.8 | 71.9 |
+| `medium` | 4110 | 164.7 | 88.8 | 86.5 | 88.9 | 87.3 |
+| `long` | 7663 | 282.7 | 158.8 | 175.3 | 165.5 | 166.4 |
+| `full` | 11854 | 490.2 | 254.2 | 288.1 | 266.2 | 279.0 |
+| `words` | 7802 | 290.2 | 172.1 | 173.2 | 167.4 | 170.1 |
+| `digits` | 10902 | 402.4 | 237.2 | 241.5 | 243.0 | 238.5 |
+| `letters` | 12690 | 497.8 | 260.8 | 275.1 | 285.5 | 263.5 |
+| `code` | 11030 | 431.6 | 247.0 | 248.5 | 279.8 | 246.8 |
+
+Pass 4's per-text medians are in its CSV.
+
+### What I see
+
+- **Shrinkage works as the header says**: no error from ONNX Runtime, and the working set at the end falls from
+  297-303 MB to 169-175 MB (bundled) and from 385-388 MB to 177-180 MB (lorath) in every run with it. It does not go
+  all the way back to the no-arena figure (105-112 MB): about 65 MB stay. In a few runs it ended at 110-112 MB (pass 4
+  bundled 1 thread; pass 2 bundled 1 and 8 threads and arena+shrink+no_spin; pass 3 bundled arena+shrink): the
+  figure depends on what the arena held when the last text ended. The peak does not fall: 291-299 MB bundled,
+  398-401 MB lorath (the arena alone peaks at 386-389 MB, the baseline at 314-316 MB).
+- **Shrinkage costs a little speed**: arena -> arena + shrink at 3 threads, +6.0 % (bundled) and +4.2 % (lorath) in
+  pass 1, +7.0 % bundled in pass 4. Pass 4's lorath shows +14 % and passes 2-3 +8 % to +13 % or a gain, in disturbed
+  stretches. Per text the cost sits in the longer texts (`long`, `full`, `letters`, `code`: +1 % to +14 %); the short
+  ones (`ok`, `item`, `pangram`, `medium`) stay within -5 % to +3 %. Against the baseline, arena + shrink is still
+  1.89x / 1.71x faster (pass 1) and 1.83x faster on the bundled voice in pass 4.
+- **The thread curve with the arena on** has the shape of part 1's but lower, and 4 threads now gain clearly over 3:
+  arena + shrink, 3 -> 4 threads: -13 % / -12 % (bundled, passes 1 and 4), -12 % (lorath, pass 1); the cross-check
+  without shrink agrees: -12.5 % / -11 % (bundled), -7 % (lorath, pass 1). Beyond 4 threads the score moves by 0-5 %.
+  With the allocation cost gone, the 4th thread pays more than it did without the arena (part 1: 3 -> 4 threads
+  -2 % to -13 % on the bundled voice, -2 % to -4 % on deckard).
+- **allow_spinning=0 under the arena** changes the speed by -1.4 % to +2.6 % in the undisturbed runs (arena vs
+  arena + no_spin; arena + shrink vs arena + shrink + no_spin -1.5 % to +2.2 %) and cuts CPU / wall from 2.64-2.71 to
+  1.97-2.13, a quarter less CPU at 3 threads. Per text it costs the shortest text a few ms (`ok`: 16.6 -> 17.8 ms
+  bundled, 28.0 -> 33.7 ms lorath in pass 1): waking parked threads instead of spinning ones.
+- Load time is unchanged by any of these (0.7-0.8 s bundled, 0.85-1.0 s lorath when undisturbed).
+
 ## What the spec's rules yield
 
 1. **The thread cap** (the smallest of 2, 3, 4, 6, 8 whose score on the user's voice is within 10 % of the best;
@@ -267,3 +438,30 @@ Per text (median ms, and ms/audio):
 Surprises, in short: the arena's near-doubling (and its memory); one free thread slower than one thread pinned to the
 V-cache CCD; ONNX Runtime's spinning threads costing a core or more of CPU for no speed. The decisions are the
 controller's (assessment section 4).
+
+### With the arena on (part 5)
+
+1. **The thread cap again, from the arena + shrink curve on the user's voice** (lorath, length scale 1.25):
+   - pass 1: best 8 threads, 1487 ms (that run had 4 extra UZDoom engines; a faster true score would lower the limit,
+     not move the answer below 4); 10 % above it is 1636 ms. 2 threads 1990 (no), 3 threads 1767 (no), **4 threads
+     1556 ms (yes): T* = 4**.
+   - pass 4: best 3 threads, 1686 ms, so **T* = 3**; but its 4-, 6- and 8-thread runs ran with 2-5 extra UZDoom
+     engines (1905 / 1748 / 1706 ms, all slower than its 3-thread run, against 12 % faster in pass 1), so this pass
+     does not settle the cap. Passes 2 and 3 (disturbed throughout the user's part) give 6 and 6.
+   - On the bundled voice, both undisturbed passes give 4 (pass 1: limit 1060, 4 threads 1002; pass 4: limit 1139,
+     3 threads 1208 no, 4 threads 1068 yes).
+   - So with the configuration that would ship, the one clean measurement on the user's voice and both clean ones on
+     the bundled voice yield **T* = 4**, where part 1 (no arena) yielded 3. A quiet machine would settle the user's
+     voice firmly.
+2. **Session options under the arena**:
+   - arena + shrink at 3 threads against the baseline: 47 % / 42 % less time (pass 1, bundled / lorath; pass 4 bundled
+     45 %), audio identical, working set after the long texts 173 / 178 MB (pass 4: 170 / 180 MB), under 350 MB: the
+     rule's three conditions hold for both voices, where the arena alone failed the memory condition on the user's
+     voice (388 MB with lorath, 386 MB with deckard in part 2).
+   - what shrinkage costs and gives back: +4 % to +7 % time against the arena alone (pass 1 and pass 4 bundled;
+     +14 % in pass 4's lorath), for 125-130 MB (bundled) and 205-210 MB (lorath) less working set between texts. The
+     peak stays (299 / 400 MB).
+   - `allow_spinning=0` under the arena: speed -1.5 % to +2.6 % (nothing measurable, so not adopted by the 10 % rule),
+     CPU / wall about 2.7 -> 2.0 at 3 threads: a quarter less CPU time for the same speed, which the rule does not
+     count.
+3. Priority was not re-measured under the arena (part 4 stands).
