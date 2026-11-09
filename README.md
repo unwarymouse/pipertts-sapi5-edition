@@ -132,9 +132,9 @@ developer's own voices, in two runs, a sentence of 72 characters took 248 and 23
 1.4.0's settings and 89 and 80 ms with 1.5.0's. How much faster your computer gets depends on its processor:
 one with two cores and no second thread per core uses one synthesis thread, as 1.4.0 did, and should gain
 roughly 1.3 to 1.5 times, an estimate from the developer's machine. There is nothing to set. The voice host
-uses more memory than in 1.4.0: with a medium voice it rests at about 140 to 195 MB (about 105 to 110 MB in 1.4.0), and while it synthesizes
-a long piece of text it needs about 300 to 400 MB (about 255 to 315 MB in 1.4.0), about 720 to 830 MB at the
-slowest Speed (about 570 to 700 MB in 1.4.0).
+uses more memory than in 1.4.0: with a medium voice it rests at about 140 to 195 MB (about 105 to 110 MB in
+1.4.0), and while it synthesizes a long piece of text it needs about 300 to 400 MB (about 255 to 315 MB in
+1.4.0), about 720 to 830 MB at the slowest Speed (about 570 to 700 MB in 1.4.0).
 
 ## Piper TTS Voice Settings
 
@@ -344,8 +344,9 @@ command prompt as `Debug` is above.
   only when the voice host starts. A running host stays as long as any program has the voice open (a
   screen reader that speaks with Piper TTS has it open while it runs) and for ten minutes after the last
   one closes, so for a new value close the screen reader and every other program that speaks with Piper
-  TTS, wait ten minutes, then start the screen reader again; restarting Windows does the same. The lines that `host-<voice>.log` gets when
-  the host starts say how many threads it chose and why ("synthesis threads: ...").
+  TTS, wait ten minutes, then start the screen reader again; restarting Windows does the same. The lines
+  that `host-<voice>.log` gets when the host starts say how many threads it chose and why ("synthesis
+  threads: ...").
 
   ```
   reg add "HKCU\Software\Piper TTS\SAPI" /v QuickStart /t REG_DWORD /d 0 /f
