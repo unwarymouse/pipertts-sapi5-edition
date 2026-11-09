@@ -38,6 +38,15 @@ if(PIPER_X64)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
       "${PIPER_LIBPIPER_DIR}/bin/piper.dll" "${PIPER_LIBPIPER_DIR}/bin/onnxruntime.dll" "${PIPER_LIBPIPER_DIR}/bin/onnxruntime_providers_shared.dll"
       "$<TARGET_FILE_DIR:libpiper_test>")
+  # The synthesis benchmark (spec 3.4b), run by `python build.py bench`, not by `test`. It links libpiper like the
+  # libpiper test; psapi: GetProcessMemoryInfo.
+  add_executable(piper_bench bench/piper_bench.cpp)
+  target_include_directories(piper_bench PRIVATE "${PIPER_LIBPIPER_DIR}/include")
+  target_link_libraries(piper_bench PRIVATE "${PIPER_LIBPIPER_DIR}/lib/piper.lib" psapi)
+  add_custom_command(TARGET piper_bench POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${PIPER_LIBPIPER_DIR}/bin/piper.dll" "${PIPER_LIBPIPER_DIR}/bin/onnxruntime.dll" "${PIPER_LIBPIPER_DIR}/bin/onnxruntime_providers_shared.dll"
+      "$<TARGET_FILE_DIR:piper_bench>")
 endif()
 # End-to-end through SAPI for both bitnesses; needs `python build.py register-dev` first, so it is not an add_test.
 add_executable(sapi_smoke sapi_smoke/sapi_smoke.cpp)
