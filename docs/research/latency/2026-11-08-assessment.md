@@ -167,7 +167,7 @@ against 89 / 80; one of 122 characters 497 / 447 against 172 / 169; a full piece
 gave speed-ups of 2.68, 2.63 and 2.85: within 0.2 of part 6; its absolute times were higher, as the machine's speed
 drifted by about a fifth over the evening while the ratios held.
 
-**What the numbers do not settle.** The cap could as well be 3 (one core less for at most 10 % more time), and a
+**What the numbers do not settle.** The cap could as well be 3 (one core less for up to 11 % more time), and a
 quiet machine might show 6 just inside rule 1; `Threads` in the registry lets a user choose. The arena's memory was
 measured with medium voices and pieces of at most 211 characters at length scale 1.25: a high-quality voice or a
 much slower `Speed` makes more audio per piece and a higher peak, which shrinkage gives back after each run. The

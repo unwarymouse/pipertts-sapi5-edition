@@ -737,8 +737,8 @@ note's section 4:
    changes nothing measurable without load.
 
 Decided 2026-11-08 (the research note's section 4 has the numbers and the reasons): `kAutoThreadCap` stays 4 (the
-curve measured with the arena on yields 4, by a margin inside the noise of that evening's machine; 3 would cost at
-most 10 %); the arena is adopted together with its shrinkage, which a fifth part of the benchmark measured after
+curve measured with the arena on yields 4, by a margin inside the noise of that evening's machine; 3 would cost up
+to 11 %); the arena is adopted together with its shrinkage, which a fifth part of the benchmark measured after
 the arena alone had failed rule 2's memory condition on the user's voice (386 MB at rest; 178 MB with shrinkage,
 for 4 to 14 % of the arena's speed); thread spinning is turned off beside rule 2, because it leaves the speed
 within noise and saves a quarter to a third of the CPU time; optimization levels 3 and 4 and
