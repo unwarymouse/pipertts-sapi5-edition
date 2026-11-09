@@ -199,12 +199,40 @@ def apply_libpiper_patches():
         run(git + ["--check", patch])   # stops with git's own message when the checkout is not the pinned one
         run(git + [patch])
         print(f"  {patch.name}: applied")
+    verify_libpiper_checkout()
+
+
+def verify_libpiper_checkout():
+    """Exits unless piper1-gpl's working tree is exactly the pinned commit plus patches/libpiper (LICENSES/README.txt
+    and the source zip say the patches are the only change to it). The reverse check above accepts a tree that holds
+    a patch and other edits too, so the tree is compared with what it must be: a temporary index made of HEAD with
+    every patch applied to it, against which `git diff --quiet` sees any other change to a tracked file. Untracked
+    files are not looked at: libpiper's CMake names its sources."""
+    BUILD.mkdir(exist_ok=True)
+    index = BUILD / "piper1-gpl-expected.index"
+    env = dict(os.environ, GIT_INDEX_FILE=str(index))
+    git = ["git", "-C", str(PIPER_SRC)]
+    try:
+        subprocess.check_call(git + ["read-tree", "HEAD"], env=env)
+        for patch in sorted(PATCHES.glob("*.patch")):
+            subprocess.check_call(git + ["apply", "--cached", "--whitespace=nowarn", str(patch)], env=env)
+        same = subprocess.call(git + ["diff", "--quiet"], env=env) == 0
+    finally:
+        index.unlink(missing_ok=True)
+    if not same:
+        sys.exit("third_party/piper1-gpl has changes besides patches/libpiper: see them with "
+                 "`git -C third_party/piper1-gpl status`; to start again from the pinned commit, run "
+                 "`git -C third_party/piper1-gpl checkout -- .` and then `python build.py libpiper`")
 
 
 def copy_libpiper_install(src: Path):
     """third_party/libpiper/{bin,lib,include,espeak-ng-data} from a libpiper `cmake --install` tree. The new tree is
     put together beside the old one and checked first: a bad source leaves the working third_party/libpiper alone."""
     new = THIRD / "libpiper.new"
+    old = THIRD / "libpiper.old"
+    if src.resolve() == new.resolve() or new.resolve() in src.resolve().parents:
+        sys.exit(f"--from {src}: that is the folder this command builds its new tree in (and deletes first); "
+                 "copy the install tree somewhere else and pass that")
     if new.exists():
         shutil.rmtree(new)
     for sub in ("bin", "lib", "include"):
@@ -224,14 +252,25 @@ def copy_libpiper_install(src: Path):
     if not all((new / f).exists() for f in LIBPIPER_FILES):
         shutil.rmtree(new)
         sys.exit(f"{src} is incomplete: it lacks one of {', '.join(LIBPIPER_FILES)}")
-    # The host and the tests use the patch's API (spec 3.4b): an upstream build would not link
-    if "piper_synthesize_cancel" not in (new / "include" / "piper.h").read_text(encoding="utf-8", errors="replace"):
+    # The host and the tests use the patch's API (spec 3.4b): an upstream build would not link. The import library is
+    # checked too, so that a patched header beside an unpatched piper.lib is refused as well.
+    header_ok = "piper_synthesize_cancel" in (new / "include" / "piper.h").read_text(encoding="utf-8", errors="replace")
+    if not header_ok or b"piper_synthesize_cancel" not in (new / "lib" / "piper.lib").read_bytes():
         shutil.rmtree(new)
-        sys.exit(f"{src} holds an unpatched libpiper (its piper.h lacks piper_synthesize_cancel): "
+        sys.exit(f"{src} holds an unpatched libpiper (its piper.h or piper.lib lacks piper_synthesize_cancel): "
                  "build it with `python build.py libpiper`")
+    # Renamed aside first, not deleted in place: a locked file (a running test or host) makes the rename fail before
+    # anything is lost, where rmtree would stop halfway through the working tree.
+    if old.exists():
+        shutil.rmtree(old)
     if LIBPIPER.exists():
-        shutil.rmtree(LIBPIPER)
+        try:
+            LIBPIPER.rename(old)
+        except OSError as e:
+            shutil.rmtree(new)
+            sys.exit(f"third_party/libpiper is in use ({e}); close what uses its files (a test, a host) and run again")
     new.rename(LIBPIPER)
+    shutil.rmtree(old, ignore_errors=True)
     for name in ("piper.dll", "onnxruntime.dll"):
         print(f"  {name} sha256 {sha256(LIBPIPER / 'bin' / name)}")
 

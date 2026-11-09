@@ -15,6 +15,7 @@ tools/innosetup/
 # Compiled third-party runtime (libpiper, onnxruntime, espeak data)
 third_party/libpiper/
 third_party/libpiper.new/
+third_party/libpiper.old/
 third_party/piper1-gpl/
 research/*.log
 dist/stage/

@@ -1,12 +1,16 @@
 // The patched libpiper's own API (spec 3.4b): the session options piper_create_options gained and the cancel call.
 // Usage: libpiper_test --voice <voice.onnx> --espeak-data <dir>
 // A process holds one synthesizer (freeing it ends espeak-ng), so a check that needs another configuration runs in a
-// child process of this same exe: --child length|old-struct [--threads N] prints "samples <n> ms <t> rc <code>".
+// child process of this same exe: --child length|old-struct|options [--threads N] prints
+// "samples <n> ms <t> rc <code> threads <k>", k being the threads in the child's process once the synthesizer exists.
 #include <windows.h>
+#include <tlhelp32.h>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
 #include <string>
 #include <thread>
@@ -65,42 +69,80 @@ static Result synthesize(piper_synthesizer* synth, const char* text) {
     return r;
 }
 
-static piper_synthesizer* create(const std::string& model, const std::string& espeak, int threads, bool old_struct) {
+enum class Config { plain, old_struct, options };
+
+static piper_synthesizer* create(const std::string& model, const std::string& espeak, int threads,
+                                 Config config = Config::plain) {
+    static const char* const kSessionConfig[] = {"session.intra_op.allow_spinning", "0", nullptr};
     piper_create_options o;
     piper_init_create_options(&o);
     o.model_path = model.c_str();
     o.espeak_data_path = espeak.c_str();
     o.intra_op_num_threads = threads;
-    if (old_struct) o.struct_size = offsetof(piper_create_options, intra_op_num_threads);   // what a v1.8.0 caller passes
+    if (config == Config::options) {
+        o.graph_optimization_level = 4;
+        o.enable_cpu_mem_arena = 1;
+        o.session_config = kSessionConfig;
+    } else if (config == Config::old_struct) {
+        // What a v1.8.0 caller passes: its struct ends before the new fields, which hold whatever lies beyond it. A
+        // library that read them anyway would start more threads, or crash on this session_config.
+        o.session_config = reinterpret_cast<const char* const*>(static_cast<uintptr_t>(1));
+        o.struct_size = offsetof(piper_create_options, intra_op_num_threads);
+    }
     try { return piper_create_with_options(&o); } catch (...) { return nullptr; }
 }
 
+// The threads of this process (ONNX Runtime starts one pool thread per intra-op thread beyond the caller's).
+static int thread_count() {
+    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return -1;
+    int n = 0;
+    THREADENTRY32 e{};
+    e.dwSize = sizeof e;
+    for (BOOL more = Thread32First(snap, &e); more; more = Thread32Next(snap, &e))
+        if (e.th32OwnerProcessID == GetCurrentProcessId()) ++n;
+    CloseHandle(snap);
+    return n;
+}
+
 static int child(const std::wstring& what, const std::string& model, const std::string& espeak, int threads) {
-    piper_synthesizer* synth = create(model, espeak, threads, what == L"old-struct");
+    // A crash (the old-struct check's purpose) must end this process quietly: no dialog may appear on this machine.
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    const Config config = what == L"old-struct" ? Config::old_struct : what == L"options" ? Config::options : Config::plain;
+    piper_synthesizer* synth = create(model, espeak, threads, config);
     if (!synth) { std::printf("create failed\n"); return 2; }
+    const int own_threads = thread_count();
     synthesize(synth, kShort);   // the first run of a session is slower
     const Result r = synthesize(synth, kShort);
-    std::printf("samples %zu ms %.0f rc %d\n", r.samples, r.ms, r.rc);
+    std::printf("samples %zu ms %.0f rc %d threads %d\n", r.samples, r.ms, r.rc, own_threads);
     piper_free(synth);
     return r.rc == PIPER_DONE && r.samples > 0 ? 0 : 1;
 }
 
-// Runs this exe again as a child and returns the sample count it printed (0: it failed).
-static size_t run_child(const std::wstring& exe, const std::wstring& what, int threads, const std::wstring& voice,
-                        const std::wstring& espeak) {
+struct ChildResult { size_t samples = 0; int threads = -1; };   // samples 0: the child failed
+
+// Runs this exe again as a child and returns what it printed.
+static ChildResult run_child(const std::wstring& exe, const std::wstring& what, int threads, const std::wstring& voice,
+                             const std::wstring& espeak) {
     // cmd /c strips one pair of quotes around the whole command: hence the pair around it.
     const std::wstring command = L"\"\"" + exe + L"\" --child " + what + L" --threads " + std::to_wstring(threads) +
                                  L" --voice \"" + voice + L"\" --espeak-data \"" + espeak + L"\"\"";
     FILE* pipe = _wpopen(command.c_str(), L"r");
-    if (!pipe) return 0;
+    if (!pipe) return {};
     char line[256] = "";
-    size_t samples = 0;
+    ChildResult r;
     while (std::fgets(line, sizeof line, pipe)) {
-        std::printf("  child: %s", line);
+        std::printf("  child %ls: %s", what.c_str(), line);
         unsigned long long n = 0;
-        if (sscanf_s(line, "samples %llu", &n) == 1) samples = static_cast<size_t>(n);   // _s: MSVC's C4996
+        if (sscanf_s(line, "samples %llu", &n) == 1) r.samples = static_cast<size_t>(n);   // _s: MSVC's C4996
+        if (const char* t = std::strstr(line, " threads ")) r.threads = std::atoi(t + 9);
     }
-    return _pclose(pipe) == 0 ? samples : 0;
+    const int rc = _pclose(pipe);
+    if (rc != 0) {
+        std::printf("  child %ls exited with %d\n", what.c_str(), rc);
+        r.samples = 0;
+    }
+    return r;
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -110,17 +152,22 @@ int wmain(int argc, wchar_t** argv) {
     const int threads = threads_text.empty() ? 4 : _wtoi(threads_text.c_str());
     if (!what.empty()) return child(what, narrow(voice), narrow(espeak), threads);
 
-    std::printf("1. thread counts and a v1.8.0 caller's struct\n");
-    const size_t one = run_child(argv[0], L"length", 1, voice, espeak);
-    const size_t four = run_child(argv[0], L"length", 4, voice, espeak);
-    const size_t old = run_child(argv[0], L"old-struct", 4, voice, espeak);
-    CHECK(one > 0 && four > 0, "1 thread and 4 threads both synthesize");
-    const size_t diff = one > four ? one - four : four - one;
-    CHECK(one > 0 && diff * 100 <= one, "their audio has the same length within 1 %");
-    CHECK(old > 0, "a struct of v1.8.0's size still creates a synthesizer that speaks");
+    std::printf("1. thread counts, a v1.8.0 caller's struct and the other options\n");
+    const ChildResult one = run_child(argv[0], L"length", 1, voice, espeak);
+    const ChildResult four = run_child(argv[0], L"length", 4, voice, espeak);
+    const ChildResult old = run_child(argv[0], L"old-struct", 4, voice, espeak);
+    const ChildResult options = run_child(argv[0], L"options", 4, voice, espeak);
+    CHECK(one.samples > 0 && four.samples > 0, "1 thread and 4 threads both synthesize");
+    const size_t diff = one.samples > four.samples ? one.samples - four.samples : four.samples - one.samples;
+    CHECK(one.samples > 0 && diff * 100 <= one.samples, "their audio has the same length within 1 %");
+    CHECK(one.threads > 0 && four.threads == one.threads + 3, "4 intra-op threads start exactly 3 more threads than 1");
+    CHECK(old.samples > 0, "a struct of v1.8.0's size (new fields 4 threads and a bad pointer beyond it) speaks");
+    CHECK(old.samples > 0 && old.threads == one.threads, "and its fields beyond struct_size are not read (1 thread's count)");
+    std::printf("  options (level 4, memory arena, allow_spinning 0): %zu samples\n", options.samples);
+    CHECK(options.samples > 0, "graph_optimization_level, enable_cpu_mem_arena and session_config: it speaks");
 
     std::printf("2. this process: 4 threads\n");
-    piper_synthesizer* synth = create(narrow(voice), narrow(espeak), 4, false);
+    piper_synthesizer* synth = create(narrow(voice), narrow(espeak), 4);
     CHECK(synth != nullptr, "piper_create_with_options with intra_op_num_threads = 4");
     if (!synth) { std::printf("LIBPIPER TEST FAIL (%d)\n", g_failures); return 1; }
     const Result first = synthesize(synth, kShort);
@@ -157,15 +204,19 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(after.rc == PIPER_DONE && after.samples == first.samples, "after piper_synthesize_reset_cancel the same sentence gives the same audio length");
 
     std::printf("5. five more cancels in a row leave the synthesizer usable\n");
-    bool all_cancelled = true;
-    for (int i = 0; i < 5 && full.ms >= 150.0; ++i) {
-        piper_synthesize_reset_cancel(synth);
-        std::thread canceller([&] { Sleep(20 + 15 * i); piper_synthesize_cancel(synth); });
-        const Result cut = synthesize(synth, kLong);
-        canceller.join();
-        all_cancelled = all_cancelled && cut.rc == PIPER_CANCELLED;
+    if (full.ms < 150.0) {
+        std::printf("  this machine renders it in under 150 ms: the five cancels are skipped\n");
+    } else {
+        bool all_cancelled = true;
+        for (int i = 0; i < 5; ++i) {
+            piper_synthesize_reset_cancel(synth);
+            std::thread canceller([&] { Sleep(20 + 15 * i); piper_synthesize_cancel(synth); });
+            const Result cut = synthesize(synth, kLong);
+            canceller.join();
+            all_cancelled = all_cancelled && cut.rc == PIPER_CANCELLED;
+        }
+        CHECK(all_cancelled, "each one returned PIPER_CANCELLED");
     }
-    CHECK(all_cancelled, "each one returned PIPER_CANCELLED");
     piper_synthesize_reset_cancel(synth);
     const Result last = synthesize(synth, kShort);
     CHECK(last.rc == PIPER_DONE && last.samples == first.samples, "and the short sentence still gives the same audio length");

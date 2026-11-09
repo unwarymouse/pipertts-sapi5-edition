@@ -1,5 +1,5 @@
 diff --git a/libpiper/include/piper.h b/libpiper/include/piper.h
-index 398b2da..6dea8f7 100644
+index 398b2da..07cfcd8 100644
 --- a/libpiper/include/piper.h
 +++ b/libpiper/include/piper.h
 @@ -39,6 +39,8 @@ extern "C" {
@@ -56,7 +56,7 @@ index 398b2da..6dea8f7 100644
    }
  }
  
-@@ -324,6 +357,27 @@ int piper_synthesize_start(piper_synthesizer *synth, const char *text,
+@@ -324,6 +357,32 @@ int piper_synthesize_start(piper_synthesizer *synth, const char *text,
  EXPORT_SYMBOL
  int piper_synthesize_next(piper_synthesizer *synth, piper_audio_chunk *chunk);
  
@@ -66,7 +66,9 @@ index 398b2da..6dea8f7 100644
 + * Added by the Piper TTS SAPI 5 edition. May be called from any thread while another thread
 + * is inside piper_synthesize_next. That call, or the next one, returns PIPER_CANCELLED and
 + * the rest of the text is dropped. The request stays in effect until
-+ * piper_synthesize_reset_cancel; piper_synthesize_start does not clear it.
++ * piper_synthesize_reset_cancel; piper_synthesize_start does not clear it. Cancel and reset
++ * may be called from different threads and always leave the request either fully set or
++ * fully cleared.
 + *
 + * \param synth Piper synthesizer.
 + */
@@ -75,6 +77,9 @@ index 398b2da..6dea8f7 100644
 +
 +/**
 + * \brief Clear a cancel request, so the next synthesis runs.
++ *
++ * May be called from a different thread than piper_synthesize_cancel: the two always leave
++ * the request either fully set or fully cleared.
 + *
 + * \param synth Piper synthesizer.
 + */
@@ -85,10 +90,10 @@ index 398b2da..6dea8f7 100644
   * \return piper version
   */
 diff --git a/libpiper/include/piper_impl.hpp b/libpiper/include/piper_impl.hpp
-index f02eec0..46ecea5 100644
+index f02eec0..5b9b91d 100644
 --- a/libpiper/include/piper_impl.hpp
 +++ b/libpiper/include/piper_impl.hpp
-@@ -5,6 +5,7 @@
+@@ -5,9 +5,11 @@
  #include "json.hpp"
  #include "uni_algo.h"
  
@@ -96,7 +101,11 @@ index f02eec0..46ecea5 100644
  #include <cstdint>
  #include <map>
  #include <memory>
-@@ -87,6 +88,10 @@ struct piper_synthesizer {
++#include <mutex>
+ #include <optional>
+ #include <queue>
+ #include <string>
+@@ -87,6 +89,13 @@ struct piper_synthesizer {
    Ort::AllocatorWithDefaultOptions session_allocator;
    Ort::SessionOptions session_options;
    Ort::Env session_env;
@@ -104,11 +113,14 @@ index f02eec0..46ecea5 100644
 +  // piper_synthesize_cancel can end one from another thread
 +  Ort::RunOptions run_options;
 +  std::atomic<bool> cancel_requested{false};
++  // Held by cancel and reset around their two flags, so that a cancel racing a reset leaves
++  // both set or both clear; piper_synthesize_next reads the atomic without it
++  std::mutex cancel_mutex;
  
    // g2pw dict dir - for pinyin (zh-CN) - monophonic fallback only (Phase 1)
    // Full BERT disambiguation deferred; see PR 271 review
 diff --git a/libpiper/src/piper.cpp b/libpiper/src/piper.cpp
-index 56b61b0..83241a4 100644
+index 56b61b0..15f47a5 100644
 --- a/libpiper/src/piper.cpp
 +++ b/libpiper/src/piper.cpp
 @@ -4,6 +4,7 @@
@@ -229,7 +241,7 @@ index 56b61b0..83241a4 100644
  
    if ((output_tensors.empty()) || (!output_tensors.front().IsTensor())) {
      return PIPER_ERR_GENERIC;
-@@ -742,4 +807,20 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
+@@ -742,4 +807,22 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
    return chunk->is_last ? PIPER_DONE : PIPER_OK;
  }
  
@@ -237,6 +249,7 @@ index 56b61b0..83241a4 100644
 +  if (synth == nullptr) {
 +    return;
 +  }
++  std::lock_guard<std::mutex> lock(synth->cancel_mutex);
 +  synth->cancel_requested.store(true);
 +  synth->run_options.SetTerminate();
 +}
@@ -245,6 +258,7 @@ index 56b61b0..83241a4 100644
 +  if (synth == nullptr) {
 +    return;
 +  }
++  std::lock_guard<std::mutex> lock(synth->cancel_mutex);
 +  synth->run_options.UnsetTerminate();
 +  synth->cancel_requested.store(false);
 +}
