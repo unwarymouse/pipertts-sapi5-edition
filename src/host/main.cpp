@@ -228,12 +228,20 @@ void shutdown_one(const std::wstring& pipe_name) {
 int serve_voice(const Args& a) {
     Logger& log = global_log();
     log.open(join_path(join_path(local_app_data_dir(), L"Piper TTS\\logs"), L"host-" + sanitize_voice_id(a.voice) + L".log"));
+    // The threads first: the priority depends on them.
+    const int cores = performance_core_count(), logical = logical_processor_count();
+    const SynthThreads threads = choose_synth_threads(a.threads, load_user_settings().threads, cores, logical);
     // Speech is what the user waits on: under load (a build, a game) above-normal priority keeps it from queueing
-    // behind normal work (research note 2026-11-08, section 4); idle, it changes nothing.
-    bool above_normal = false;
-    if (kHostAboveNormalPriority) {
-        above_normal = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) != FALSE;
-        if (!above_normal) log.log("cannot raise the host's priority to above normal (error %lu)", GetLastError());
+    // behind normal work (research note 2026-11-08, section 4); idle, it changes nothing. Not when the threads fill
+    // every logical processor: above the screen reader's priority they would let nothing else run during an inference.
+    HostPriority priority = HostPriority::normal_every_processor;
+    DWORD raise_error = 0;
+    if (host_runs_above_normal(threads.count, logical)) {
+        priority = HostPriority::above_normal;
+        if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS)) {
+            raise_error = GetLastError();
+            priority = HostPriority::normal_not_raised;
+        }
     }
     host::ServerOptions opts{a.pipe.empty() ? pipe_name_for_voice(a.voice) : a.pipe, a.idle_seconds};
     if (opts.pipe_name.empty()) {   // pipe_name_for_voice: the process token's user SID could not be read
@@ -251,11 +259,10 @@ int serve_voice(const Args& a) {
     }
     log.log("host %s serving voice %ls on %ls (idle exit after %d s)", PIPER_SAPI_VERSION_STRING, a.voice.c_str(),
             opts.pipe_name.c_str(), a.idle_seconds);
-    const int cores = performance_core_count();
-    const SynthThreads threads = choose_synth_threads(a.threads, load_user_settings().threads, cores);
-    log.log("synthesis threads: %d (%s; %d performance cores)", threads.count, threads.source, cores);
+    log.log("synthesis threads: %d (%s; %d performance cores, %d logical processors)", threads.count, threads.source,
+            cores, logical);
     const SynthTuning tuning = synth_tuning(threads.count);
-    log.log("%s", describe_session(tuning, above_normal).c_str());
+    log.log("%s", describe_session(tuning, priority, raise_error).c_str());
     std::atomic<bool> load_ok{false}, run_finished{false};
     std::thread loader([&] {
         const ULONGLONG t0 = GetTickCount64();
@@ -265,6 +272,9 @@ int serve_voice(const Args& a) {
         if (ok) {
             log.log("voice %ls loaded in %llu ms (%d Hz, %d speakers, piper %s)", a.voice.c_str(), GetTickCount64() - t0,
                     synth.config().sample_rate, synth.config().num_speakers, synth.piper_version().c_str());
+            if (!synth.cancel_supported())
+                log.log("this piper.dll has no piper_synthesize_cancel (an older build beside this host): a cancelled "
+                        "sentence runs to its end, as before 1.5");
         } else {
             log.log("voice %ls failed to load: %s", a.voice.c_str(), load_error.c_str());
         }

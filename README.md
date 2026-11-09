@@ -344,7 +344,7 @@ From the repository root, in this order (the elevated steps need a command promp
 1. `python build.py fetch`: the pinned inputs (ONNX Runtime 1.22.0, piper1-gpl v1.8.0, doctest, Inno
    Setup 6.7.3 unpacked portably into `tools\innosetup`, the included voice's files), checked against their
    SHA-256.
-2. `python build.py libpiper`: first applies `patches\libpiper` to piper1-gpl v1.8.0 (session options and a
+2. `python build.py libpiper`: first applies `patches\libpiper` to piper1-gpl v1.8.0 (session and run options and a
    call that cancels a running synthesis), then builds libpiper from it and ONNX Runtime 1.22.0 into
    `third_party\libpiper`. It also clones eSpeak NG, so it needs the network. `--from <dir>` copies an
    existing libpiper install tree instead; it must be a patched build's (one whose `piper.h` has

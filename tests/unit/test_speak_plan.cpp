@@ -390,3 +390,80 @@ TEST_CASE("build_steps: bookmarks around the early cut") {
     REQUIRE(steps[1].bookmarks.size() == 1);
     CHECK(steps[1].bookmarks[0].name == L"b"); CHECK(steps[1].bookmarks[0].char_offset == steps[1].text.size());
 }
+
+TEST_CASE("build_steps: the early cut of a Speak whose only piece it is") {
+    // 70 characters, cut after "finished," (31): the first part has no pause after it, the second ends the Speak.
+    const auto steps = build_steps({text_item(L"When the download has finished, open the folder and run the installer.", 100)}, 200, 60, 20);
+    REQUIRE(steps.size() == 2);
+    CHECK(steps[0].text == L"When the download has finished,");
+    CHECK(steps[0].src_offset == 100); CHECK(steps[0].src_length == 31);
+    CHECK_FALSE(steps[0].sentence_end); CHECK_FALSE(steps[0].last_in_plan);
+    CHECK(steps[1].text == L"open the folder and run the installer.");
+    CHECK(steps[1].src_offset == 132); CHECK(steps[1].src_length == 38);
+    CHECK(steps[1].sentence_end); CHECK(steps[1].last_in_plan);
+}
+
+TEST_CASE("build_steps: a first sentence over 200 is cut by the splitter, then its first part early") {
+    // 206 of weight: the splitter cuts after "installer," (70), within the budget; that part (70 > 60) is cut early
+    // after "finished," (31). Neither of the first two ends the sentence: no pause inside it.
+    const std::wstring text = L"When the download has finished, open the folder and run the installer, then wait for the window "
+                              L"that asks where the voice should go and choose the folder you want before you press the "
+                              L"button that says next.";
+    const auto steps = build_steps({text_item(text.c_str(), 0)}, 200, 60, 20);
+    REQUIRE(steps.size() == 3);
+    CHECK(steps[0].text == L"When the download has finished,");
+    CHECK(steps[0].src_offset == 0); CHECK(steps[0].src_length == 31);
+    CHECK_FALSE(steps[0].sentence_end); CHECK_FALSE(steps[0].last_in_plan);
+    CHECK(steps[1].text == L"open the folder and run the installer,");
+    CHECK(steps[1].src_offset == 32); CHECK(steps[1].src_length == 38);
+    CHECK_FALSE(steps[1].sentence_end); CHECK_FALSE(steps[1].last_in_plan);
+    CHECK(steps[2].src_offset == 71); CHECK(steps[2].src_length == 135);
+    CHECK(steps[2].text.starts_with(L"then wait")); CHECK(steps[2].text.ends_with(L"says next."));
+    CHECK(steps[2].sentence_end); CHECK(steps[2].last_in_plan);
+}
+
+// Pieces for plan_sentence_skip: sentence_end, and whether the piece is passed over already (skipped or silent).
+static SkipPiece sp(bool sentence_end, bool passed_over = false) { return {sentence_end, passed_over}; }
+
+TEST_CASE("plan_sentence_skip: a sentence is its pieces up to the one that ends it") {
+    // A1 (the early cut's first part), A2, B, C
+    const std::vector<SkipPiece> p = {sp(false), sp(true), sp(true), sp(true)};
+    const SkipPlan during_a1 = plan_sentence_skip(p, 1, true, 1);           // the rest of A goes with A1
+    CHECK(during_a1.drop == std::vector<size_t>{1}); CHECK(during_a1.skipped == 1);
+    const SkipPlan two_during_a1 = plan_sentence_skip(p, 1, true, 2);
+    CHECK(two_during_a1.drop == std::vector<size_t>{1, 2}); CHECK(two_during_a1.skipped == 2);
+    const SkipPlan during_a2 = plan_sentence_skip(p, 2, true, 1);           // as before 1.5: resume at B
+    CHECK(during_a2.drop.empty()); CHECK(during_a2.skipped == 1);
+    const SkipPlan three_during_b = plan_sentence_skip(p, 3, true, 3);      // the text runs out: 2
+    CHECK(three_during_b.drop == std::vector<size_t>{3}); CHECK(three_during_b.skipped == 2);
+    const SkipPlan before_any = plan_sentence_skip(p, 0, false, 1);         // a silence before the first piece
+    CHECK(before_any.drop == std::vector<size_t>{0, 1}); CHECK(before_any.skipped == 1);
+    const SkipPlan at_end = plan_sentence_skip(p, 4, false, 2);             // after the last piece
+    CHECK(at_end.drop.empty()); CHECK(at_end.skipped == 0);
+    const SkipPlan pieces_uncut = plan_sentence_skip({sp(true), sp(true), sp(true)}, 1, true, 2);   // one piece each
+    CHECK(pieces_uncut.drop == std::vector<size_t>{1}); CHECK(pieces_uncut.skipped == 2);
+}
+
+TEST_CASE("plan_sentence_skip: spell-out, silent and skipped pieces") {
+    // X, a spell-out S (never a sentence end), B, C: S goes with the sentence after it
+    const std::vector<SkipPiece> p = {sp(true), sp(false), sp(true), sp(true)};
+    const SkipPlan one = plan_sentence_skip(p, 1, true, 1);
+    CHECK(one.drop.empty()); CHECK(one.skipped == 1);
+    const SkipPlan two = plan_sentence_skip(p, 1, true, 2);
+    CHECK(two.drop == std::vector<size_t>{1, 2}); CHECK(two.skipped == 2);
+    const SkipPlan during_s = plan_sentence_skip(p, 2, true, 1);            // B goes with S
+    CHECK(during_s.drop == std::vector<size_t>{2}); CHECK(during_s.skipped == 1);
+    // A silent piece never counts on its own, but its sentence end closes the sentence it ends.
+    const std::vector<SkipPiece> q = {sp(true), sp(false), sp(true, true), sp(true)};
+    const SkipPlan closes = plan_sentence_skip(q, 1, true, 2);
+    CHECK(closes.drop == std::vector<size_t>{1}); CHECK(closes.skipped == 2);   // B1 and the silent B2: one sentence
+    const std::vector<SkipPiece> r = {sp(true), sp(true, true), sp(true)};
+    const SkipPlan alone = plan_sentence_skip(r, 1, true, 2);               // a sentence of a silent piece alone: no count
+    CHECK(alone.drop == std::vector<size_t>{2}); CHECK(alone.skipped == 2);
+    // A piece an earlier skip dropped is passed over: it goes with its sentence but is not dropped again.
+    const std::vector<SkipPiece> s = {sp(false), sp(true, true), sp(true), sp(true)};
+    const SkipPlan after_earlier = plan_sentence_skip(s, 1, true, 1);
+    CHECK(after_earlier.drop.empty()); CHECK(after_earlier.skipped == 1);   // resumes at the third piece
+    const SkipPlan two_after = plan_sentence_skip(s, 1, true, 2);
+    CHECK(two_after.drop == std::vector<size_t>{2}); CHECK(two_after.skipped == 2);
+}

@@ -17,8 +17,27 @@ struct SynthThreads {
 };
 
 // The first that applies: command_line (--threads N; 0 = not given), setting (HKCU Threads; 0 = automatic), then
-// performance_cores, at most kAutoThreadCap. A value outside 1..kMaxSynthThreads counts as not given. At least 1.
-SynthThreads choose_synth_threads(int command_line, int setting, int performance_cores);
+// automatic. A value outside 1..kMaxSynthThreads counts as not given; an explicit count is taken as given. Automatic is
+// performance_cores, at most kAutoThreadCap and at most one less than logical_processors, at least 1: the host never
+// takes every logical processor on its own, since the screen reader and the speaking program need one while it
+// synthesizes (on 4 cores without two threads each, 4 threads would leave them none). A logical_processors below 1
+// (unknown) counts as performance_cores.
+SynthThreads choose_synth_threads(int command_line, int setting, int performance_cores, int logical_processors);
+
+// The logical processors Windows runs this process on, in every processor group (GetActiveProcessorCount). At least 1.
+int logical_processor_count();
+
+// Whether the host raises its priority to above normal: kHostAboveNormalPriority, and only when `threads` leave at
+// least one of the logical processors free. Threads that fill every logical processor at a priority above the screen
+// reader's would let nothing else run for the length of an inference, the thread that polls for an abort included.
+bool host_runs_above_normal(int threads, int logical_processors);
+
+// What became of the host's priority, for its log line.
+enum class HostPriority {
+    above_normal,             // raised
+    normal_every_processor,   // left normal: the synthesis threads use every logical processor
+    normal_not_raised,        // left normal: SetPriorityClass failed
+};
 
 // How many of the cores (one efficiency class per core) belong to the highest class: all of them on a CPU whose
 // cores are alike, the performance cores on a hybrid one. At least 1.
@@ -40,8 +59,9 @@ struct SynthTuning {
 SynthTuning synth_tuning(int threads);
 
 // The host's log line on what it set up, read from `tuning` and the priority it got, never fixed text:
-// "session: memory arena on|off, shrinks after each run|keeps its memory, thread spinning off|on; priority above
-// normal|normal". The host test reads it: the working set alone cannot tell an arena that is off.
-std::string describe_session(const SynthTuning& tuning, bool above_normal_priority);
+// "session: memory arena on|off, shrinks after each run|keeps its memory, thread spinning off|on; priority " then
+// "above normal", "normal (the synthesis threads use every logical processor)" or "normal (it could not be raised:
+// error <raise_error>)". The host test reads it: the working set alone cannot tell an arena that is off.
+std::string describe_session(const SynthTuning& tuning, HostPriority priority, unsigned long raise_error = 0);
 
 } // namespace piper_sapi

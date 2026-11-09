@@ -37,7 +37,8 @@ class HostClient {
 public:
     enum class ConnectResult { Ok, Aborted, Timeout, HostFailed };
     // Connects to the voice's pipe, starting PiperSapiHost.exe when nothing listens, then performs the
-    // HELLO handshake. should_abort is polled every 10 ms. HostFailed carries the host's message in `error`. The
+    // HELLO handshake. The reads (the HELLO_OK) poll should_abort every 10 ms; connect itself checks it between steps of
+    // 50 ms while the host starts or the pipe is busy. HostFailed carries the host's message in `error`. The
     // process at the other end must run where.host_exe (is_image_of); anything else gets no HELLO and the connect fails
     // with "another program answered on the voice pipe (process <id>, <image>)". The pipe is opened for identification
     // only (SECURITY_SQOS_PRESENT). Without this process's user SID there is no pipe name: HostFailed, "cannot determine

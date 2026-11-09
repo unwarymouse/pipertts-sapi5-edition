@@ -71,9 +71,11 @@ Source: "{#StageDir}\bin\x64\PiperSapi.dll"; DestDir: "{app}\bin\x64"; Flags: ig
 Source: "{#StageDir}\bin\x86\PiperSapi.dll"; DestDir: "{app}\bin\x86"; Flags: ignoreversion regserver 32bit restartreplace uninsrestartdelete
 ; The host's files: a host that a SAPI program starts again between the shutdown in CurStepChanged and the copy (or
 ; the uninstaller's delete) holds them, so they too are replaced or deleted at the next restart instead of failing.
+; piper.dll before PiperSapiHost.exe: an old host runs with either piper.dll, a new host needs the new one (it cancels
+; through it). A screen reader starts a host again within seconds of a shutdown, so a host may start between two copies.
+Source: "{#StageDir}\bin\piper.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\bin\PiperSapiHost.exe"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\bin\PiperVoiceSettings.exe"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "{#StageDir}\bin\piper.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\bin\onnxruntime.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\bin\onnxruntime_providers_shared.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\bin\msvcp140.dll"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete

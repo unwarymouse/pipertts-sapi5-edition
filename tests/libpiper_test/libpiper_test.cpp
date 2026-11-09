@@ -2,7 +2,9 @@
 // Usage: libpiper_test --voice <voice.onnx> --espeak-data <dir>
 // A process holds one synthesizer (freeing it ends espeak-ng), so a check that needs another configuration runs in a
 // child process of this same exe: --child length|old-struct|options [--threads N] prints
-// "samples <n> ms <t> rc <code> threads <k>", k being the threads in the child's process once the synthesizer exists.
+// "samples <n> ms <t> rc <code> threads <before> <after>", the threads in the child's process just before and just after
+// piper_create_with_options: the parent compares what each child gained, not totals that other threads of the process
+// (the loader's, the runtime's) could change.
 #include <windows.h>
 #include <tlhelp32.h>
 #include <atomic>
@@ -112,17 +114,18 @@ static int child(const std::wstring& what, const std::string& model, const std::
     // A crash (the old-struct check's purpose) must end this process quietly: no dialog may appear on this machine.
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     const Config config = what == L"old-struct" ? Config::old_struct : what == L"options" ? Config::options : Config::plain;
+    const int threads_before = thread_count();
     piper_synthesizer* synth = create(model, espeak, threads, config);
+    const int threads_after = thread_count();
     if (!synth) { std::printf("create failed\n"); return 2; }
-    const int own_threads = thread_count();
     synthesize(synth, kShort);   // the first run of a session is slower
     const Result r = synthesize(synth, kShort);
-    std::printf("samples %zu ms %.0f rc %d threads %d\n", r.samples, r.ms, r.rc, own_threads);
+    std::printf("samples %zu ms %.0f rc %d threads %d %d\n", r.samples, r.ms, r.rc, threads_before, threads_after);
     piper_free(synth);
     return r.rc == PIPER_DONE && r.samples > 0 ? 0 : 1;
 }
 
-struct ChildResult { size_t samples = 0; int threads = -1; };   // samples 0: the child failed
+struct ChildResult { size_t samples = 0; int gained = -1; };   // samples 0: the child failed; gained: threads the create started
 
 // Runs this exe again as a child and returns what it printed.
 static ChildResult run_child(const std::wstring& exe, const std::wstring& what, int threads, const std::wstring& voice,
@@ -138,7 +141,9 @@ static ChildResult run_child(const std::wstring& exe, const std::wstring& what, 
         std::printf("  child %ls: %s", what.c_str(), line);
         unsigned long long n = 0;
         if (sscanf_s(line, "samples %llu", &n) == 1) r.samples = static_cast<size_t>(n);   // _s: MSVC's C4996
-        if (const char* t = std::strstr(line, " threads ")) r.threads = std::atoi(t + 9);
+        int before = 0, after = 0;
+        if (const char* t = std::strstr(line, " threads "); t && sscanf_s(t, " threads %d %d", &before, &after) == 2 && before > 0)
+            r.gained = after - before;
     }
     const int rc = _pclose(pipe);
     if (rc != 0) {
@@ -163,9 +168,10 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(one.samples > 0 && four.samples > 0, "1 thread and 4 threads both synthesize");
     const size_t diff = one.samples > four.samples ? one.samples - four.samples : four.samples - one.samples;
     CHECK(one.samples > 0 && diff * 100 <= one.samples, "their audio has the same length within 1 %");
-    CHECK(one.threads > 0 && four.threads == one.threads + 3, "4 intra-op threads start exactly 3 more threads than 1");
+    std::printf("  threads the create started: 1 thread %d, 4 threads %d, a v1.8.0 caller's struct %d\n", one.gained, four.gained, old.gained);
+    CHECK(one.gained >= 0 && four.gained == one.gained + 3, "4 intra-op threads start exactly 3 more threads than 1");
     CHECK(old.samples > 0, "a struct of v1.8.0's size (new fields 4 threads and a bad pointer beyond it) speaks");
-    CHECK(old.samples > 0 && old.threads == one.threads, "and its fields beyond struct_size are not read (1 thread's count)");
+    CHECK(old.samples > 0 && one.gained >= 0 && old.gained == one.gained, "and its fields beyond struct_size are not read (1 thread's count)");
     std::printf("  options (level 4, memory arena, allow_spinning 0, arena shrinkage): %zu samples\n", options.samples);
     CHECK(options.samples > 0, "graph_optimization_level, enable_cpu_mem_arena, session_config and run_config: it speaks");
 

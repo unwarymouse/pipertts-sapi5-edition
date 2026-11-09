@@ -45,6 +45,9 @@ def main():
             m = HOST.match(line)
             if m:
                 events.append((m.group(1), int(m.group(2)), line.rstrip()[24:150]))
+    if not reqs:
+        print(f"{path}: no request lines (nothing was synthesized while this log was kept)")
+        return
     print(f"{path}: {len(reqs)} requests, {reqs[0]['end']} .. {reqs[-1]['end']}")
     by_day = defaultdict(list)
     for r in reqs:

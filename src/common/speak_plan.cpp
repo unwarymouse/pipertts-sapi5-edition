@@ -256,6 +256,30 @@ std::vector<SpeakStep> build_steps(const std::vector<PlanItem>& plan, size_t max
     return builder.finish();
 }
 
+SkipPlan plan_sentence_skip(const std::vector<SkipPiece>& pieces, size_t first, bool current, long count) {
+    SkipPlan plan;
+    size_t i = first;
+    // Drops the pieces of one sentence from i on, up to and including its sentence end; true when one was not passed
+    // over already (the sentence counts).
+    const auto drop_sentence = [&] {
+        bool any = false;
+        while (i < pieces.size()) {
+            const SkipPiece& p = pieces[i];
+            if (!p.passed_over) { plan.drop.push_back(i); any = true; }
+            ++i;
+            if (p.sentence_end) break;
+        }
+        return any;
+    };
+    if (current) {
+        plan.skipped = 1;
+        if (first > 0 && first - 1 < pieces.size() && !pieces[first - 1].sentence_end) drop_sentence();   // the rest of it
+    }
+    while (i < pieces.size() && plan.skipped < count)
+        if (drop_sentence()) ++plan.skipped;
+    return plan;
+}
+
 namespace {
 // `step` starts exactly where `before`, the step before it, ended: both pieces of one run (no spell-out between, the
 // same rate and volume) and its first character right after the other's last. True for a hard cut of the splitter

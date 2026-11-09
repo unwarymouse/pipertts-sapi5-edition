@@ -240,6 +240,24 @@ TEST_CASE("early_cut: after the first clause of a long first piece") {
     CHECK(early_cut(t, 50, 21) == 0);
 }
 
+TEST_CASE("early_cut: a digit (6) and a surrogate pair (8) count their weight at min_side") {
+    const std::wstring digit_left = L"Room 12 is ready, and the rest of this sentence goes on.";   // "Room 12 is ready," weighs 27
+    CHECK(early_cut(digit_left, 60, 27) == 17);
+    CHECK(early_cut(digit_left, 60, 28) == 0);
+    const std::wstring digit_right = L"The first part of this sentence is long, room 12 is ready.";   // the rest weighs 27
+    CHECK(early_cut(digit_right, 60, 27) == 40);
+    CHECK(early_cut(digit_right, 60, 28) == 0);
+    std::wstring emoji = L"x";                       // U+1F600 as its surrogate pair, built so the source stays ASCII
+    emoji[0] = static_cast<wchar_t>(0xD83D); emoji += static_cast<wchar_t>(0xDE00);
+    const std::wstring pair_left = L"I am happy " + emoji + L", and the rest of this sentence goes on for a while.";
+    CHECK(early_cut(pair_left, 60, 20) == 14);      // "I am happy " 11, the pair 8 (its low half 0), the comma 1
+    CHECK(early_cut(pair_left, 60, 21) == 0);
+    const std::wstring pair_right = L"The first part of this sentence is long, I am happy " + emoji + L".";   // the rest: 20
+    CHECK(text_weight(pair_right) == 61);
+    CHECK(early_cut(pair_right, 60, 20) == 40);
+    CHECK(early_cut(pair_right, 60, 21) == 0);
+}
+
 TEST_CASE("early_cut: which marks count") {
     // The first comma comes too early, the second one is the cut.
     const std::wstring two = L"Well, when the download has finished, open the folder and run the installer now.";

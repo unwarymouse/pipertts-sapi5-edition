@@ -4,11 +4,20 @@
 
 namespace piper_sapi {
 
-SynthThreads choose_synth_threads(int command_line, int setting, int performance_cores) {
+SynthThreads choose_synth_threads(int command_line, int setting, int performance_cores, int logical_processors) {
     const auto given = [](int n) { return n >= 1 && n <= kMaxSynthThreads; };
     if (given(command_line)) return {command_line, "--threads"};
     if (given(setting)) return {setting, "Threads setting"};
-    return {std::clamp(performance_cores, 1, kAutoThreadCap), "automatic"};
+    const int logical = logical_processors >= 1 ? logical_processors : performance_cores;
+    return {std::max(1, std::min({performance_cores, kAutoThreadCap, logical - 1})), "automatic"};
+}
+
+int logical_processor_count() {
+    return std::max(1, static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)));
+}
+
+bool host_runs_above_normal(int threads, int logical_processors) {
+    return kHostAboveNormalPriority && threads < logical_processors;
 }
 
 int count_performance_cores(const std::vector<int>& efficiency_classes) {
@@ -44,7 +53,7 @@ SynthTuning synth_tuning(int threads) {
     return t;
 }
 
-std::string describe_session(const SynthTuning& tuning, bool above_normal_priority) {
+std::string describe_session(const SynthTuning& tuning, HostPriority priority, unsigned long raise_error) {
     const auto holds = [](const std::vector<std::pair<std::string, std::string>>& entries, const char* key, const char* value) {
         return std::find(entries.begin(), entries.end(), std::pair<std::string, std::string>(key, value)) != entries.end();
     };
@@ -52,7 +61,10 @@ std::string describe_session(const SynthTuning& tuning, bool above_normal_priori
     const bool spinning_off = holds(tuning.session_config, "session.intra_op.allow_spinning", "0");
     return std::string("session: memory arena ") + (tuning.cpu_mem_arena ? "on" : "off") + ", " +
            (shrinks ? "shrinks after each run" : "keeps its memory") + ", thread spinning " + (spinning_off ? "off" : "on") +
-           "; priority " + (above_normal_priority ? "above normal" : "normal");
+           "; priority " +
+           (priority == HostPriority::above_normal              ? std::string("above normal")
+            : priority == HostPriority::normal_every_processor ? std::string("normal (the synthesis threads use every logical processor)")
+                                                                : "normal (it could not be raised: error " + std::to_string(raise_error) + ")");
 }
 
 } // namespace piper_sapi

@@ -17,16 +17,22 @@ constexpr const wchar_t* kEspeakCoreFiles[] = {L"phontab", L"phonindex", L"phond
 // piper.dll is delay-loaded (src/host/CMakeLists.txt) and loaded here, before any libpiper call, from beside the
 // exe: a missing piper.dll or onnxruntime.dll becomes a load error the client hears about, not the loader's modal
 // dialog and a host that never exits. The module is never freed; the delay-load thunks resolve into it.
-bool load_piper_dll(std::string& error) {
+HMODULE load_piper_dll(std::string& error) {
     static HMODULE module = nullptr;
-    if (module) return true;
+    if (module) return module;
     module = LoadLibraryExW(L"piper.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (module) return true;
+    if (module) return module;
     const DWORD code = GetLastError();
     error = "piper.dll, onnxruntime.dll or one of the Visual C++ runtime DLLs they need (msvcp140.dll, msvcp140_1.dll, "
             "vcruntime140.dll, vcruntime140_1.dll) is missing beside PiperSapiHost.exe or cannot be loaded (error " +
             std::to_string(code) + "); running Setup again repairs them";
-    return false;
+    return nullptr;
+}
+
+// A function of piper.dll by name, or nullptr when this build of it has none.
+template <typename Fn>
+Fn find_export(HMODULE module, const char* name) {
+    return reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(module, name)));
 }
 
 // A request value clamped to [lo, hi]; NaN, which std::clamp lets through, gives the voice's default.
@@ -43,7 +49,8 @@ PiperSynth::~PiperSynth() {
 bool PiperSynth::load(const std::wstring& model_path, const std::wstring& config_path, const std::wstring& espeak_data_dir,
                       const SynthTuning& tuning, std::string& error) {
     if (synth_) { error = "a voice is already loaded"; return false; }
-    if (!load_piper_dll(error)) return false;
+    const HMODULE module = load_piper_dll(error);
+    if (!module) return false;
     if (!file_exists(model_path)) { error = "voice model not found: " + to_utf8(model_path); return false; }
     if (!file_exists(config_path)) { error = "voice config not found: " + to_utf8(config_path); return false; }
     for (const wchar_t* name : kEspeakCoreFiles) {
@@ -89,17 +96,24 @@ bool PiperSynth::load(const std::wstring& model_path, const std::wstring& config
         return false;
     }
     if (!synth) { error = "piper_create failed"; return false; }
+    // The cancel calls came with 1.5's libpiper patch. Setup may leave a 1.4 piper.dll beside this host until its
+    // restart, and a delay-loaded call into a DLL that lacks the function raises an exception that ends the host.
+    cancel_fn_ = find_export<void (*)(piper_synthesizer*)>(module, "piper_synthesize_cancel");
+    reset_cancel_fn_ = find_export<void (*)(piper_synthesizer*)>(module, "piper_synthesize_reset_cancel");
     config_ = std::move(config);
     synth_ = synth;   // published last: cancel() and synthesize() see a synthesizer only once the load is complete
     return true;
 }
 
+// Through the pointers load() looked up, never the delay-loaded imports: those would end the host on an old piper.dll.
 void PiperSynth::cancel() {
-    if (piper_synthesizer* s = synth_.load()) piper_synthesize_cancel(s);
+    piper_synthesizer* const s = synth_.load();
+    if (s && cancel_supported()) cancel_fn_(s);
 }
 
 void PiperSynth::reset_cancel() {
-    if (piper_synthesizer* s = synth_.load()) piper_synthesize_reset_cancel(s);
+    piper_synthesizer* const s = synth_.load();
+    if (s && cancel_supported()) reset_cancel_fn_(s);
 }
 
 std::string PiperSynth::piper_version() const {

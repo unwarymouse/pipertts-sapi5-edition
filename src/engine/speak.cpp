@@ -266,18 +266,20 @@ bool SpeakSession::take_skip() {
     return false;
 }
 
-// Ends the skip take_skip() took. `current` (0 or 1) counts the piece whose audio, pause or following silence was
-// cut short; then the pieces from `first` on are dropped until skip_count_ sentences are skipped or the plan ends.
-// Dropped requests in flight are cancelled and move from the window to cancelled_ (their frames are passed over when
-// they come, and the end of the Speak waits for their DONE). Silences and silent pieces are not sentences and stay;
-// the bookmarks of dropped pieces still fire. SAPI hears how many sentences were really skipped.
+// Ends the skip take_skip() took. `current` (0 or 1): piece first - 1's audio, pause or following silence was cut
+// short. plan_sentence_skip says which pieces from `first` on to drop: the rest of the current piece's sentence when
+// it did not end one (an early cut's first part), then whole sentences until skip_count_ are skipped or the plan
+// ends. Dropped requests in flight are cancelled and move from the window to cancelled_ (their frames are passed over
+// when they come, and the end of the Speak waits for their DONE). Silences and silent pieces are not sentences and
+// stay; the bookmarks of dropped pieces still fire. SAPI hears how many sentences were really skipped.
 void SpeakSession::complete_skip(size_t first, long current) {
-    long skipped = current;
-    for (size_t i = first; i < pieces_.size() && skipped < skip_count_; ++i) {
+    std::vector<SkipPiece> view;
+    view.reserve(pieces_.size());
+    for (const Piece& p : pieces_) view.push_back({steps_[p.step].sentence_end, p.skipped || p.silent});
+    const SkipPlan plan = plan_sentence_skip(view, first, current > 0, skip_count_);
+    for (const size_t i : plan.drop) {
         Piece& p = pieces_[i];
-        if (p.skipped || p.silent) continue;
         p.skipped = true;
-        ++skipped;
         const auto it = std::find(in_flight_.begin(), in_flight_.end(), p.request_id);
         if (p.request_id != 0 && it != in_flight_.end()) {
             engine_.client().send_cancel(p.request_id);   // a host that is gone shows up at the next read
@@ -285,7 +287,7 @@ void SpeakSession::complete_skip(size_t first, long current) {
             cancelled_.push_back(p.request_id);
         }
     }
-    site_->CompleteSkip(skipped);
+    site_->CompleteSkip(plan.skipped);
     skip_count_ = 0;
 }
 

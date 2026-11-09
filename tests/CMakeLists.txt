@@ -48,6 +48,8 @@ if(PIPER_X64)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
       "${PIPER_LIBPIPER_DIR}/bin/piper.dll" "${PIPER_LIBPIPER_DIR}/bin/onnxruntime.dll" "${PIPER_LIBPIPER_DIR}/bin/onnxruntime_providers_shared.dll"
       "$<TARGET_FILE_DIR:piper_bench>")
+  # Both copy the same three DLLs into the same folder after linking: one after the other, never at once.
+  add_dependencies(piper_bench libpiper_test)
 endif()
 # End-to-end through SAPI for both bitnesses; needs `python build.py register-dev` first, so it is not an add_test.
 add_executable(sapi_smoke sapi_smoke/sapi_smoke.cpp)

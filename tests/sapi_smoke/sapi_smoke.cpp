@@ -20,6 +20,7 @@
 #include <vector>
 #include "lexicon.h"
 #include "paths.h"
+#include "settings.h"
 
 static int g_failures = 0;
 #define CHECK(cond, what) do { if (cond) std::printf("  ok   %s\n", what); else { std::printf("  FAIL %s\n", what); ++g_failures; } } while (0)
@@ -362,6 +363,41 @@ int part2() {
         CHECK(word_at.size() == 8 && std::is_sorted(word_at.begin(), word_at.end()), "eight word events, offsets never decrease");
         CHECK(marks == 1 && mark_name == L"1" && mark_at > 0 && mark_at < end_at, "one bookmark event, inside the sentence's audio");
         CHECK(word_at.size() == 8 && marks == 1 && mark_at == word_at[4], "the bookmark fires with the fifth word");
+    }
+
+    // The early cut (QuickStart, spec 3.4b C): a Speak's first sentence heavier than 60 is spoken as two pieces, cut
+    // after its first clause. Two sentence events (one per piece; one when QuickStart is off), and the words of both
+    // pieces in order: twelve events whose offsets rise across the cut.
+    std::printf("  a first sentence cut at its first clause (plays on the default device)\n");
+    {
+        const bool quick_start = piper_sapi::load_user_settings().quick_start;   // what the engine reads
+        CComPtr<ISpVoice> cut_voice; cut_voice.CoCreateInstance(CLSID_SpVoice); cut_voice->SetVoice(tok);
+        cut_voice->SetInterest(interest, interest);
+        cut_voice->SetNotifyWin32Event();
+        const bool started = SUCCEEDED(cut_voice->Speak(L"When the download has finished, open the folder and run the installer.",
+                                                        SPF_ASYNC, nullptr));
+        int cut_sentences = 0; bool cut_ended = false;
+        std::vector<ULONGLONG> word_at;
+        const ULONGLONG cut_deadline = GetTickCount64() + 30000;
+        while (started && !cut_ended && GetTickCount64() < cut_deadline) {
+            cut_voice->WaitForNotifyEvent(100);
+            CSpEvent ev;
+            while (ev.GetFrom(cut_voice) == S_OK) {
+                if (ev.eEventId == SPEI_SENTENCE_BOUNDARY) ++cut_sentences;
+                else if (ev.eEventId == SPEI_WORD_BOUNDARY) word_at.push_back(ev.ullAudioStreamOffset);
+                else if (ev.eEventId == SPEI_END_INPUT_STREAM) cut_ended = true;
+            }
+        }
+        SPVOICESTATUS status{};
+        const bool spoke = started && cut_ended && SUCCEEDED(cut_voice->GetStatus(&status, nullptr)) && SUCCEEDED(status.hrLastResult);
+        std::printf("  QuickStart %s: sentences %d, words %zu at", quick_start ? "on" : "off", cut_sentences, word_at.size());
+        for (const ULONGLONG at : word_at) std::printf(" %llu", at);
+        std::printf(", ended %d, last result 0x%08lX\n", cut_ended ? 1 : 0, static_cast<unsigned long>(status.hrLastResult));
+        CHECK(spoke, "the speak succeeded and its stream ended");
+        CHECK(cut_sentences == (quick_start ? 2 : 1), quick_start ? "two sentence events: the cut's two pieces" : "one sentence event (QuickStart off)");
+        CHECK(word_at.size() == 12 && std::adjacent_find(word_at.begin(), word_at.end(),
+                                                          [](ULONGLONG a, ULONGLONG b) { return b <= a; }) == word_at.end(),
+              "twelve word events, offsets rising");
     }
 
     std::printf("  volume boost and speech text rules\n");

@@ -65,6 +65,24 @@ struct SpeakStep {
 std::vector<SpeakStep> build_steps(const std::vector<PlanItem>& plan, size_t max_weight = 200, size_t early_over = 0,
                                    size_t early_min_side = 20);
 
+// A forward skip by sentences (SAPI's SPVES_SKIP), over a Speak's Piece steps in plan order. A sentence is the pieces
+// up to and including one whose step has sentence_end: an early cut's first part, a run broken mid-sentence and a
+// spell-out piece (never a sentence end) go with the sentence they are part of or that follows them.
+struct SkipPiece {
+    bool sentence_end = true;   // its step's sentence_end
+    bool passed_over = false;   // already skipped, or silent: never sent, never counted on its own
+};
+struct SkipPlan {
+    std::vector<size_t> drop;   // the pieces to mark skipped (and cancel when in flight), in order
+    long skipped = 0;           // the sentences skipped, for CompleteSkip
+};
+// `current`: piece first - 1 was cut short (its audio, its pause or the silence after it), and counts as one sentence;
+// when it did not end its sentence, the pieces after it up to and including the next sentence end go with it without
+// being counted again. Then whole sentences from `first` on are dropped until `count` are skipped or the plan ends. A
+// sentence of passed-over pieces alone is not counted, but a silent piece with sentence_end closes the sentence it
+// ends. A skip that is never asked for never calls this: a Speak without one is not changed.
+SkipPlan plan_sentence_skip(const std::vector<SkipPiece>& pieces, size_t first, bool current, long count);
+
 // The stretch of the application's text that piece.text[char_offset, char_offset + length) came from: from where its
 // first character came from to the end of its last one's, so a stretch across two fragments covers the markup between
 // them. A space build_steps put between fragments maps to the end of the fragment before it.

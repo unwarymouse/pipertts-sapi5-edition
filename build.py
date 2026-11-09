@@ -153,8 +153,17 @@ def find_file(root: Path, name: str) -> Path:
     return hit
 
 
+def libpiper_state() -> str:
+    """"ok", "missing" (a file of LIBPIPER_FILES is not there) or "unpatched" (built without patches/libpiper: its
+    piper.h has no piper_synthesize_cancel, which the host and the libpiper test need)."""
+    if not all((LIBPIPER / f).exists() for f in LIBPIPER_FILES):
+        return "missing"
+    header = (LIBPIPER / "include" / "piper.h").read_text(encoding="utf-8", errors="replace")
+    return "ok" if "piper_synthesize_cancel" in header else "unpatched"
+
+
 def libpiper_ok() -> bool:
-    return all((LIBPIPER / f).exists() for f in LIBPIPER_FILES)
+    return libpiper_state() == "ok"
 
 
 def cmd_fetch(args):
@@ -301,8 +310,12 @@ def cmd_libpiper(args):
 
 
 def cmd_build(args):
-    if not libpiper_ok():
+    state = libpiper_state()
+    if state == "missing":
         sys.exit("third_party/libpiper missing: run `python build.py libpiper` (or `libpiper --from <install dir>`)")
+    if state == "unpatched":
+        sys.exit("third_party/libpiper was built without patches/libpiper (its piper.h has no piper_synthesize_cancel): "
+                 "run `python build.py libpiper`")
     for need in ("doctest.h", "json.hpp"):
         if not (VENDOR / need).exists():
             sys.exit(f"vendor/{need} missing: run `python build.py fetch`")

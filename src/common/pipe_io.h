@@ -24,7 +24,7 @@ public:
     // Writes header + payload completely; false when the pipe is gone.
     bool write_frame(proto::MsgType type, const std::vector<uint8_t>& payload);
     // Waits up to timeout_ms (INFINITE allowed) for the first byte of a frame; after that the rest of
-    // the frame is read without a timeout. should_abort, when given, is polled every 50 ms during any
+    // the frame is read without a timeout. should_abort, when given, is polled every 10 ms during any
     // wait and ends it with Aborted (the pending read is cancelled with CancelIoEx).
     ReadStatus read_frame(proto::Frame& out, DWORD timeout_ms, const std::function<bool()>& should_abort = {});
     void close();

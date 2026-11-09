@@ -20,7 +20,7 @@ the exact sources of the components below:
 
 - Piper (libpiper, which builds piper.dll): OHF-Voice/piper1-gpl v1.8.0, commit
   639388b6317fc4731e91d53da42aea68fd4166ff, https://github.com/OHF-Voice/piper1-gpl, built with the changes
-  in patches/libpiper of this source (session options and a call that cancels a running synthesis,
+  in patches/libpiper of this source (session and run options and a call that cancels a running synthesis,
   November 2026), which build.py applies before it builds piper.dll
 - eSpeak NG, built into piper.dll, as libpiper's libpiper/CMakeLists.txt pins it: commit
   212928b394a96e8fd2096616bfd54e17845c48f6 (2025-03-22), https://github.com/espeak-ng/espeak-ng
