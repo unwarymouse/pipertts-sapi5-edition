@@ -24,7 +24,8 @@ struct SynthThreads {
 // (unknown) counts as performance_cores.
 SynthThreads choose_synth_threads(int command_line, int setting, int performance_cores, int logical_processors);
 
-// The logical processors Windows runs this process on, in every processor group (GetActiveProcessorCount). At least 1.
+// The system's logical processors, counted over every processor group (GetActiveProcessorCount with
+// ALL_PROCESSOR_GROUPS), not only those this process may run on. At least 1.
 int logical_processor_count();
 
 // Whether the host raises its priority to above normal: kHostAboveNormalPriority, and only when `threads` leave at
@@ -37,6 +38,7 @@ enum class HostPriority {
     above_normal,             // raised
     normal_every_processor,   // left normal: the synthesis threads use every logical processor
     normal_not_raised,        // left normal: SetPriorityClass failed
+    normal_by_choice,         // left normal: kHostAboveNormalPriority is false, so no reason beyond the build applies
 };
 
 // How many of the cores (one efficiency class per core) belong to the highest class: all of them on a CPU whose
@@ -60,8 +62,8 @@ SynthTuning synth_tuning(int threads);
 
 // The host's log line on what it set up, read from `tuning` and the priority it got, never fixed text:
 // "session: memory arena on|off, shrinks after each run|keeps its memory, thread spinning off|on; priority " then
-// "above normal", "normal (the synthesis threads use every logical processor)" or "normal (it could not be raised:
-// error <raise_error>)". The host test reads it: the working set alone cannot tell an arena that is off.
+// "above normal", "normal (the synthesis threads use every logical processor)", "normal (it could not be raised:
+// error <raise_error>)" or, when this build never raises it, "normal". The host test reads it: the working set alone cannot tell an arena that is off.
 std::string describe_session(const SynthTuning& tuning, HostPriority priority, unsigned long raise_error = 0);
 
 } // namespace piper_sapi

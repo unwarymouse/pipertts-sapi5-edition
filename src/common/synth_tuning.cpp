@@ -64,6 +64,7 @@ std::string describe_session(const SynthTuning& tuning, HostPriority priority, u
            "; priority " +
            (priority == HostPriority::above_normal              ? std::string("above normal")
             : priority == HostPriority::normal_every_processor ? std::string("normal (the synthesis threads use every logical processor)")
+            : priority == HostPriority::normal_by_choice       ? std::string("normal")
                                                                 : "normal (it could not be raised: error " + std::to_string(raise_error) + ")");
 }
 

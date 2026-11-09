@@ -75,6 +75,8 @@ TEST_CASE("describe_session reads the tuning and the priority") {
     CHECK(describe_session(synth_tuning(4), HostPriority::normal_not_raised, 5) ==
           "session: memory arena on, shrinks after each run, thread spinning off; priority normal (it could not be "
           "raised: error 5)");
+    CHECK(describe_session(synth_tuning(4), HostPriority::normal_by_choice) ==   // kHostAboveNormalPriority false
+          "session: memory arena on, shrinks after each run, thread spinning off; priority normal");
     CHECK(describe_session(SynthTuning{}, HostPriority::normal_every_processor) ==
           "session: memory arena off, keeps its memory, thread spinning on; priority normal (the synthesis threads use "
           "every logical processor)");

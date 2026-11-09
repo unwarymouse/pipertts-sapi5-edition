@@ -234,7 +234,8 @@ int serve_voice(const Args& a) {
     // Speech is what the user waits on: under load (a build, a game) above-normal priority keeps it from queueing
     // behind normal work (research note 2026-11-08, section 4); idle, it changes nothing. Not when the threads fill
     // every logical processor: above the screen reader's priority they would let nothing else run during an inference.
-    HostPriority priority = HostPriority::normal_every_processor;
+    // With kHostAboveNormalPriority off the log line must not blame the threads, so that case has its own wording.
+    HostPriority priority = kHostAboveNormalPriority ? HostPriority::normal_every_processor : HostPriority::normal_by_choice;
     DWORD raise_error = 0;
     if (host_runs_above_normal(threads.count, logical)) {
         priority = HostPriority::above_normal;
@@ -274,7 +275,8 @@ int serve_voice(const Args& a) {
                     synth.config().sample_rate, synth.config().num_speakers, synth.piper_version().c_str());
             if (!synth.cancel_supported())
                 log.log("this piper.dll has no piper_synthesize_cancel (an older build beside this host): a cancelled "
-                        "sentence runs to its end, as before 1.5");
+                        "sentence runs to its end, and it synthesizes on one thread without the memory arena, as "
+                        "before 1.5");
         } else {
             log.log("voice %ls failed to load: %s", a.voice.c_str(), load_error.c_str());
         }

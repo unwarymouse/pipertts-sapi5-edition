@@ -205,6 +205,10 @@ int wmain(int argc, wchar_t** argv) {
     loc.espeak_data = arg(argc, argv, L"--espeak-data"); loc.voice_id = arg(argc, argv, L"--voice");
     if (loc.host_exe.empty() || loc.voices_dir.empty() || loc.espeak_data.empty() || loc.voice_id.empty()) { std::printf("usage: see file header\n"); return 3; }
     loc.pipe_override = L"\\\\.\\pipe\\PiperTTS.hosttest." + std::to_wstring(GetCurrentProcessId());
+    // Every host this test starts copies `loc`, so each ends 30 s after its last client leaves (section 9 sets its
+    // own): a run that fails before its shutdowns leaves no host holding the built exe for the default ten minutes.
+    // Each host keeps a client connected from its first use to its shutdown, so no section waits that long on one.
+    loc.idle_seconds = 30;
 
     const std::wstring log_path = host_log_path(loc.voice_id);
     const long long log_at_start = file_size(log_path);   // section 13 reads what this test's hosts logged since
