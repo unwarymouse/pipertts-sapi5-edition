@@ -680,7 +680,7 @@ the session option `session.intra_op.allow_spinning` = `0`, and it runs at above
 (`SetPriorityClass(ABOVE_NORMAL_PRIORITY_CLASS)` when it starts to serve a voice; a failure is logged and
 otherwise ignored). The arena makes ONNX Runtime keep and reuse the memory of an inference's intermediate
 tensors instead of allocating and freeing each one: the largest single gain measured. Shrinkage gives that
-memory back after each inference, so the host rests at about 175 MB with a medium voice (about 110 MB in 1.4)
+memory back after each inference, so the host rests at 140 to 180 MB with a medium voice (about 110 MB in 1.4)
 and reaches about 300 to 400 MB while a long sentence is synthesized (about 255 to 315 MB in 1.4). All of these
 live in one place, `src/common/synth_tuning.*`, with no setting of their own: `Threads` is the one knob.
 
@@ -740,11 +740,12 @@ Decided 2026-11-08 (the research note's section 4 has the numbers and the reason
 curve measured with the arena on yields 4, by a margin inside the noise of that evening's machine; 3 would cost at
 most 10 %); the arena is adopted together with its shrinkage, which a fifth part of the benchmark measured after
 the arena alone had failed rule 2's memory condition on the user's voice (386 MB at rest; 178 MB with shrinkage,
-for 4 to 7 % of the arena's speed); thread spinning is turned off beside rule 2, because it leaves the speed
+for 4 to 14 % of the arena's speed); thread spinning is turned off beside rule 2, because it leaves the speed
 within noise and saves a quarter to a third of the CPU time; optimization levels 3 and 4 and
 `session.set_denormal_as_zero` are not adopted (no repeatable gain); the host runs at above-normal priority
-(38.5 % less time under load, 0.6 % without). Together: the ten benchmark texts take 2.6 to 2.9 times less time
-than in 1.4.0's configuration on the bundled voice and on the user's two voices.
+(38.5 % less time under load, 0.6 % without). Together (the benchmark's sixth part, `--part 6`): the ten
+benchmark texts take 2.65 to 2.81 times less time than in 1.4.0's configuration on the bundled voice and on the
+user's two voices.
 
 **Tests.** The libpiper test and the benchmark synthesize with both noise scales 0, which makes the audio's
 length repeatable. A libpiper test (x64, `build.py test`): the patched API on the bundled voice (threads 1 and 4
