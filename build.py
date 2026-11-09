@@ -12,7 +12,7 @@
     python build.py bench [--quick] [--part N] [--threads N]
                                            the synthesis benchmark (spec 3.4b; not part of test or all): build/bench/bench-<stamp>.csv
                                            and a summary; --quick: the bundled voice with 1 and 4 threads only; --part: one part
-                                           (1-4 by default, 5 = the arena); --threads: T* for parts 2 and 4 without part 1
+                                           (1-4 by default, 5 = the arena, 6 = 1.5 against 1.4.0); --threads: T* for parts 2 and 4 without part 1
     python build.py stage                  dist/stage in the install layout
     python build.py installer              source-zip, then dist/PiperTTS-Setup-<version>.exe (which installs that zip too)
     python build.py source-zip             dist/PiperTTS-Source-<version>.zip: the committed sources (git archive HEAD)
@@ -452,7 +452,8 @@ def _bench_t_star(scores: dict[int, float], cores: int, name: str, what: str = "
 
 def _kill_on_close_job():
     """A job object whose processes are killed when its last handle closes (with this process, however it ends), or
-    None when this process sits in a job that does not allow one inside it (the finally alone then ends the load)."""
+    None when one cannot be created or set up. A job this process already sits in may refuse it only later, at
+    AssignProcessToJobObject: the caller handles that by closing it and going on without it."""
     import ctypes
     from ctypes import wintypes
 
@@ -509,6 +510,10 @@ def _bench_part4(writer, f, bundled, logical: int, t_star: int):
     k32.SetProcessAffinityMask.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
     k32.AssignProcessToJobObject.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
     k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    ntdll = ctypes.windll.ntdll   # NtResumeProcess: resumes every thread of a process Popen started suspended
+    ntdll.NtResumeProcess.argtypes = (ctypes.c_void_p,)
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    CREATE_SUSPENDED = 0x4
     k32.GetProcessAffinityMask.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
                                            ctypes.POINTER(ctypes.c_size_t))
     own, system = ctypes.c_size_t(0), ctypes.c_size_t(0)
@@ -521,12 +526,22 @@ def _bench_part4(writer, f, bundled, logical: int, t_star: int):
             return
         try:
             for _ in range(logical - logical // 2):
-                p = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+                # Started suspended: it runs only once it is in the job and confined, so no hard kill of this
+                # driver can leave it behind and it never spins outside the upper half.
+                p = subprocess.Popen([sys.executable, "-c", "while True: pass"], creationflags=CREATE_SUSPENDED)
                 load.append(p)
-                if job and not k32.AssignProcessToJobObject(job, ctypes.c_void_p(int(p._handle))):
-                    raise SystemExit("AssignProcessToJobObject failed for a load process")
-                if not k32.SetProcessAffinityMask(ctypes.c_void_p(int(p._handle)), upper):
+                handle = ctypes.c_void_p(int(p._handle))
+                if job and not k32.AssignProcessToJobObject(job, handle):
+                    # The refusal shows here, not at CreateJobObjectW: this driver sits in a job that does not
+                    # allow one inside it. Go on without, the finally alone ending the load.
+                    print("the load runs without a job object (this process is in a job that refuses one): it ends "
+                          "in the finally only, so a hard kill of this driver would leave it running")
+                    k32.CloseHandle(job)
+                    job = None
+                if not k32.SetProcessAffinityMask(handle, upper):
                     raise SystemExit("SetProcessAffinityMask failed for a load process")
+                if ntdll.NtResumeProcess(handle) != 0:
+                    raise SystemExit("NtResumeProcess failed for a load process")
         finally:
             k32.SetProcessAffinityMask(k32.GetCurrentProcess(), own.value)
         time.sleep(1.0)   # let the load reach full speed
@@ -546,6 +561,45 @@ def _bench_part4(writer, f, bundled, logical: int, t_star: int):
                  f"load runs, {bundled[0]} (vs ref = speed-up over normal priority idle)", runs, runs[0])
 
 
+def _bench_part6(writer, f):
+    """Part 6: the configuration 1.5 ships (assessment section 4) against 1.4.0's, for the bundled voice at length
+    scale 1.0 and every other voice in ProgramData at 1.25; two passes interleaved (every configuration of every voice
+    once, then all again), so that a drift in the machine's load falls on all of them alike."""
+    shrink = ["--run-config", "memory.enable_memory_arena_shrinkage=cpu:0"]
+    no_spin = ["--config", "session.intra_op.allow_spinning=0"]
+    configs = (("1.4.0: t1", ["--threads", "1"]),
+               ("1.5: t4 arena+shrink+no_spin", ["--threads", "4", "--arena", "1"] + shrink + no_spin),
+               ("t4 arena+shrink", ["--threads", "4", "--arena", "1"] + shrink),
+               ("t3 arena+shrink+no_spin", ["--threads", "3", "--arena", "1"] + shrink + no_spin))
+    voices = [(BUNDLED_VOICE, VOICES / f"{BUNDLED_VOICE}.onnx", 1.0)]
+    voices += [(m.stem, m, 1.25) for m in sorted(PROGRAMDATA_VOICES.glob("*.onnx")) if m.stem != BUNDLED_VOICE]
+    print("part 6 voices: " + ", ".join(f"{n} at length scale {ls}" for n, _, ls in voices))
+    results: dict[tuple[str, str], list[dict]] = {}
+    for n in (1, 2):
+        for voice in voices:
+            for label, extra in configs:
+                results.setdefault((voice[0], label), []).append(
+                    _bench_one(writer, "6", f"p6 {voice[0]} {label} (pass {n})", voice, extra))
+            f.flush()
+    mean = lambda rs, key: sum(r[key] for r in rs) / len(rs)
+    for voice in voices:
+        print(f"\nPart 6: the configuration that ships against 1.4.0's, {voice[0]} at length scale {voice[2]} "
+              f"(means of two passes)")
+        print(f"  {'configuration':30} {'score ms':>9} {'pass 1':>7} {'pass 2':>7} {'speed-up':>8} {'end MB':>7} "
+              f"{'peak MB':>8} {'cpu/wall':>8}")
+        ref = mean(results[(voice[0], configs[0][0])], "score")
+        for label, _ in configs:
+            rs = results[(voice[0], label)]
+            print(f"  {label:30} {mean(rs, 'score'):9.0f} {rs[0]['score']:7.0f} {rs[1]['score']:7.0f} "
+                  f"{ref / mean(rs, 'score'):7.2f}x {mean(rs, 'end_mb'):7.0f} {mean(rs, 'peak_mb'):8.0f} "
+                  f"{sum(r['cpu_ms'] / r['wall_ms'] for r in rs) / len(rs):8.2f}")
+        old, new = results[(voice[0], configs[0][0])], results[(voice[0], configs[1][0])]
+        print(f"  per text, median ms (mean of the two passes): {'1.4.0':>8} {'1.5':>8} {'audio ms':>9}")
+        for tid, t in old[0]["texts"].items():
+            print(f"    {tid:10} {sum(r['texts'][tid]['median_ms'] for r in old) / 2:43.1f} "
+                  f"{sum(r['texts'][tid]['median_ms'] for r in new) / 2:8.1f} {t['audio_ms']:9.0f}")
+
+
 def cmd_bench(args):
     """The synthesis benchmark of spec 3.4b (not a test): one piper_bench.exe process per configuration."""
     import csv
@@ -562,7 +616,7 @@ def cmd_bench(args):
     out_dir = BUILD / "bench"
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"bench-{time.strftime('%Y%m%d-%H%M%S')}.csv"
-    parts = {args.part} if args.part else {1, 2, 3, 4}   # part 5 runs only when asked for
+    parts = {args.part} if args.part else {1, 2, 3, 4}   # parts 5 and 6 run only when asked for
     print(f"{logical} logical processors, {cores} cores; voices: " +
           ", ".join(f"{n} at length scale {s}" for n, _, s in voices))
     with open(out, "w", newline="", encoding="utf-8") as f:
@@ -647,6 +701,9 @@ def cmd_bench(args):
                              list(curve.values()) + cross, curve[1])
                 curves[voice[0]] = {t: r["score"] for t, r in curve.items()}
             _bench_t_star(curves[voices[-1][0]], cores, voices[-1][0], "with arena and shrinkage")
+
+        if 6 in parts:
+            _bench_part6(writer, f)
     print(f"\nCSV: {out}")
 
 
@@ -861,7 +918,8 @@ def main():
     t.set_defaults(fn=cmd_test)
     bn = sub.add_parser("bench")
     bn.add_argument("--quick", action="store_true", help="the bundled voice with 1 and 4 threads only")
-    bn.add_argument("--part", type=int, choices=range(1, 6), help="run this part only (5: the arena; default 1-4)")
+    bn.add_argument("--part", type=int, choices=range(1, 7),
+                    help="run this part only (5: the arena, 6: the shipping configuration against 1.4.0's; default 1-4)")
     bn.add_argument("--threads", type=int, default=0, help="T* for parts 2 and 4 when part 1 does not run (default 3)")
     bn.set_defaults(fn=cmd_bench)
     sub.add_parser("stage").set_defaults(fn=cmd_stage)

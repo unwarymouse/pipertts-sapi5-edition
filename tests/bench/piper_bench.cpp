@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
 #include <exception>
 #include <string>
 #include <vector>
@@ -77,8 +78,12 @@ int fail(int code, const char* what) {
 }
 
 // Whole-string number parsing: a value the tool would run differently from what its config record says ("x" read as
-// 0, "2" for an arena flag) is refused rather than measured under a wrong label.
+// 0, "2" for an arena flag) is refused rather than measured under a wrong label. The wcsto* functions skip leading
+// whitespace, which would let " -1" through to wcstoull: a value must start with its first character.
+bool starts_clean(const wchar_t* text) { return text[0] != L'\0' && !std::iswspace(text[0]); }
+
 bool parse_int(const wchar_t* text, long lo, long hi, int& out) {
+    if (!starts_clean(text)) return false;
     wchar_t* end = nullptr;
     errno = 0;
     const long v = std::wcstol(text, &end, 10);
@@ -88,6 +93,7 @@ bool parse_int(const wchar_t* text, long lo, long hi, int& out) {
 }
 
 bool parse_float(const wchar_t* text, double lo, double hi, float& out) {
+    if (!starts_clean(text)) return false;
     wchar_t* end = nullptr;
     errno = 0;
     const double v = std::wcstod(text, &end);
@@ -97,6 +103,7 @@ bool parse_float(const wchar_t* text, double lo, double hi, float& out) {
 }
 
 bool parse_mask(const wchar_t* text, unsigned long long& out) {
+    if (!starts_clean(text)) return false;
     wchar_t* end = nullptr;
     errno = 0;
     const unsigned long long v = std::wcstoull(text, &end, 16);
