@@ -42,8 +42,8 @@ Evidence and outside facts: `docs/research/latency/2026-11-08-assessment.md`. Br
 - Build and test with `python build.py build` and `python build.py test` from the repository root; both must end
   clean (`ALL TESTS PASSED`) before each commit. A full build takes a few minutes: run it in the background and wait.
 - Commit on `v1.5-response-time` only; never push, merge, tag or switch branches. End every commit message with
-  `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>` (the repository's trailer). Subjects follow the
-  repository's style: what changed, in plain words (see `git log --oneline`).
+  the co-author trailer your own instructions give you (it names the model that wrote the commit). Subjects follow
+  the repository's style: what changed, in plain words (see `git log --oneline`).
 - TDD: the failing test (or the failing build, for a new API) comes first and you say what you saw fail.
 
 ## File Structure
