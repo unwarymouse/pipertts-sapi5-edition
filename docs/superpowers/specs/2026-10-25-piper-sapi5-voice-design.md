@@ -211,7 +211,9 @@ Lifecycle:
   after the model is loaded, about a second).
 - Multi-instance pipe: every connection gets a reader thread; synthesis requests go to one worker
   thread in FIFO order (libpiper is single-threaded). `CANCEL` removes a queued request or sets a flag the
-  worker checks between `piper_synthesize_next` calls.
+  worker checks between `piper_synthesize_next` calls. Changed in 1.5 (3.4b): the worker is still one thread,
+  but ONNX Runtime uses several threads inside an inference, and a `CANCEL`, the client's pipe closing or the
+  host stopping also ends the inference that is running.
 - Exits after 10 minutes with no connected client (`--idle-seconds` to change), on `SHUTDOWN` (sent by
   the settings window after removing a voice and by the uninstaller), or if the model fails to load (it
   then answers `ERROR` to connected clients first).
@@ -618,6 +620,126 @@ the settings window and re-read by the engine when its modification time changes
   gain (`site volume × fragment volume × boost`); above full scale a soft-knee limiter (linear up to 80 %
   of full scale, `tanh` compression above) keeps peaks from hard clipping. 0 % is silence.
 
+### 3.4b Response time: synthesis threads, a cancel that stops at once, an early first piece (1.5, user request 2026-11-08)
+
+The user noticed "a slight increased delay sometimes when reading stuff" and asked whether NVDA or the text rules
+cause it. Measured on the installed 1.4.0 with the 3,949 requests NVDA made on 2026-11-08
+(`docs/research/latency/2026-11-08-assessment.md`):
+
+- The engine's text work costs 0.25 ms for a normal utterance and 0.12 ms per further 1,000 characters. It is
+  not the delay.
+- Speech starts when the whole first piece is synthesized: 55 ms + 4.6 ms per byte of text (median 110 ms,
+  90th percentile 359 ms, 99th 937 ms; a piece of 200 characters about 1 s).
+- libpiper 1.8.0 runs ONNX Runtime on one thread: the host used 1 core of 16. Upstream changed that after 1.8.0
+  (half the hardware threads, at most 4), in no release yet.
+- A cancelled request runs on until its sentence is done (the host reads the cancel flag between libpiper
+  chunks, and a piece is one chunk): 313 requests were cancelled while running, 280 new requests started the
+  instant one of those ended, 44 of them behind 300 ms or more of work nobody would hear.
+
+Three changes follow, largest effect first, and one small one. None adds a control to the settings window. The
+user approved them on 2026-11-08 ("Yes, speed it up") and was away while the details below were set; each has a
+switch, so a choice the user dislikes is undone without a rebuild.
+
+**The libpiper patch.** `patches/libpiper/0001-session-options-and-cancel.patch` changes piper1-gpl v1.8.0's
+`libpiper/include/piper.h`, `include/piper_impl.hpp` and `src/piper.cpp`; `build.py libpiper` applies it to the
+pinned checkout before the CMake build, and from 1.5 the product ships that build of `piper.dll` (3.7). A caller
+that passes the old struct size and never calls the new functions gets 1.8.0's behaviour.
+
+- `piper_create_options` gets four fields at its end, each read only when `struct_size` covers it, each 0 for
+  1.8.0's behaviour: `int intra_op_num_threads` (threads ONNX Runtime may use inside one inference; the calling
+  thread is one of them); `int graph_optimization_level` (1 none, 2 basic as in 1.8.0, 3 extended, 4 all);
+  `int enable_cpu_mem_arena` (1 turns the CPU memory arena on); `const char *const *session_config` (NULL, or
+  `key, value, key, value, ..., NULL` for `AddConfigEntry`). `piper_init_create_options` zeroes them.
+- `PIPER_CANCELLED` (2), a new return code of `piper_synthesize_next`.
+- `void piper_synthesize_cancel(piper_synthesizer*)`, callable from any thread while another is inside
+  `piper_synthesize_next`: it sets the synthesizer's cancel flag and the terminate flag of the run options that
+  every `Run` uses from now on (`Ort::RunOptions::SetTerminate`). `piper_synthesize_next` then returns
+  `PIPER_CANCELLED`: at once when the flag is set before it runs the model, or when ONNX Runtime ends the run
+  with its terminate error. It drops the sentences still queued and leaves the synthesizer usable. An error of
+  the run that no cancel asked for stays what it was in 1.8.0 (an exception through the C API, which the host
+  catches).
+- `void piper_synthesize_reset_cancel(piper_synthesizer*)` clears both flags. The caller calls it before the
+  next synthesis; `piper_synthesize_start` does not clear them, so a cancel that arrives between the host
+  taking a job and libpiper starting it is not lost.
+
+ONNX Runtime reads the terminate flag between the nodes of the graph, not inside one, so a cancel takes effect
+when the node that is running ends: milliseconds, at worst a few tens.
+
+**A. Synthesis threads (host).** The host passes `intra_op_num_threads` = the number of physical cores, at most
+`kAutoThreadCap` = 4 (upstream's cap; cores from `GetLogicalProcessorInformationEx(RelationProcessorCore)`,
+on a CPU with cores of several efficiency classes only those of the highest class, at least 1). Two overrides,
+the first that applies: `--threads N` on the host's command line (1..64, for the tests and the benchmark), then
+HKCU `Software\Piper TTS\SAPI` `Threads` (REG_DWORD 1..64, read when the host starts; absent or 0 = automatic).
+The host logs the number and where it came from. The worker stays one thread and one request runs at a time.
+
+**B. A cancel that stops at once (host).** When the worker takes a job it calls `reset_cancel`; when
+`cancel_jobs_of` flags the running job (a `CANCEL`, the client's pipe closing, the host stopping) it calls
+`cancel`. Both happen under the queue lock, so a cancel always meets the job it was meant for and never the
+next one. A `PIPER_CANCELLED` from libpiper, or an error while the job's flag is set, answers `DONE 1` as a
+cancelled request did before. Audio frames already posted stay posted; the engine ignores frames of a request
+it no longer waits for. Target: the worker is free within 100 ms of the cancel, whatever the sentence's length
+(the host test measures it against a sentence that takes several times longer). The engine needs no change:
+the `DONE` now arrives inside its 250 ms drain, so it keeps its connection instead of closing it. Should
+ONNX Runtime's terminate flag fail to end a run in practice (the libpiper test of Task 1 measures it), part B is
+dropped and that is recorded here.
+
+**C. An early first piece (engine).** The first piece of a Speak is what the listener waits for; every later
+piece is synthesized while an earlier one plays. So for the first piece of a Speak (no piece before it in the
+plan, not a SpellOut piece) that weighs more than 60: it is cut after the first clause mark (`,` `;` `:`, a
+hyphen-minus, an en dash or an em dash) that whitespace follows and that leaves at least 20 of weight on each
+side; a piece without such a mark is not cut. The first part gets `sentence_end` false (no sentence pause after
+it; events, bookmarks and source ranges as for any cut piece), the rest is the next piece. The cut is made on the
+original text, before the text rules, like every other cut. HKCU `QuickStart` (REG_DWORD, default 1; 0 turns the
+cut off) is read with the other user settings at each Speak. Accepted: the voice renders the two parts
+separately, so the join after that first comma can sound slightly different from the uncut sentence (the same as
+the cut of a sentence over 200 since 1.0); on a slow computer a pause can follow the first clause while the rest
+is synthesized, and the sentence still ends no later than before. Why 20: the first part must play long enough
+to cover most of the next piece's synthesis; audio is roughly 15 times longer than its synthesis on the user's
+CPU with one thread (an estimate from the host log; the benchmark reports the ratio).
+
+**The small one.** `pipe_io` asks `should_abort` every 10 ms instead of every 50 while a read waits, so an abort
+during the wait for the first piece ends the Speak up to 40 ms sooner.
+
+**Benchmark.** `python build.py bench` runs `piper_bench.exe` (x64, links libpiper directly; one configuration
+per process, since a process holds one synthesizer). For a configuration it loads a voice, synthesizes one text
+to warm up, then synthesizes a fixed set of texts (short, medium, long, digits, spelled letters, code-like)
+several times and reports for each the median and the minimum time, the audio length and the ratio of the two,
+plus the load time, the peak working set and the CPU time. The driver in `build.py` runs the matrix and writes
+`build/bench/` (a CSV and a summary): threads 1, 2, 3, 4, 6, 8 with everything else as in 1.8.0, for the bundled
+voice and, when it is in `ProgramData\Piper TTS\voices`, the user's active voice, at length scales 1.0 and 1.25;
+at the chosen thread count one change at a time (optimization level 3 and 4, the arena on,
+`session.intra_op.allow_spinning=0`, `session.set_denormal_as_zero=1`); threads 1, 2 and 4 with the process
+confined to 2 cores and to 4 cores, standing in for small CPUs; normal against above-normal priority while one
+busy thread per logical processor of one half of the CPU competes (the load and the benchmark confined to that
+half, so the rest of the machine, and the user's screen reader, stay responsive). Decision rules, the numbers and
+the outcome go to the research note's section 4:
+
+1. `kAutoThreadCap`: the smallest of 2, 3, 4, 6, 8 whose median is within 10 % of the best. Never more threads
+   than cores.
+2. A session option other than the threads is adopted only when it cuts the median by 10 % or more with audio of
+   the same length within 1 %, and for the arena only when the working set after the long texts stays under
+   350 MB.
+3. Above-normal priority for the host process is adopted when it cuts the median under load by 25 % or more and
+   changes nothing measurable without load.
+
+**Tests.** The libpiper test and the benchmark synthesize with both noise scales 0, which makes the audio's
+length repeatable. A libpiper test (x64, `build.py test`): the patched API on the bundled voice (threads 1 and 4
+give audio of the same length within 1 %; a cancel from a second thread during a long sentence returns
+`PIPER_CANCELLED` within 100 ms; the next synthesis after `reset_cancel` succeeds; a second cancel before any
+synthesis makes the next `piper_synthesize_next` return `PIPER_CANCELLED` at once). Host test: a `CANCEL` 30 ms
+into a long sentence gets `DONE 1` within 150 ms and a request right behind it finishes in its own time; the
+same when the first client just closes its pipe; `--threads 1` and the automatic count both synthesize, and the
+log names the count. Unit tests: the early cut (weights at the limits, marks too early or too late, no mark,
+only the first piece, SpellOut first, offsets, `sentence_end`, bookmarks, `QuickStart` 0) and the thread choice
+(1, 2, 4, 16 cores, a hybrid CPU, the overrides and their limits).
+
+**Not in 1.5.** Upstream's streaming for split voices (an encoder and a decoder file beside the model, the
+decoder run in chunks, first audio after one chunk whatever the sentence's length): it needs every voice split
+with a Python tool and an engine that writes chunks as they arrive, while word events are placed over a whole
+piece today; a candidate for a later release once upstream has released it. Moving the pin from v1.8.0 to an
+unreleased upstream commit. A second worker or a second synthesizer (espeak-ng allows one synthesizer in a
+process). Trimming leading silence in the engine (NVDA has trimmed it itself since 2025.1).
+
 ### 3.5 Registry layout written by the installer
 
 ```
@@ -676,6 +798,11 @@ User settings (not touched by the installer): `HKCU\Software\Piper TTS\SAPI` as 
   Visual Studio redist folder), `build.py installer` (ISCC → `dist/PiperTTS-Setup-<version>.exe`),
   `build.py register-dev` / `unregister-dev` (elevated: registers the staged DLLs and a token pointing
   at the stage and the repo `voices\` folder, for testing without the installer).
+- From 1.5 (3.4b): `build.py libpiper` applies `patches/libpiper/*.patch` to the pinned piper1-gpl checkout
+  before the CMake build, and the product ships that build of `piper.dll`. The host calls
+  `piper_synthesize_cancel`, which an unpatched build lacks, so `--from <dir>` must name the install tree of a
+  patched build. The libpiper build clones espeak-ng at the commit libpiper pins: its one step that needs the
+  network. `build.py bench` runs the synthesis benchmark (not part of `build.py test`).
 - Vendored single-header libraries: nlohmann/json (MIT, same as libpiper uses), doctest (MIT) for unit
   tests. No other third-party source.
 - Version in one place (`VERSION` file) → resources, settings window title, installer, token Version.
@@ -689,6 +816,8 @@ User settings (not touched by the installer): `HKCU\Software\Piper TTS\SAPI` as 
 | SAPI end to end (x64 **and** x86 builds of the same test) | with the dev registration in place: enumerate `Name=Piper TTS` and `Language=409`; `ISpObjectToken::IsUISupported(EngineProperties)` is TRUE; speak to a WAV stream and check duration and RMS; events (through an `ISpNotifySink` on the default device, since file streams deliver none): ≥ 1 sentence boundary, word boundaries equal to the word count and increasing, a `<bookmark mark="x"/>` reported as a string event; rate +5 is shorter than rate 0 and rate −5 longer; async speak stopped by `Speak(NULL, SPF_PURGEBEFORESPEAK)` within 300 ms; an empty `Speak` returns at once; volume 50 halves the RMS; two `ISpVoice` objects in one process both speak | `sapi_smoke.exe` |
 | Settings window | launches with `--voices-dir`, lists the voice, writes HKCU on OK; the downloader parses a saved `voices.json` and resolves file URLs (unit-level, no network); a manual pass with NVDA or Narrator for accessibility | unit + manual checklist |
 | Installer | build the setup; `/VERYSILENT` install; both registry views have the token; `System.Speech` in 64-bit and 32-bit PowerShell list "Piper TTS"; each speaks to a WAV; `/VERYSILENT` uninstall removes token, CLSIDs and files | `tools\test_installer.ps1` (elevated) |
+| libpiper (1.5, x64) | the patched API on the bundled voice: thread counts, a cancel from a second thread, reuse after a cancel (3.4b) | `libpiper_test.exe`, in `build.py test` |
+| Benchmark (1.5, not a test) | synthesis time by threads, session options, confined cores and priority (3.4b) | `build.py bench` |
 
 Manual acceptance (the user): run the installer, open Control Panel → Speech → Text to Speech, pick
 Piper TTS, press Preview Voice, press Settings..., switch voice or speed, Preview again; select Piper
@@ -700,7 +829,8 @@ The engine links nothing GPL itself, but the host links libpiper (GPL v3) and th
 espeak-ng data, so the whole product is distributed under **GPL v3** with the source in this repository.
 onnxruntime is MIT. Each voice carries its own dataset licence (the bundled voice: CC-BY-SA 4.0,
 MODEL_CARD shipped beside it). `LICENSES\` in the install folder holds all of them; the installer shows
-GPL v3 as its licence page.
+GPL v3 as its licence page. From 1.5 libpiper is modified (session options and a cancel call:
+`patches/libpiper/`, November 2026); `LICENSES\README.txt` says so and the source zip holds the patch.
 
 ## 6. Decisions that were open, and how they closed
 
