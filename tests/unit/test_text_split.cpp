@@ -224,3 +224,42 @@ TEST_CASE("sentence_end: only the parts cut from a long piece are not sentence e
     const TextSpan two_values{3, 4};                                        // aggregate init with two values
     CHECK(two_values.sentence_end);
 }
+
+TEST_CASE("early_cut: after the first clause of a long first piece") {
+    const std::wstring s = L"When the download has finished, open the folder and run the installer.";
+    REQUIRE(text_weight(s) == 70);
+    CHECK(early_cut(s, 60, 20) == 31);                      // right after "finished,"
+    CHECK(s.substr(0, early_cut(s, 60, 20)) == L"When the download has finished,");
+    CHECK(early_cut(s, 70, 20) == 0);                       // not heavier than `over`
+    CHECK(early_cut(s, 69, 20) == 31);
+    CHECK(early_cut(s, 60, 31) == 31);                      // the first part weighs exactly 31
+    CHECK(early_cut(s, 60, 32) == 0);
+    const std::wstring t = L"When the download has finished, open the folder now.";   // 52: 31, a space, 20
+    REQUIRE(text_weight(t) == 52);
+    CHECK(early_cut(t, 50, 20) == 31);                      // the rest weighs exactly 20
+    CHECK(early_cut(t, 50, 21) == 0);
+}
+
+TEST_CASE("early_cut: which marks count") {
+    // The first comma comes too early, the second one is the cut.
+    const std::wstring two = L"Well, when the download has finished, open the folder and run the installer now.";
+    CHECK(two.substr(0, early_cut(two, 60, 20)) == L"Well, when the download has finished,");
+    // A mark near the end leaves too little after it, and no earlier mark exists: no cut.
+    CHECK(early_cut(L"Open the folder and run the installer when the download has finished, then stop.", 60, 20) == 0);
+    // No clause mark at all.
+    CHECK(early_cut(L"This sentence has no clause mark anywhere in it although it is certainly long enough.", 60, 20) == 0);
+    // Marks inside a number or a time are not followed by whitespace.
+    const std::wstring date = L"On 2026-11-08, the installer test passed with all of its checks.";
+    CHECK(date.substr(0, early_cut(date, 60, 20)) == L"On 2026-11-08,");
+    CHECK(early_cut(L"The meeting at 10:30 was moved to the afternoon without anybody being told about it.", 60, 20) == 0);
+    // A leading dash is no cut; a later semicolon is.
+    const std::wstring dash = L"- the first item of the list is long; the second one follows it without any pause.";
+    CHECK(dash.substr(0, early_cut(dash, 60, 20)) == L"- the first item of the list is long;");
+    // An em dash (U+2014) with whitespace after it.
+    const std::wstring em_dash(1, static_cast<wchar_t>(0x2014));
+    const std::wstring em = L"The installer finished its work " + em_dash + L" and then the voice said that everything was ready.";
+    CHECK(em.substr(0, early_cut(em, 60, 20)) == L"The installer finished its work " + em_dash);
+    // A mark at the very end has nothing after it.
+    CHECK(early_cut(L"This sentence is long enough to be cut but its only clause mark is the last character,", 60, 20) == 0);
+    CHECK(early_cut(L"", 60, 20) == 0);
+}

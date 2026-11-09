@@ -1,6 +1,7 @@
 // ISpTTSEngine::Speak (spec 3.4): the fragment list becomes steps (speak_plan.h): sentence pieces cut from runs of
-// fragments that share their rate and volume, with the bookmarks placed inside them, and silences. What a piece says
-// goes through the speech text rules first (spec 3.4a: links, symbol runs, repeated letters, the lexicon's
+// fragments that share their rate and volume, with the bookmarks placed inside them, and silences; a long first piece
+// is cut at its first clause, so the listener waits only for that (spec 3.4b C, the QuickStart setting). What a
+// piece says goes through the speech text rules first (spec 3.4a: links, symbol runs, repeated letters, the lexicon's
 // replacements, the normalization bias, the swear filter, long words, numbers); its events keep the original text. The
 // voice host synthesizes the pieces, two requests in flight, and the audio goes to SAPI in slices of at most 100 ms with
 // GetActions polled before each one. Everything here lives for one Speak call; only the host connection
@@ -29,6 +30,8 @@ namespace piper_sapi::engine {
 namespace {
 
 constexpr size_t kMaxPieceWeight = 200;      // no piece weighs more than 200 characters
+constexpr size_t kEarlyCutOver = 60;         // a Speak's first piece heavier than this is cut at its first clause
+constexpr size_t kEarlyCutMinSide = 20;      // when that leaves at least this much weight on each side (spec 3.4b C)
 constexpr size_t kSliceSamples = 2205;       // 100 ms at 22050 Hz: the most one Write carries
 constexpr size_t kWindow = 2;                // SYNTH requests in flight
 constexpr DWORD kDrainMs = 250;              // at the end: how long cancelled requests may take to answer
@@ -559,7 +562,7 @@ HRESULT SpeakSession::run(const SPVTEXTFRAG* frags) {
             engine_log().log("speak: no speech, %zu fragments, %zu bookmarks queued, %llu ms", plan.size(), marks.size(), GetTickCount64() - t0);
         return S_OK;
     }
-    steps_ = build_steps(plan, kMaxPieceWeight);
+    steps_ = build_steps(plan, kMaxPieceWeight, settings_.quick_start ? kEarlyCutOver : 0, kEarlyCutMinSide);
     for (size_t s = 0; s < steps_.size(); ++s)
         if (steps_[s].kind == SpeakStep::Kind::Piece) pieces_.push_back({s});
     Outcome outcome = pieces_.empty() ? Outcome::Done : prepare();   // silences alone need no host

@@ -59,7 +59,11 @@ struct SpeakStep {
 // that piece at its length. One in a run without pieces goes to the start of the next step (a piece at 0, a silence
 // before it), or with no step after it to the end of the last step (a piece at its length, a silence after it); a
 // plan without steps drops them (Speak queues the bookmarks of a plan without speech itself).
-std::vector<SpeakStep> build_steps(const std::vector<PlanItem>& plan, size_t max_weight = 200);
+// With `early_over` > 0 the plan's first piece (no Piece step before it, spell-out pieces included) is cut at
+// `early_cut(text, early_over, early_min_side)` when that is not 0: the first part has `sentence_end` false, the rest
+// follows as the next piece with the sentence end the whole piece had (spec 3.4b C).
+std::vector<SpeakStep> build_steps(const std::vector<PlanItem>& plan, size_t max_weight = 200, size_t early_over = 0,
+                                   size_t early_min_side = 20);
 
 // The stretch of the application's text that piece.text[char_offset, char_offset + length) came from: from where its
 // first character came from to the end of its last one's, so a stretch across two fragments covers the markup between

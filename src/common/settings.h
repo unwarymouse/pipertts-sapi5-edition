@@ -21,6 +21,8 @@ struct UserSettings {
     // Threads: 0 = automatic, else 1..64; hidden, read by the voice host when it starts (spec 3.4b). A value the
     // product never writes: save_user_settings leaves it as the user stored it.
     int threads = 0;
+    bool quick_start = true;   // QuickStart: 0 turns the early cut of a Speak's first piece off; hidden (spec 3.4b),
+                               // never written by save_user_settings either
     bool operator==(const UserSettings&) const = default;
 };
 

@@ -8,7 +8,8 @@
 namespace piper_sapi {
 
 namespace {
-constexpr DWORD kPollMs = 50;   // how often a waiting read asks should_abort
+constexpr DWORD kPollMs = 10;   // how often a waiting read asks should_abort: an abort during the
+                                // wait for a piece ends the Speak within this (50 until 1.4)
 }
 
 PipeStream::PipeStream(HANDLE pipe) {

@@ -187,6 +187,19 @@ std::vector<TextSpan> split_sentences(std::wstring_view text, size_t max_weight)
     return pieces;
 }
 
+size_t early_cut(std::wstring_view piece, size_t over, size_t min_side) {
+    if (text_weight(piece) <= over) return 0;
+    size_t left = 0;
+    for (size_t i = 0; i < piece.size(); ++i) {
+        left += static_cast<size_t>(char_weight(piece[i], i + 1 < piece.size() ? piece[i + 1] : 0));
+        if (i == 0 || !is_clause_mark(piece[i]) || i + 1 >= piece.size() || !is_text_space(piece[i + 1])) continue;
+        if (left < min_side) continue;                                   // too little to start with: the next mark
+        if (text_weight(piece.substr(skip_spaces(piece, i + 1))) < min_side) return 0;   // later marks leave less still
+        return i + 1;
+    }
+    return 0;
+}
+
 std::vector<TextSpan> split_words(std::wstring_view piece) {
     std::vector<TextSpan> words;
     for (size_t i = skip_spaces(piece, 0); i < piece.size(); i = skip_spaces(piece, i)) {

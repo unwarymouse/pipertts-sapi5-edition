@@ -47,6 +47,12 @@ bool is_combining_mark(wchar_t c);
 // means no cutting. Every part of a cut piece but the last has sentence_end false.
 std::vector<TextSpan> split_sentences(std::wstring_view text, size_t max_weight = 200);
 
+// The early cut of a Speak's first piece (spec 3.4b C). For a piece that weighs more than `over`: the offset just
+// after the first clause mark (, ; : - U+2013 U+2014) that is not the piece's first character, that whitespace
+// follows, and that leaves at least `min_side` of weight before the cut (the mark included) and after it (from the
+// next non-space on). 0 when the piece is not heavier than `over` or has no such mark.
+size_t early_cut(std::wstring_view piece, size_t over, size_t min_side);
+
 // Whitespace-separated words of a piece (offsets relative to the piece).
 std::vector<TextSpan> split_words(std::wstring_view piece);
 

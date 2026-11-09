@@ -79,6 +79,7 @@ UserSettings load_user_settings(const wchar_t* subkey, HKEY root) {
     if (auto v = read_dword(key.h, L"Debug")) s.debug = *v != 0;
     if (auto v = read_dword(key.h, L"VolumeBoost")) s.volume_boost = std::clamp(static_cast<int>(*v), 0, 200);
     if (auto v = read_dword(key.h, L"Threads")) s.threads = *v <= 64 ? static_cast<int>(*v) : 0;
+    if (auto v = read_dword(key.h, L"QuickStart")) s.quick_start = *v != 0;
     return s;
 }
 

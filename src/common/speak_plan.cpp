@@ -84,7 +84,8 @@ bool ends_sentence(std::wstring_view tail) {
 
 class StepBuilder {
 public:
-    explicit StepBuilder(size_t max_weight) : max_weight_(max_weight) {}
+    StepBuilder(size_t max_weight, size_t early_over, size_t early_min_side)
+        : max_weight_(max_weight), early_over_(early_over), early_min_side_(early_min_side) {}
     void add(const PlanItem& item);
     std::vector<SpeakStep> finish();
 private:
@@ -93,6 +94,8 @@ private:
     void flush(bool more_follows);
     void push(SpeakStep step);
     size_t max_weight_;
+    size_t early_over_;       // 0: no early cut
+    size_t early_min_side_;
     std::vector<SpeakStep> steps_;
     std::vector<std::wstring> waiting_;   // bookmarks of runs without pieces: the next step takes them
     // the open run
@@ -145,6 +148,19 @@ void StepBuilder::add(const PlanItem& item) {
 // Ends the open run: its pieces, then its bookmarks. more_follows: something may come after it.
 void StepBuilder::flush(bool more_follows) {
     std::vector<TextSpan> spans = split_sentences(text_, max_weight_);
+    // The early cut (spec 3.4b C): only the Speak's first piece, the one the listener waits for.
+    const bool no_piece_yet = std::none_of(steps_.begin(), steps_.end(),
+                                           [](const SpeakStep& s) { return s.kind == SpeakStep::Kind::Piece; });
+    if (early_over_ > 0 && !spans.empty() && no_piece_yet) {
+        const TextSpan first = spans.front();
+        const std::wstring_view piece = std::wstring_view(text_).substr(first.offset, first.length);
+        if (const size_t cut = early_cut(piece, early_over_, early_min_side_)) {
+            size_t next = cut;
+            while (next < piece.size() && is_text_space(piece[next])) ++next;
+            spans.front() = {first.offset, cut, false};
+            spans.insert(spans.begin() + 1, {first.offset + next, first.length - next, first.sentence_end});
+        }
+    }
     if (more_follows && !spans.empty() && !ends_sentence(std::wstring_view(text_).substr(spans.back().offset)))
         spans.back().sentence_end = false;
     const size_t first = steps_.size();
@@ -233,8 +249,9 @@ void locate(const SpeakStep& piece, size_t pos, ULONG& begin, ULONG& end) {
 
 } // namespace
 
-std::vector<SpeakStep> build_steps(const std::vector<PlanItem>& plan, size_t max_weight) {
-    StepBuilder builder(max_weight);
+std::vector<SpeakStep> build_steps(const std::vector<PlanItem>& plan, size_t max_weight, size_t early_over,
+                                   size_t early_min_side) {
+    StepBuilder builder(max_weight, early_over, early_min_side);
     for (const PlanItem& item : plan) builder.add(item);
     return builder.finish();
 }

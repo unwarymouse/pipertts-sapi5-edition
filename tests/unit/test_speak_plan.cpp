@@ -343,3 +343,50 @@ TEST_CASE("spoken_texts: a letter run and a long word cut into pieces go on from
     CHECK(halves_said[0] == L"abcdefghijklmno");   // 15 and 15: no word of 30
     CHECK(halves_said[2] == L"pqrstuvwxyzabcd");
 }
+
+TEST_CASE("build_steps: the early cut applies to a Speak's first piece only") {
+    const std::wstring a = L"When the download has finished, open the folder and run the installer.";   // 70; cut at 31
+    const std::wstring text = a + L" " + a;
+    const auto steps = build_steps({text_item(text.c_str(), 0)}, 200, 60, 20);
+    REQUIRE(steps.size() == 3);
+    CHECK(steps[0].text == L"When the download has finished,"); CHECK_FALSE(steps[0].sentence_end);
+    CHECK(steps[0].src_offset == 0); CHECK(steps[0].src_length == 31); CHECK_FALSE(steps[0].last_in_plan);
+    CHECK(steps[1].text == L"open the folder and run the installer."); CHECK(steps[1].sentence_end);
+    CHECK(steps[1].src_offset == 32); CHECK(steps[1].src_length == 38);
+    CHECK(steps[2].text == a); CHECK(steps[2].sentence_end); CHECK(steps[2].last_in_plan);   // the second sentence stays whole
+    CHECK(steps[2].src_offset == 71);
+    const auto whole = build_steps({text_item(text.c_str(), 0)}, 200, 0, 20);                 // QuickStart off
+    REQUIRE(whole.size() == 2); CHECK(whole[0].text == a); CHECK(whole[0].sentence_end);
+    CHECK(build_steps({text_item(text.c_str(), 0)}, 200).size() == 2);                        // the default is off
+}
+
+TEST_CASE("build_steps: the early cut and what comes before the first text") {
+    const std::wstring a = L"When the download has finished, open the folder and run the installer.";
+    // A silence is no piece: the text after it is still the first piece.
+    const auto after_silence = build_steps({silence_item(200), text_item(a.c_str(), 0)}, 200, 60, 20);
+    REQUIRE(after_silence.size() == 3);
+    CHECK(after_silence[0].kind == Kind::Silence); CHECK(after_silence[1].text == L"When the download has finished,");
+    // A spell-out piece is a piece: the text after it is not cut.
+    const auto after_spell = build_steps({spell_item(L"a, b", 0, 2), text_item(a.c_str(), 10)}, 200, 60, 20);
+    REQUIRE(after_spell.size() == 2);
+    CHECK(after_spell[1].text == a);
+    // The last piece of a run that more follows keeps its rule: a cut run's second part ends no sentence when the
+    // run did not.
+    const std::wstring open = L"When the download has finished, open the folder and run the installer and then";
+    const auto run = build_steps({text_item(open.c_str(), 0), spell_item(L"x", 100, 1)}, 200, 60, 20);
+    REQUIRE(run.size() == 3);
+    CHECK_FALSE(run[0].sentence_end); CHECK_FALSE(run[1].sentence_end);
+}
+
+TEST_CASE("build_steps: bookmarks around the early cut") {
+    // "When the download has finished," <bookmark a> "open the folder and run the installer." <bookmark b>
+    const auto steps = build_steps({text_item(L"When the download has finished,", 0), bookmark_item(L"a"),
+                                    text_item(L"open the folder and run the installer.", 50), bookmark_item(L"b")}, 200, 60, 20);
+    REQUIRE(steps.size() == 2);
+    CHECK(steps[0].text == L"When the download has finished,");
+    REQUIRE(steps[0].bookmarks.size() == 1);
+    CHECK(steps[0].bookmarks[0].name == L"a"); CHECK(steps[0].bookmarks[0].char_offset == 31);   // at the cut: the end of the first part
+    CHECK(steps[1].src_offset == 50);
+    REQUIRE(steps[1].bookmarks.size() == 1);
+    CHECK(steps[1].bookmarks[0].name == L"b"); CHECK(steps[1].bookmarks[0].char_offset == steps[1].text.size());
+}
