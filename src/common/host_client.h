@@ -29,6 +29,7 @@ struct HostLocation {
     std::wstring voice_id;        // file stem
     std::wstring pipe_override;   // tests only: use this pipe name instead of pipe_name_for_voice(voice_id)
     int idle_seconds = 0;         // tests only: passed as --idle-seconds when > 0
+    int threads = 0;              // tests only: passed as --threads when > 0
 };
 
 // A connection to the host process of one voice. Not thread-safe; one per engine instance.

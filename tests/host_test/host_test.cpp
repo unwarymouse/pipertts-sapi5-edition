@@ -2,6 +2,7 @@
 //   host_test --host <PiperSapiHost.exe> --voices-dir <dir> --espeak-data <dir> --voice <id>
 #include <windows.h>
 #include <aclapi.h>
+#include <psapi.h>   // GetProcessMemoryInfo: K32GetProcessMemoryInfo in kernel32 (PSAPI_VERSION 2)
 #include <sddl.h>
 #include <cmath>
 #include <cstdio>
@@ -13,6 +14,14 @@
 
 using namespace piper_sapi;
 using namespace piper_sapi::proto;
+
+// One sentence with no comma or full stop: one long inference, for the cancel checks. A copy of
+// tests/libpiper_test/libpiper_test.cpp's kLong (the two programs share no header).
+static const char kLong[] =
+    "this single sentence goes on and on without any comma or full stop so that the voice model has to "
+    "render every word of it in one long inference that takes many times longer than the moment the test "
+    "waits before it asks the synthesizer to stop and then measures how quickly the call returns to it "
+    "and whether the next sentence still works after that";
 
 static int g_failures = 0;
 #define CHECK(cond, what) do { if (cond) std::printf("  ok   %s\n", what); else { std::printf("  FAIL %s\n", what); ++g_failures; } } while (0)
@@ -78,12 +87,62 @@ static bool wait_for_pipe(const std::wstring& name, DWORD timeout_ms) {
     }
 }
 
+// The host's log for `voice`, where main.cpp's serve_voice opens it.
+static std::wstring host_log_path(const std::wstring& voice) {
+    return join_path(join_path(local_app_data_dir(), L"Piper TTS\\logs"), L"host-" + sanitize_voice_id(voice) + L".log");
+}
+
+// The bytes of `path` from `offset` on; empty when it cannot be read. Opened with the logger's sharing.
+static std::string read_file_from(const std::wstring& path, long long offset) {
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    std::string out;
+    LARGE_INTEGER size{}, at{};
+    at.QuadPart = offset;
+    if (GetFileSizeEx(h, &size) && size.QuadPart > offset && SetFilePointerEx(h, at, nullptr, FILE_BEGIN)) {
+        out.resize(static_cast<size_t>(size.QuadPart - offset));
+        DWORD n = 0;
+        if (!ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &n, nullptr)) n = 0;
+        out.resize(n);
+    }
+    CloseHandle(h);
+    return out;
+}
+
+static long long file_size(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return 0;
+    return static_cast<long long>(data.nFileSizeHigh) << 32 | data.nFileSizeLow;
+}
+
+// What was appended to the log at `path` since it was `from` bytes long. The logger rotates at 1 MiB (the file
+// becomes <path>.1): then the rest of the old file and all of the new one.
+static std::string appended_since(const std::wstring& path, long long from) {
+    if (file_size(path) >= from) return read_file_from(path, from);
+    return read_file_from(path + L".1", from) + read_file_from(path, 0);
+}
+
+// The first line of `text` that contains `what`, without its line break; empty when there is none.
+static std::string line_with(const std::string& text, const char* what) {
+    const size_t at = text.find(what);
+    if (at == std::string::npos) return {};
+    const size_t begin = text.rfind('\n', at), end = text.find('\n', at);
+    const size_t from = begin == std::string::npos ? 0 : begin + 1;
+    std::string line = text.substr(from, end == std::string::npos ? std::string::npos : end - from);
+    while (!line.empty() && line.back() == '\r') line.pop_back();
+    return line;
+}
+
 int wmain(int argc, wchar_t** argv) {
     HostLocation loc;
     loc.host_exe = arg(argc, argv, L"--host"); loc.voices_dir = arg(argc, argv, L"--voices-dir");
     loc.espeak_data = arg(argc, argv, L"--espeak-data"); loc.voice_id = arg(argc, argv, L"--voice");
     if (loc.host_exe.empty() || loc.voices_dir.empty() || loc.espeak_data.empty() || loc.voice_id.empty()) { std::printf("usage: see file header\n"); return 3; }
     loc.pipe_override = L"\\\\.\\pipe\\PiperTTS.hosttest." + std::to_wstring(GetCurrentProcessId());
+
+    const std::wstring log_path = host_log_path(loc.voice_id);
+    const long long log_at_start = file_size(log_path);   // section 15 reads what this test's hosts logged since
 
     std::printf("1. connect (spawns the host)\n");
     HostClient c; std::wstring err;
@@ -254,7 +313,118 @@ int wmain(int argc, wchar_t** argv) {
       if (second != INVALID_HANDLE_VALUE) CloseHandle(second);
       if (server != INVALID_HANDLE_VALUE) CloseHandle(server); }
 
-    std::printf("13. shutdown\n");
+    std::printf("13. a CANCEL ends the inference that is running\n");
+    ULONGLONG long_ms = 0, short_ms = 0;
+    { const ULONGLONG tl = GetTickCount64();
+      auto full = synth_and_collect(c, kLong);
+      long_ms = GetTickCount64() - tl;
+      CHECK(full.got_done && full.done.status == kDoneOk && !full.audio.empty(), "the long sentence synthesizes");
+      const ULONGLONG ts = GetTickCount64();
+      auto quick = synth_and_collect(c, "Hello again.");
+      short_ms = GetTickCount64() - ts;
+      CHECK(quick.got_done && quick.done.status == kDoneOk && !quick.audio.empty(), "so does a short one");
+      std::printf("  uncancelled: the long sentence %llu ms, \"Hello again.\" %llu ms\n", long_ms, short_ms); }
+    const bool timed = long_ms >= 400;
+    if (!timed) {
+        std::printf("  the long sentence takes under 400 ms here: the timing checks are skipped\n");
+    } else {
+        SynthRequest rl; rl.request_id = c.next_request_id(); rl.text = kLong;
+        SynthRequest rs; rs.request_id = c.next_request_id(); rs.text = "Hello again.";
+        bool sent = c.send_synth(rl);
+        Sleep(30);                                        // the long one is being synthesized
+        sent = c.send_synth(rs) && sent;                  // and the short one waits behind it
+        sent = c.send_cancel(rl.request_id) && sent;
+        const ULONGLONG cancel_at = GetTickCount64();
+        CHECK(sent, "the long request, a short one behind it and a CANCEL for the long one sent");
+        DoneMsg long_done{}, short_done{};
+        bool got_long = false, got_short = false;
+        ULONGLONG long_at = 0, short_at = 0;
+        size_t short_samples = 0;
+        while ((!got_long || !got_short) && GetTickCount64() - cancel_at < 30000) {
+            Frame f;
+            const auto st = c.read(f, 500);
+            if (st == PipeStream::ReadStatus::Timeout) continue;
+            if (st != PipeStream::ReadStatus::Ok) break;
+            if (f.type == MsgType::Audio) {
+                AudioFrame a;
+                if (decode_audio(f.payload, a) && a.request_id == rs.request_id) short_samples += a.pcm.size();
+            } else if (f.type == MsgType::Done) {
+                DoneMsg d;
+                if (!decode_done(f.payload, d)) continue;
+                if (d.request_id == rl.request_id) { long_done = d; got_long = true; long_at = GetTickCount64() - cancel_at; }
+                if (d.request_id == rs.request_id) { short_done = d; got_short = true; short_at = GetTickCount64() - cancel_at; }
+            }
+        }
+        std::printf("  after the CANCEL: the long one's DONE (status %u) at %llu ms, the short one's (status %u, %zu samples) at %llu ms\n",
+                    long_done.status, long_at, short_done.status, short_samples, short_at);
+        CHECK(got_long && long_done.status == kDoneCancelled && long_at <= 150,
+              "the long one's DONE says cancelled within 150 ms of the CANCEL");
+        CHECK(got_short && short_done.status == kDoneOk && short_samples > 0 && short_at <= 150 + short_ms + 100,
+              "the short one is done, with audio, within 150 ms plus its own time (and 100 ms) of the CANCEL");
+    }
+
+    std::printf("14. a client that leaves ends its inference too\n");
+    if (!timed) {
+        std::printf("  the long sentence takes under 400 ms here: skipped\n");
+    } else {
+        HostClient d; std::wstring e;
+        const bool up = d.connect(loc, 30000, [] { return false; }, e) == HostClient::ConnectResult::Ok;
+        CHECK(up, "a second client connected");
+        if (up) {
+            SynthRequest r; r.request_id = d.next_request_id(); r.text = kLong;
+            CHECK(d.send_synth(r), "it asked for the long sentence");
+            Sleep(30);
+            d.close();
+            const ULONGLONG tl = GetTickCount64();
+            auto after = synth_and_collect(c, "Hello again.");
+            const ULONGLONG ms = GetTickCount64() - tl;
+            std::printf("  the first client's \"Hello again.\" done %llu ms after the second client closed\n", ms);
+            CHECK(after.got_done && after.done.status == kDoneOk && !after.audio.empty() && ms <= 150 + short_ms + 100,
+                  "the first client's next request is done within 150 ms plus its own time (and 100 ms) of the close");
+        }
+    }
+
+    std::printf("15. --threads\n");
+    { const std::string first = line_with(appended_since(log_path, log_at_start), "synthesis threads: ");
+      std::printf("  the first host: %s\n", first.empty() ? "(no such log line)" : first.c_str());
+      CHECK(!first.empty() && first.find("(automatic") != std::string::npos, "the first host logged its automatic thread count");
+      HostLocation single = loc; single.pipe_override = loc.pipe_override + L".t1"; single.threads = 1;
+      const long long log_before = file_size(log_path);
+      HANDLE p = nullptr; std::wstring e;
+      CHECK(HostClient::spawn_host(single, &p, e), "a host with --threads 1 spawned");
+      // Its pipe first, so connect() attaches to this host and not to one it would start itself (as in section 9).
+      const bool listening = p && wait_for_pipe(HostClient::pipe_name(single), 10000);
+      CHECK(listening, "its pipe is up");
+      HostClient client;
+      const bool up = listening && client.connect(single, 30000, [] { return false; }, e) == HostClient::ConnectResult::Ok;
+      CHECK(up, "connected to it");
+      if (up) {
+          auto hello = synth_and_collect(client, "Hello again.");
+          CHECK(hello.got_done && hello.done.status == kDoneOk && !hello.audio.empty(), "it synthesizes");
+          const std::string line = line_with(appended_since(log_path, log_before), "synthesis threads: 1 (--threads");
+          std::printf("  the second host: %s\n", line.empty() ? "(no such log line)" : line.c_str());
+          CHECK(!line.empty(), "it logged synthesis threads: 1 (--threads ...)");
+          const DWORD priority = GetPriorityClass(p);
+          std::printf("  its priority class: 0x%lX\n", static_cast<unsigned long>(priority));
+          CHECK(priority == ABOVE_NORMAL_PRIORITY_CLASS, "it runs at above-normal priority");
+          std::printf("  the arena gives its memory back\n");
+          auto big = synth_and_collect(client, kLong);
+          auto hello_again = synth_and_collect(client, "Hello again.");
+          CHECK(big.got_done && big.done.status == kDoneOk && hello_again.got_done && hello_again.done.status == kDoneOk,
+                "the long sentence in full, then \"Hello again.\"");
+          PROCESS_MEMORY_COUNTERS pmc{}; pmc.cb = sizeof pmc;
+          const bool read = GetProcessMemoryInfo(p, &pmc, sizeof pmc) != FALSE;
+          std::printf("  working set %.1f MB (peak %.1f MB)\n", pmc.WorkingSetSize / 1048576.0, pmc.PeakWorkingSetSize / 1048576.0);
+          CHECK(read && pmc.WorkingSetSize < size_t{240} << 20, "its working set at rest is below 240 MB");
+          CHECK(client.send_shutdown(), "shutdown sent to it");
+          { Frame f; CHECK(client.read(f, 5000) == PipeStream::ReadStatus::Ok && f.type == MsgType::Done, "done after shutdown"); }
+          client.close();
+          DWORD code = 99;
+          CHECK(wait_exit(p, 10000, &code) && code == 0, "it exited with 0");
+      }
+      if (p) CloseHandle(p); }
+
+    std::printf("16. shutdown\n");
     CHECK(c.send_shutdown(), "shutdown sent");
     { Frame f; const auto st = c.read(f, 5000); CHECK(st == PipeStream::ReadStatus::Ok && f.type == MsgType::Done, "done after shutdown"); }
     c.close();

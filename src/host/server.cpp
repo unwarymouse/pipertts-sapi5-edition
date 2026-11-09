@@ -315,7 +315,10 @@ void Server::cancel_jobs_of(const Connection* conn, uint32_t request_id) {
                 ++it;
             }
         }
-        if (current_cancel_ && current_conn_ == conn && (request_id == 0 || current_id_ == request_id)) *current_cancel_ = true;
+        if (current_cancel_ && current_conn_ == conn && (request_id == 0 || current_id_ == request_id)) {
+            *current_cancel_ = true;
+            synth_.cancel();   // under the queue lock, like the worker's reset: it meets this job, never the next
+        }
     }
     for (const Job& job : dropped) {   // never started; posted outside the queue lock (lock order, see server.h)
         job.conn->post(MsgType::Done, proto::encode_done({job.req.request_id, proto::kDoneCancelled}));
@@ -331,6 +334,7 @@ void Server::worker() {
             std::unique_lock lock(queue_mutex_);
             queue_cv_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
             if (stopping_) return;
+            synth_.reset_cancel();   // under the queue lock: a cancel_jobs_of for the previous job cannot land after it
             job = std::move(queue_.front());
             queue_.pop_front();
             current_cancel_ = job.cancelled;

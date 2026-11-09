@@ -9,6 +9,7 @@ add_library(piper_common STATIC
   resample.cpp
   settings.cpp
   speak_plan.cpp
+  synth_tuning.cpp
   text_rules.cpp
   text_split.cpp
   utf.cpp

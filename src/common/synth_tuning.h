@@ -1,0 +1,42 @@
+#pragma once
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace piper_sapi {
+
+// How the voice host sets up ONNX Runtime (spec 3.4b A): the thread count and the session options the benchmark of
+// 2026-11-08 led to (docs/research/latency). One place, so the next benchmark changes one file.
+constexpr int kAutoThreadCap = 4;       // automatic: the performance cores, at most this many
+constexpr int kMaxSynthThreads = 64;    // the most --threads and the Threads setting may ask for
+constexpr bool kHostAboveNormalPriority = true;   // 38.5 % less time when the machine is busy, nothing lost when idle
+
+struct SynthThreads {
+    int count = 1;
+    const char* source = "automatic";   // "automatic", "Threads setting" or "--threads"
+};
+
+// The first that applies: command_line (--threads N; 0 = not given), setting (HKCU Threads; 0 = automatic), then
+// performance_cores, at most kAutoThreadCap. A value outside 1..kMaxSynthThreads counts as not given. At least 1.
+SynthThreads choose_synth_threads(int command_line, int setting, int performance_cores);
+
+// How many of the cores (one efficiency class per core) belong to the highest class: all of them on a CPU whose
+// cores are alike, the performance cores on a hybrid one. At least 1.
+int count_performance_cores(const std::vector<int>& efficiency_classes);
+// The same for this machine (GetLogicalProcessorInformationEx, RelationProcessorCore); 1 when Windows will not say.
+int performance_core_count();
+
+// What PiperSynth::load passes to libpiper besides the paths.
+struct SynthTuning {
+    int threads = 1;
+    int graph_optimization_level = 0;                               // 0 = libpiper's own (basic)
+    bool cpu_mem_arena = false;
+    std::vector<std::pair<std::string, std::string>> session_config;   // ONNX Runtime session configuration entries
+    std::vector<std::pair<std::string, std::string>> run_config;       // run configuration entries, for every inference
+};
+// The adopted options with `threads` threads: the CPU memory arena on (about 1.8 times faster: ONNX Runtime keeps
+// and reuses the memory of an inference's intermediate tensors), its shrinkage after each run (the host rests at
+// about 175 MB instead of the arena's peak) and thread spinning off (the same speed for less CPU time).
+SynthTuning synth_tuning(int threads);
+
+} // namespace piper_sapi

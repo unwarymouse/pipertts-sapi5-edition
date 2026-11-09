@@ -14,7 +14,9 @@
 #include "paths.h"
 #include "pipe_io.h"
 #include "server.h"
+#include "settings.h"
 #include "synth.h"
+#include "synth_tuning.h"
 #include "version.h"
 
 using namespace piper_sapi;
@@ -34,12 +36,14 @@ constexpr DWORD kExitWaitMs = 5000;   // then the hosts that said DONE get this 
 const wchar_t kUsage[] =
     L"usage:\n"
     L"  PiperSapiHost.exe --voice <id> --voices-dir <dir> --espeak-data <dir> [--idle-seconds N] [--pipe <name>]\n"
+    L"                    [--threads N]   (1..64 synthesis threads; default: the Threads setting, else automatic)\n"
     L"  PiperSapiHost.exe --shutdown --voice <id> [--pipe <name>]\n"
     L"  PiperSapiHost.exe --shutdown-all --voices-dir <dir>\n";
 
 struct Args {
     std::wstring voice, voices_dir, espeak_data, pipe;
     int idle_seconds = 600;
+    int threads = 0;   // --threads N, 1..kMaxSynthThreads; 0 = not given
     bool shutdown = false, shutdown_all = false;
 };
 
@@ -59,6 +63,11 @@ bool parse_args(int argc, wchar_t** argv, Args& a) {
             const long n = std::wcstol(value.c_str(), &end, 10);
             if (value.empty() || *end != L'\0' || n < 1) return false;
             a.idle_seconds = static_cast<int>(n);
+        } else if (option == L"--threads") {
+            wchar_t* end = nullptr;
+            const long n = std::wcstol(value.c_str(), &end, 10);
+            if (value.empty() || *end != L'\0' || n < 1 || n > kMaxSynthThreads) return false;
+            a.threads = static_cast<int>(n);
         } else {
             return false;
         }
@@ -219,6 +228,10 @@ void shutdown_one(const std::wstring& pipe_name) {
 int serve_voice(const Args& a) {
     Logger& log = global_log();
     log.open(join_path(join_path(local_app_data_dir(), L"Piper TTS\\logs"), L"host-" + sanitize_voice_id(a.voice) + L".log"));
+    // Speech is what the user waits on: under load (a build, a game) above-normal priority keeps it from queueing
+    // behind normal work (research note 2026-11-08, section 4); idle, it changes nothing.
+    if (kHostAboveNormalPriority && !SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
+        log.log("cannot raise the host's priority to above normal (error %lu)", GetLastError());
     host::ServerOptions opts{a.pipe.empty() ? pipe_name_for_voice(a.voice) : a.pipe, a.idle_seconds};
     if (opts.pipe_name.empty()) {   // pipe_name_for_voice: the process token's user SID could not be read
         log.log("not serving voice %ls: cannot determine the current user (its SID is part of the pipe name)", a.voice.c_str());
@@ -235,12 +248,16 @@ int serve_voice(const Args& a) {
     }
     log.log("host %s serving voice %ls on %ls (idle exit after %d s)", PIPER_SAPI_VERSION_STRING, a.voice.c_str(),
             opts.pipe_name.c_str(), a.idle_seconds);
+    const int cores = performance_core_count();
+    const SynthThreads threads = choose_synth_threads(a.threads, load_user_settings().threads, cores);
+    log.log("synthesis threads: %d (%s; %d performance cores)", threads.count, threads.source, cores);
+    const SynthTuning tuning = synth_tuning(threads.count);
     std::atomic<bool> load_ok{false}, run_finished{false};
     std::thread loader([&] {
         const ULONGLONG t0 = GetTickCount64();
         std::string load_error;
         const bool ok = synth.load(join_path(a.voices_dir, a.voice + L".onnx"), join_path(a.voices_dir, a.voice + L".onnx.json"),
-                                   a.espeak_data, load_error);
+                                   a.espeak_data, tuning, load_error);
         if (ok) {
             log.log("voice %ls loaded in %llu ms (%d Hz, %d speakers, piper %s)", a.voice.c_str(), GetTickCount64() - t0,
                     synth.config().sample_rate, synth.config().num_speakers, synth.piper_version().c_str());

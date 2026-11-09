@@ -36,11 +36,12 @@ float clamp_or(float value, float lo, float hi, float fallback) {
 } // namespace
 
 PiperSynth::~PiperSynth() {
-    if (synth_) piper_free(synth_);   // also terminates espeak-ng, hence one synthesizer per process, freed at exit
+    // piper_free also terminates espeak-ng, hence one synthesizer per process, freed at exit
+    if (piper_synthesizer* s = synth_.load()) piper_free(s);
 }
 
 bool PiperSynth::load(const std::wstring& model_path, const std::wstring& config_path, const std::wstring& espeak_data_dir,
-                      std::string& error) {
+                      const SynthTuning& tuning, std::string& error) {
     if (synth_) { error = "a voice is already loaded"; return false; }
     if (!load_piper_dll(error)) return false;
     if (!file_exists(model_path)) { error = "voice model not found: " + to_utf8(model_path); return false; }
@@ -58,9 +59,28 @@ bool PiperSynth::load(const std::wstring& model_path, const std::wstring& config
     // A corrupt model or an unexpected config throws a C++ exception through libpiper's extern "C" API. /EHsc lets
     // the compiler assume extern "C" functions never throw, so these handlers survive only because this block
     // also makes C++ calls that can throw (path_for_libpiper builds std::strings): keep one in it.
+    piper_synthesizer* synth = nullptr;
     try {
-        synth_ = piper_create(path_for_libpiper(model_path).c_str(), path_for_libpiper(config_path).c_str(),
-                              path_for_libpiper(espeak_data_dir).c_str());
+        piper_create_options options;
+        piper_init_create_options(&options);
+        const std::string model = path_for_libpiper(model_path), config_file = path_for_libpiper(config_path),
+                          espeak = path_for_libpiper(espeak_data_dir);
+        options.model_path = model.c_str();
+        options.config_path = config_file.c_str();
+        options.espeak_data_path = espeak.c_str();
+        options.intra_op_num_threads = tuning.threads;
+        options.graph_optimization_level = tuning.graph_optimization_level;
+        options.enable_cpu_mem_arena = tuning.cpu_mem_arena ? 1 : 0;
+        // key, value, ..., NULL; the strings live in `tuning`, which outlives the call
+        std::vector<const char*> entries;
+        for (const auto& [key, value] : tuning.session_config) { entries.push_back(key.c_str()); entries.push_back(value.c_str()); }
+        entries.push_back(nullptr);
+        options.session_config = tuning.session_config.empty() ? nullptr : entries.data();
+        std::vector<const char*> run_entries;
+        for (const auto& [key, value] : tuning.run_config) { run_entries.push_back(key.c_str()); run_entries.push_back(value.c_str()); }
+        run_entries.push_back(nullptr);
+        options.run_config = tuning.run_config.empty() ? nullptr : run_entries.data();
+        synth = piper_create_with_options(&options);
     } catch (const std::exception& e) {
         error = std::string("piper_create failed: ") + e.what();
         return false;
@@ -68,9 +88,18 @@ bool PiperSynth::load(const std::wstring& model_path, const std::wstring& config
         error = "piper_create failed with an exception";
         return false;
     }
-    if (!synth_) { error = "piper_create failed"; return false; }
+    if (!synth) { error = "piper_create failed"; return false; }
     config_ = std::move(config);
+    synth_ = synth;   // published last: cancel() and synthesize() see a synthesizer only once the load is complete
     return true;
+}
+
+void PiperSynth::cancel() {
+    if (piper_synthesizer* s = synth_.load()) piper_synthesize_cancel(s);
+}
+
+void PiperSynth::reset_cancel() {
+    if (piper_synthesizer* s = synth_.load()) piper_synthesize_reset_cancel(s);
 }
 
 std::string PiperSynth::piper_version() const {
@@ -80,8 +109,9 @@ std::string PiperSynth::piper_version() const {
 
 uint32_t PiperSynth::synthesize(const proto::SynthRequest& req, const std::function<bool()>& cancelled,
                                 const std::function<void(std::vector<int16_t>&&, uint32_t)>& on_chunk, std::string& error) {
-    if (!synth_) { error = "no voice loaded"; return proto::kDoneError; }
-    piper_synthesize_options opts = piper_default_synthesize_options(synth_);
+    piper_synthesizer* const synth = synth_.load();
+    if (!synth) { error = "no voice loaded"; return proto::kDoneError; }
+    piper_synthesize_options opts = piper_default_synthesize_options(synth);
     opts.speaker_id = std::clamp(req.speaker_id, 0, std::max(0, config_.num_speakers - 1));
     opts.length_scale = clamp_or(req.length_scale, 0.25f, 4.0f, opts.length_scale);
     opts.noise_scale = clamp_or(req.noise_scale, 0.0f, 2.0f, opts.noise_scale);
@@ -89,22 +119,25 @@ uint32_t PiperSynth::synthesize(const proto::SynthRequest& req, const std::funct
     // As in load(): /EHsc assumes extern "C" functions never throw, so these handlers catch libpiper's exceptions
     // only because this block also makes C++ calls that can throw (to_pcm16_22050, on_chunk, cancelled): keep one.
     try {
-        if (piper_synthesize_start(synth_, req.text.c_str(), &opts) != PIPER_OK) { error = "piper_synthesize_start failed"; return proto::kDoneError; }
+        if (piper_synthesize_start(synth, req.text.c_str(), &opts) != PIPER_OK) { error = "piper_synthesize_start failed"; return proto::kDoneError; }
         uint32_t index = 0;
         int rc = PIPER_OK;
         // The chunk that comes back together with PIPER_DONE carries the last sentence: consume it before stopping.
         do {
             piper_audio_chunk chunk{};
-            rc = piper_synthesize_next(synth_, &chunk);
+            rc = piper_synthesize_next(synth, &chunk);
+            if (rc == PIPER_CANCELLED) return proto::kDoneCancelled;   // cancel() ended the inference
             if (rc < 0) { error = "piper_synthesize_next failed"; return proto::kDoneError; }
             if (chunk.num_samples > 0) on_chunk(to_pcm16_22050(chunk.samples, chunk.num_samples, chunk.sample_rate), index++);
             if (cancelled()) return proto::kDoneCancelled;
             if (chunk.is_last) break;
         } while (rc != PIPER_DONE);
     } catch (const std::exception& e) {
+        if (cancelled()) return proto::kDoneCancelled;   // an error while the job is cancelled answers as a cancel
         error = std::string("exception in libpiper: ") + e.what();
         return proto::kDoneError;
     } catch (...) {
+        if (cancelled()) return proto::kDoneCancelled;
         error = "exception in libpiper";
         return proto::kDoneError;
     }

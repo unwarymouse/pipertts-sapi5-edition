@@ -18,11 +18,15 @@ struct UserSettings {
     int sentence_pause_ms = 200;
     bool debug = false;
     int volume_boost = 100;             // percent, 0..200: multiplies the engine's gain (spec 3.4a)
+    // Threads: 0 = automatic, else 1..64; hidden, read by the voice host when it starts (spec 3.4b). A value the
+    // product never writes: save_user_settings leaves it as the user stored it.
+    int threads = 0;
     bool operator==(const UserSettings&) const = default;
 };
 
 // Never fails: a missing key or value yields the defaults above. Out-of-range values are clamped
-// (speed to -10..10, sentence_pause_ms to 0..5000, speaker_id to >= 0, volume_boost to 0..200).
+// (speed to -10..10, sentence_pause_ms to 0..5000, speaker_id to >= 0, volume_boost to 0..200, threads to 0 when
+// over 64).
 UserSettings load_user_settings(const wchar_t* subkey = kUserSettingsKey, HKEY root = HKEY_CURRENT_USER);
 bool save_user_settings(const UserSettings& s, const wchar_t* subkey = kUserSettingsKey, HKEY root = HKEY_CURRENT_USER);
 bool delete_user_settings(const wchar_t* subkey, HKEY root = HKEY_CURRENT_USER);

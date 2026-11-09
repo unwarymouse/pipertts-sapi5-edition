@@ -10,6 +10,26 @@ TEST_CASE("defaults when nothing is stored") {
     CHECK(s.active_voice.empty()); CHECK(s.speaker_id == 0); CHECK(s.speed == 0);
     CHECK_FALSE(s.noise_scale.has_value()); CHECK_FALSE(s.noise_w.has_value());
     CHECK(s.sentence_pause_ms == 200); CHECK_FALSE(s.debug); CHECK(s.volume_boost == 100);
+    CHECK(s.threads == 0);
+}
+
+TEST_CASE("Threads: read when stored, 0 when over 64, never written by save") {
+    delete_user_settings(kTestKey);
+    const auto store = [](DWORD v) {
+        return RegSetKeyValueW(HKEY_CURRENT_USER, kTestKey, L"Threads", REG_DWORD, &v, sizeof v) == ERROR_SUCCESS;
+    };
+    REQUIRE(store(8));
+    CHECK(load_user_settings(kTestKey).threads == 8);
+    REQUIRE(store(64));
+    CHECK(load_user_settings(kTestKey).threads == 64);
+    REQUIRE(store(65));
+    CHECK(load_user_settings(kTestKey).threads == 0);
+    REQUIRE(store(8));
+    UserSettings s = load_user_settings(kTestKey);
+    s.threads = 3;   // whatever the struct holds, save leaves the stored value alone
+    REQUIRE(save_user_settings(s, kTestKey));
+    CHECK(load_user_settings(kTestKey).threads == 8);
+    delete_user_settings(kTestKey);
 }
 
 TEST_CASE("save and load round trip, including negative speed and optional floats") {

@@ -131,6 +131,7 @@ bool HostClient::spawn_host(const HostLocation& where, HANDLE* process, std::wst
                            quoted(absolute(where.voices_dir)) + L" --espeak-data " + quoted(absolute(where.espeak_data));
     if (!where.pipe_override.empty()) cmdline += L" --pipe " + quoted(where.pipe_override);
     if (where.idle_seconds > 0) cmdline += L" --idle-seconds " + std::to_wstring(where.idle_seconds);
+    if (where.threads > 0) cmdline += L" --threads " + std::to_wstring(where.threads);
     const std::wstring dir = parent_directory(exe);
     STARTUPINFOW si{};
     si.cb = sizeof si;
