@@ -19,7 +19,7 @@ connection, and Piper TTS is free software under the GNU GPL v3.
   the next line), the voice used to finish synthesizing the sentence nobody would hear, and the next one
   waited behind it; now that work ends within about 15 ms.
 - A long first sentence starts after its first clause: the voice speaks the part up to the first comma,
-  semicolon, colon or dash while it prepares the rest.
+  semicolon, colon or dash followed by a space while it prepares the rest.
 - Nothing to set: there is no new control in the settings window.
 
 **1.4.0**
@@ -96,8 +96,9 @@ voice it loaded until it closes, so Setup asks you to restart Windows. The faste
 interrupted sentence that stops at once belong to the voice host, which Setup stops before it copies the
 files: they arrive with the next thing the screen reader says, which starts the new host. The early start of
 a long first sentence belongs to the part the screen reader holds, and arrives after the restart. If the
-screen reader spoke while Setup was still copying, the host it started may run with the old Piper library
-and speak as 1.4.0 did until the restart; its log (see Troubleshooting) then says so.
+screen reader spoke while Setup was still copying, the voice host it started is most likely still 1.4.0's:
+it speaks as 1.4.0 did, and Windows replaces it at the restart Setup asks for. You can tell from the host's
+log (see Troubleshooting): a 1.5 host writes a line starting with `synthesis threads:` when it starts.
 
 ## Use it
 
@@ -123,13 +124,14 @@ SAPI 5 tab). Programs built on `System.Speech` or the `SAPI.SpVoice` object find
 Settings → Ease of Access → Narrator). This is not guaranteed.
 
 **Response time.** Speech starts when the voice has synthesized its first piece of text. Since 1.5.0 the
-voice host uses up to four processor cores for a sentence, and on its own never every processor the
-computer has, so the screen reader keeps one to itself; an interrupted sentence stops at once instead of delaying the
-next one; and a long first sentence starts speaking after its first comma, semicolon, colon or dash. On the
-developer's 16-core computer, in two runs, a sentence of 72 characters took 248 and 233 ms to synthesize
-with 1.4.0's settings and 89 and 80 ms with 1.5.0's. How much faster your computer gets depends on its
-processor: one with two cores and no second thread per core uses one synthesis thread, as 1.4.0 did, and
-gains roughly 1.3 to 1.5 times. There is nothing to set. The voice host uses more memory than in 1.4.0:
+voice host uses up to four processor cores for a sentence. It always leaves at least one processor thread
+free for the screen reader, unless you set `Threads` yourself (see Troubleshooting). An interrupted sentence
+stops at once instead of delaying the next one, and a long first sentence starts speaking after its first
+comma, semicolon, colon or dash followed by a space. On the developer's 16-core computer, with one of the
+developer's own voices, in two runs, a sentence of 72 characters took 248 and 233 ms to synthesize with
+1.4.0's settings and 89 and 80 ms with 1.5.0's. How much faster your computer gets depends on its processor:
+one with two cores and no second thread per core uses one synthesis thread, as 1.4.0 did, and should gain
+roughly 1.3 to 1.5 times, an estimate from the developer's machine. There is nothing to set. The voice host uses more memory than in 1.4.0:
 with a medium voice it rests at about 140 to 195 MB (about 105 to 110 MB in 1.4.0), and while it synthesizes
 a long piece of text it needs about 300 to 400 MB (about 255 to 315 MB in 1.4.0), about 720 to 830 MB at the
 slowest Speed (about 570 to 700 MB in 1.4.0).
@@ -327,7 +329,7 @@ and secure screens; programs you run as administrator share your account's host,
 the voice from your other programs.
 
 **The first sentence after a break is slow.** The voice host starts when a program first speaks and
-closes after 10 minutes without use, to free memory. The first sentence after that takes about a second
+closes 10 minutes after the last program that spoke through it has closed, to free memory. The first sentence after that takes about a second
 longer while the voice loads.
 
 **Two hidden settings for the response time.** Nothing in Piper TTS writes them and the settings window has
@@ -340,8 +342,8 @@ command prompt as `Debug` is above.
 - `Threads`: how many processor threads the voice host uses for a sentence, 1 to 64; absent, 0 or a number
   above 64 means automatic (the performance cores, at most 4, and never every logical processor). It is read
   only when the voice host starts. A running host stays as long as any program has the voice open (a
-  screen reader that speaks with Piper TTS has it open while it runs) and for ten minutes after the last one closes, so for a new value
-  close the screen reader and every other program that speaks with Piper TTS, wait ten minutes, then start
+  screen reader that speaks with Piper TTS has it open while it runs) and for ten minutes after the last
+  one closes, so for a new value close the screen reader and every other program that speaks with Piper TTS, wait ten minutes, then start
   the screen reader again; restarting Windows does the same. The lines that `host-<voice>.log` gets when
   the host starts say how many threads it chose and why ("synthesis threads: ...").
 

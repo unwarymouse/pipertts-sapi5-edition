@@ -63,7 +63,8 @@ SynthTuning synth_tuning(int threads);
 // The host's log line on what it set up, read from `tuning` and the priority it got, never fixed text:
 // "session: memory arena on|off, shrinks after each run|keeps its memory, thread spinning off|on; priority " then
 // "above normal", "normal (the synthesis threads use every logical processor)", "normal (it could not be raised:
-// error <raise_error>)" or, when this build never raises it, "normal". The host test reads it: the working set alone cannot tell an arena that is off.
+// error <raise_error>)" or, when this build never raises it, "normal". The host test reads it: the working set
+// alone cannot tell an arena that is off.
 std::string describe_session(const SynthTuning& tuning, HostPriority priority, unsigned long raise_error = 0);
 
 } // namespace piper_sapi
