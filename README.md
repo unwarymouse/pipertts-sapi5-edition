@@ -431,8 +431,11 @@ From the repository root, in this order (the elevated steps need a command promp
 
 `python build.py all` runs libpiper (when missing), build, test, stage and installer in one go.
 `register-dev` refuses to run while the installed product owns the voice entry, and `test_installer.ps1`
-stops when Piper TTS is installed (pass `-Force` to install over it and remove it). The version number
-lives in `VERSION`.
+stops when Piper TTS is installed (pass `-Force` to install over it and remove it). A screen reader that
+speaks through Piper TTS keeps the voice's DLL loaded until it exits, whatever voice it is switched to, so
+restart it on another voice before the installer test or an install over the product:
+`tools\nvda_switch.ps1 -To temp` does that for NVDA without changing its saved settings, and `-To normal`
+puts it back. The version number lives in `VERSION`.
 
 Repository layout:
 
@@ -445,7 +448,7 @@ Repository layout:
 | `tests/` | unit tests (doctest), the host test, the libpiper test (`libpiper_test/`), the benchmark (`bench/`), the SAPI smoke test, test data |
 | `patches/` | `libpiper/`: the patch `build.py libpiper` applies to piper1-gpl v1.8.0 (session options and the cancel call) |
 | `installer/` | Inno Setup script, the installer's information page, the icon |
-| `tools/` | the installer test, the icon generator, the bias checker, the host log analyser (`analyze_host_log.py`); `fetch` unpacks Inno Setup here |
+| `tools/` | the installer test, the icon generator, the bias checker, the host log analyser (`analyze_host_log.py`), `nvda_switch.ps1` (restarts NVDA off Piper TTS for a release, and back); `fetch` unpacks Inno Setup here |
 | `LICENSES/` | licence texts installed with the product |
 | `vendor/` | single-header libraries: doctest and nlohmann/json (versions and hashes in `vendor/README.md`) |
 | `voices/` | the included voice's config and model card (the model itself is downloaded, see above) |
