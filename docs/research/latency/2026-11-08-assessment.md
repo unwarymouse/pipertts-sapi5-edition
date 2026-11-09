@@ -141,13 +141,13 @@ under about 10 % cannot be told from noise in those numbers.
 
 | Setting | Decision | Why |
 |---|---|---|
-| Threads | the performance cores, at most **4** (`kAutoThreadCap`) | Rule 1 on the curve measured under the configuration that ships (arena with shrinkage) yields 4 on the bundled voice in both clean passes and on the user's voice in the one clean pass. The margin between 3 and 4 is inside the spread of two runs of the same configuration (up to 7.9 % between two clean runs), and 8 threads are 3 to 5 % faster still for twice the cores. In part 6, 3 threads were 1 to 11 % slower than 4. 4 is also what upstream piper chose after v1.8.0. |
+| Threads | the performance cores, at most **4** (`kAutoThreadCap`) and at most one less than the logical processors | The last limit came from the whole-branch review, not from a measurement: on a CPU without a second thread per core the cores are every logical processor, and the host must leave one to the screen reader and the speaking program (4 such cores give 3 threads, which part 3 suggests costs about 9 %; 2 give 1). Rule 1 on the curve measured under the configuration that ships (arena with shrinkage) yields 4 on the bundled voice in both clean passes and on the user's voice in the one clean pass. The margin between 3 and 4 is inside the spread of two runs of the same configuration (up to 7.9 % between two clean runs), and 8 threads are 3 to 5 % faster still for twice the cores. In part 6, 3 threads were 1 to 11 % slower than 4. 4 is also what upstream piper chose after v1.8.0. |
 | CPU memory arena | **on** (`enable_cpu_mem_arena = 1`) | 1.7 to 2.0 times faster at 3 threads on both voices, on every text, with identical audio, in every pass. Without the arena ONNX Runtime allocates and frees each intermediate tensor on every inference. |
 | Arena shrinkage | **on** (run option `memory.enable_memory_arena_shrinkage` = `cpu:0`) | The arena alone keeps the working set at its peak (about 300 MB with the bundled voice, 390 MB with the user's). With shrinkage after each run it falls back to 140 to 180 MB (104 to 112 MB without the arena) for 4 to 14 % of the arena's speed (4.2, 6.0, 7.0 and 14.0 % in the four clean comparisons of part 5). This is what makes the arena pass rule 2's memory condition on both voices. |
 | Thread spinning | **off** (`session.intra_op.allow_spinning` = `0`) | The same speed within noise (-1.3 to +2.6 % at 3 threads in part 5; -4 to +7 % at 4 threads in part 6, in both directions) for a quarter to a third less CPU time (CPU / wall 3.4-3.5 to 2.3-2.4 at 4 threads). Rule 2 as written looks at speed only, so this is a decision beside the rule: an option that leaves the speed alone and saves that much CPU is taken. |
 | Graph optimization level 3 or 4 | not adopted | -4 to +2 % in the clean run, +10 to +14 % in one disturbed run: not repeatable. |
 | `session.set_denormal_as_zero` | not adopted | +1 to +3 %. |
-| Host priority | **above normal** (`kHostAboveNormalPriority = true`) | Rule 3: under a load of one busy thread per logical processor it cuts the score by 38.5 % (53 % in another run); without load 0.6 %. |
+| Host priority | **above normal** (`kHostAboveNormalPriority = true`) while the synthesis threads leave a logical processor free | Rule 3: under a load of one busy thread per logical processor it cuts the score by 38.5 % (53 % in another run); without load 0.6 %. The condition came from the whole-branch review: part 4 shows the host displacing normal-priority work, which is the point under load and a harm when the host's own threads fill every processor (only possible with a `Threads` value that asks for it, or on a machine with a single logical processor). |
 
 **The configuration that ships against the one 1.4.0 shipped** is part 6 of the benchmark
 (`python build.py bench --part 6`; two runs, `build/bench/bench-20261108-215050.csv` and
@@ -167,9 +167,18 @@ against 89 / 80; one of 122 characters 497 / 447 against 172 / 169; a full piece
 gave speed-ups of 2.68, 2.63 and 2.85: within 0.2 of part 6; its absolute times were higher, as the machine's speed
 drifted by about a fifth over the evening while the ratios held.
 
+**Memory at the slowest speed** (the controller, `piper_bench --length-scale 4.0 --repeat 2`, the longest setting
+the model takes, about 23:30; peak and resting working set): bundled voice 567 and 105 MB in 1.4.0's configuration,
+719 and 185 MB in 1.5's; `deckard_cain` 704 and 110 MB against 830 and 194 MB. The full piece of 211 characters is
+then 29 s of audio and takes 1.9 to 2.2 s in 1.4.0's configuration, 0.76 to 0.78 s in 1.5's. So the peak follows
+the length of the audio in both versions, 1.5 adds 125 to 150 MB to it at this extreme, and the host rests under
+200 MB.
+
 **What the numbers do not settle.** The cap could as well be 3 (one core less for up to 11 % more time), and a
-quiet machine might show 6 just inside rule 1; `Threads` in the registry lets a user choose. The arena's memory was
-measured with medium voices and pieces of at most 211 characters at length scale 1.25: a high-quality voice or a
-much slower `Speed` makes more audio per piece and a higher peak, which shrinkage gives back after each run. The
+quiet machine might show 6 just inside rule 1; `Threads` in the registry lets a user choose. Nothing here was
+measured on a CPU without a second thread per core, on one with fewer than 16 cores (part 3 confines the process
+to 2 and 4 cores of this one), or on a hybrid CPU: one with two performance cores gets 2 threads, where upstream's
+rule would give 4. No high-quality voice was measured: its peak will be higher, which shrinkage gives back after
+each run. The
 slow short requests seen in the host log (assessment 1.2) are long audio, not slow inference: time against audio
 length is flat (0.053 to 0.069 with one thread) across every text.

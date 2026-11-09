@@ -433,6 +433,7 @@ Speak(flags, formatId, pwfx, pFragList, pSite):
             actions = pSite->GetActions()
             SPVES_ABORT  -> CANCEL every in-flight request, drain, return S_OK
             SPVES_SKIP   -> GetSkipInfo; drop the rest of this piece and that many further pieces, CompleteSkip(n)
+                            (from 1.5 sentences are counted, not pieces: see 3.4b C)
             SPVES_RATE   -> re-read rate; it applies to pieces not yet sent
             SPVES_VOLUME -> re-read volume now
             scale samples by (GetVolume()/100) × (fragment State.Volume/100)
@@ -637,8 +638,8 @@ cause it. Measured on the installed 1.4.0 with the 3,949 requests NVDA made on 2
   instant one of those ended, 44 of them behind 300 ms or more of work nobody would hear.
 
 Three changes follow, largest effect first, and one small one. None adds a control to the settings window. The
-user approved them on 2026-11-08 ("Yes, speed it up") and was away while the details below were set; each has a
-switch, so a choice the user dislikes is undone without a rebuild.
+user approved them on 2026-11-08 ("Yes, speed it up") and was away while the details below were set; the thread
+count and the early first piece each have a switch, so those two choices are undone without a rebuild.
 
 **The libpiper patch.** `patches/libpiper/0001-session-options-and-cancel.patch` changes piper1-gpl v1.8.0's
 `libpiper/include/piper.h`, `include/piper_impl.hpp` and `src/piper.cpp`; `build.py libpiper` applies it to the
@@ -669,20 +670,30 @@ when the node that is running ends: milliseconds, at worst a few tens.
 
 **A. Synthesis threads (host).** The host passes `intra_op_num_threads` = the number of physical cores, at most
 `kAutoThreadCap` = 4 (upstream's cap; cores from `GetLogicalProcessorInformationEx(RelationProcessorCore)`,
-on a CPU with cores of several efficiency classes only those of the highest class, at least 1). Two overrides,
-the first that applies: `--threads N` on the host's command line (1..64, for the tests and the benchmark), then
-HKCU `Software\Piper TTS\SAPI` `Threads` (REG_DWORD 1..64, read when the host starts; absent or 0 = automatic).
-The host logs the number and where it came from. The worker stays one thread and one request runs at a time.
+on a CPU with cores of several efficiency classes only those of the highest class) and at most one less than
+the logical processors, at least 1: on its own the host never takes every logical processor, because the
+screen reader and the speaking program need one (4 cores without a second thread per core give 3 threads, 2
+such cores give 1; added after the whole-branch review, which saw that the benchmark's machine could not show
+this case). Two overrides, the first that applies and taken as given: `--threads N` on the host's command line
+(1..64, for the tests and the benchmark), then HKCU `Software\Piper TTS\SAPI` `Threads` (REG_DWORD 1..64, read
+when the host starts; absent or 0 = automatic). The host logs the number and where it came from. The worker
+stays one thread and one request runs at a time.
 
 **A2. The memory arena, thread spinning and the host's priority (host; decided by the benchmark, below).** The
 host also passes `enable_cpu_mem_arena` = 1, the run option `memory.enable_memory_arena_shrinkage` = `cpu:0` and
 the session option `session.intra_op.allow_spinning` = `0`, and it runs at above-normal priority
 (`SetPriorityClass(ABOVE_NORMAL_PRIORITY_CLASS)` when it starts to serve a voice; a failure is logged and
-otherwise ignored). The arena makes ONNX Runtime keep and reuse the memory of an inference's intermediate
-tensors instead of allocating and freeing each one: the largest single gain measured. Shrinkage gives that
-memory back after each inference, so the host rests at 140 to 180 MB with a medium voice (about 110 MB in 1.4)
-and reaches about 300 to 400 MB while a long sentence is synthesized (about 255 to 315 MB in 1.4). All of these
-live in one place, `src/common/synth_tuning.*`, with no setting of their own: `Threads` is the one knob.
+otherwise ignored) whenever its synthesis threads leave a logical processor free: always with the automatic
+count on a machine with more than one logical processor, and not when `Threads` asks for every one of them
+(above-normal threads on every processor would hold up the screen reader for the length of each inference).
+The arena makes ONNX Runtime keep and reuse the memory of an inference's intermediate tensors instead of
+allocating and freeing each one: the largest single gain measured. Shrinkage gives that memory back after each
+inference. With a medium voice the host then rests at about 140 to 195 MB (about 105 to 110 MB in 1.4). While
+a piece is synthesized it needs more, in 1.4 as in 1.5, and how much follows the length of the piece's audio:
+about 300 to 400 MB for a full piece at the usual speeds (255 to 315 MB in 1.4), about 720 to 830 MB at the
+slowest `Speed` the model takes (length scale 4; 570 to 700 MB in 1.4). High-quality voices were not measured.
+All of these live in one place, `src/common/synth_tuning.*`, with no setting of their own: `Threads` is the one
+knob.
 
 **B. A cancel that stops at once (host).** When the worker takes a job it calls `reset_cancel`; when
 `cancel_jobs_of` flags the running job (a `CANCEL`, the client's pipe closing, the host stopping) it calls
@@ -690,10 +701,14 @@ live in one place, `src/common/synth_tuning.*`, with no setting of their own: `T
 next one. A `PIPER_CANCELLED` from libpiper, or an error while the job's flag is set, answers `DONE 1` as a
 cancelled request did before. Audio frames already posted stay posted; the engine ignores frames of a request
 it no longer waits for. Target: the worker is free within 100 ms of the cancel, whatever the sentence's length
-(the host test measures it against a sentence that takes several times longer). The engine needs no change:
-the `DONE` now arrives inside its 250 ms drain, so it keeps its connection instead of closing it. Should
-ONNX Runtime's terminate flag fail to end a run in practice (the libpiper test of Task 1 measures it), part B is
-dropped and that is recorded here.
+(the host test measures it against a sentence that takes several times longer). The engine's cancel needs no
+change. When it notices an abort while a piece's audio is being written, the `DONE`s now arrive inside its
+250 ms drain and it keeps its connection; when it notices one while it waits for a piece, it closes the
+connection as before, and the host, seeing the pipe close, ends the inference. Measured: libpiper returns 1 to
+3 ms after the cancel, the host answers within one timer tick (the same sentence ran on for 1.4 s before). A
+host of 1.5 beside a `piper.dll` that lacks the cancel call (Setup interrupted by a running host, until the
+restart it asks for) still speaks: the host looks the two functions up when it loads the DLL, does without
+them and logs a line, and Setup installs `piper.dll` before the host so that this pairing is the rare one.
 
 **C. An early first piece (engine).** The first piece of a Speak is what the listener waits for; every later
 piece is synthesized while an earlier one plays. So for the first piece of a Speak (no piece before it in the
@@ -707,7 +722,12 @@ separately, so the join after that first comma can sound slightly different from
 the cut of a sentence over 200 since 1.0); on a slow computer a pause can follow the first clause while the rest
 is synthesized, and the sentence still ends no later than before. Why 20: the first part must play long enough
 to cover most of the next piece's synthesis; audio is roughly 15 times longer than its synthesis on the user's
-CPU with one thread (an estimate from the host log; the benchmark reports the ratio).
+CPU with one thread (an estimate from the host log; the benchmark reports the ratio). With the first clause a
+piece of its own, a skip has to count sentences, not pieces, as it did until 1.4 (where only a sentence over 200
+was ever in several pieces): a client's "skip one sentence" while the first clause plays drops the rest of that
+sentence too and resumes at the next one; a piece that does not end a sentence (a part of a cut sentence, a
+SpellOut piece) goes with the sentence end that follows it; `CompleteSkip` reports sentences. The counting is a
+function of its own in `speak_plan`, unit-tested.
 
 **The small one.** `pipe_io` asks `should_abort` every 10 ms instead of every 50 while a read waits, so an abort
 during the wait for the first piece ends the Speak up to 40 ms sooner.
@@ -755,8 +775,12 @@ synthesis makes the next `piper_synthesize_next` return `PIPER_CANCELLED` at onc
 into a long sentence gets `DONE 1` within 150 ms and a request right behind it finishes in its own time; the
 same when the first client just closes its pipe; `--threads 1` and the automatic count both synthesize, and the
 log names the count; a host the test starts runs at above-normal priority. Unit tests: the early cut (weights at the limits, marks too early or too late, no mark,
-only the first piece, SpellOut first, offsets, `sentence_end`, bookmarks, `QuickStart` 0) and the thread choice
-(1, 2, 4, 16 cores, a hybrid CPU, the overrides and their limits).
+only the first piece, SpellOut first, offsets, `sentence_end`, bookmarks, `QuickStart` 0), the skip count
+(sentences, with cut pieces and SpellOut pieces) and the thread choice (1, 2, 4, 16 cores, cores without a second
+thread, a hybrid CPU, the overrides and their limits, when the priority is raised). The host test also compares
+the thread counts of a one-thread and a three-thread host. Checked by hand once: a 1.5 host beside 1.4.0's
+`piper.dll` speaks and logs that it cannot cancel. At the release gate the SAPI smoke speaks a sentence that is
+cut early and counts its sentence and word events.
 
 **Not in 1.5.** Upstream's streaming for split voices (an encoder and a decoder file beside the model, the
 decoder run in chunks, first audio after one chunk whatever the sentence's length): it needs every voice split
@@ -854,7 +878,7 @@ The engine links nothing GPL itself, but the host links libpiper (GPL v3) and th
 espeak-ng data, so the whole product is distributed under **GPL v3** with the source in this repository.
 onnxruntime is MIT. Each voice carries its own dataset licence (the bundled voice: CC-BY-SA 4.0,
 MODEL_CARD shipped beside it). `LICENSES\` in the install folder holds all of them; the installer shows
-GPL v3 as its licence page. From 1.5 libpiper is modified (session options and a cancel call:
+GPL v3 as its licence page. From 1.5 libpiper is modified (session and run options and a cancel call:
 `patches/libpiper/`, November 2026); `LICENSES\README.txt` says so and the source zip holds the patch.
 
 ## 6. Decisions that were open, and how they closed
