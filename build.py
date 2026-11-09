@@ -3,9 +3,11 @@
 
     python build.py fetch                  pinned inputs: onnxruntime zip, piper1-gpl v1.8.0, doctest, json.hpp, Inno Setup (portable),
                                            the included voice (voices/, from Hugging Face)
-    python build.py libpiper [--from DIR]  build libpiper x64 into third_party/libpiper (or copy an existing libpiper install)
+    python build.py libpiper [--from DIR]  apply patches/libpiper to piper1-gpl, build libpiper x64 into third_party/libpiper
+                                           (or copy an existing install tree of a patched libpiper)
     python build.py build [--debug]        configure + build build/x64 and build/x86 (Ninja + MSVC from Visual Studio)
-    python build.py test [--sapi]          unit tests (x64 + x86), the host test and the settings self-test (dark, then light);
+    python build.py test [--sapi]          unit tests (x64 + x86), the host test, the libpiper test and the settings self-test
+                                           (dark, then light);
                                            --sapi adds the SAPI smoke (after register-dev)
     python build.py stage                  dist/stage in the install layout
     python build.py installer              source-zip, then dist/PiperTTS-Setup-<version>.exe (which installs that zip too)
@@ -33,6 +35,7 @@ DOWNLOADS = ROOT / "downloads"
 THIRD = ROOT / "third_party"
 LIBPIPER = THIRD / "libpiper"
 PIPER_SRC = THIRD / "piper1-gpl"
+PATCHES = ROOT / "patches" / "libpiper"
 VENDOR = ROOT / "vendor"
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
@@ -184,25 +187,51 @@ def require_voice():
         sys.exit(f"voices/{BUNDLED_VOICE}.onnx missing (git does not hold the voice model): run `python build.py fetch`")
 
 
+def apply_libpiper_patches():
+    """Applies patches/libpiper/*.patch to the pinned piper1-gpl checkout, each one once: a patch that reverses
+    cleanly is already in the tree."""
+    for patch in sorted(PATCHES.glob("*.patch")):
+        git = ["git", "-C", str(PIPER_SRC), "apply", "--whitespace=nowarn"]
+        if subprocess.call(git + ["--reverse", "--check", str(patch)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
+            print(f"  {patch.name}: already applied")
+            continue
+        run(git + ["--check", patch])   # stops with git's own message when the checkout is not the pinned one
+        run(git + [patch])
+        print(f"  {patch.name}: applied")
+
+
 def copy_libpiper_install(src: Path):
-    """third_party/libpiper/{bin,lib,include,espeak-ng-data} from a libpiper `cmake --install` tree."""
-    if LIBPIPER.exists():
-        shutil.rmtree(LIBPIPER)
+    """third_party/libpiper/{bin,lib,include,espeak-ng-data} from a libpiper `cmake --install` tree. The new tree is
+    put together beside the old one and checked first: a bad source leaves the working third_party/libpiper alone."""
+    new = THIRD / "libpiper.new"
+    if new.exists():
+        shutil.rmtree(new)
     for sub in ("bin", "lib", "include"):
-        (LIBPIPER / sub).mkdir(parents=True)
+        (new / sub).mkdir(parents=True)
     for name in ("piper.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"):
-        shutil.copy2(find_file(src, name), LIBPIPER / "bin" / name)
-    shutil.copy2(find_file(src, "piper.lib"), LIBPIPER / "lib" / "piper.lib")
-    shutil.copy2(find_file(src, "piper.h"), LIBPIPER / "include" / "piper.h")
+        shutil.copy2(find_file(src, name), new / "bin" / name)
+    shutil.copy2(find_file(src, "piper.lib"), new / "lib" / "piper.lib")
+    shutil.copy2(find_file(src, "piper.h"), new / "include" / "piper.h")
     data = next((p for p in src.rglob("espeak-ng-data") if p.is_dir()), None)
     if data is None:
+        shutil.rmtree(new)
         sys.exit(f"espeak-ng-data not found under {src}")
-    shutil.copytree(data, LIBPIPER / "espeak-ng-data")
+    shutil.copytree(data, new / "espeak-ng-data")
     exe = next((p for p in src.rglob("piper_exe.exe")), None)
     if exe:
-        shutil.copy2(exe, LIBPIPER / "bin" / "piper_exe.exe")
-    if not libpiper_ok():
-        sys.exit("third_party/libpiper is incomplete after the copy")
+        shutil.copy2(exe, new / "bin" / "piper_exe.exe")
+    if not all((new / f).exists() for f in LIBPIPER_FILES):
+        shutil.rmtree(new)
+        sys.exit(f"{src} is incomplete: it lacks one of {', '.join(LIBPIPER_FILES)}")
+    # The host and the tests use the patch's API (spec 3.4b): an upstream build would not link
+    if "piper_synthesize_cancel" not in (new / "include" / "piper.h").read_text(encoding="utf-8", errors="replace"):
+        shutil.rmtree(new)
+        sys.exit(f"{src} holds an unpatched libpiper (its piper.h lacks piper_synthesize_cancel): "
+                 "build it with `python build.py libpiper`")
+    if LIBPIPER.exists():
+        shutil.rmtree(LIBPIPER)
+    new.rename(LIBPIPER)
     for name in ("piper.dll", "onnxruntime.dll"):
         print(f"  {name} sha256 {sha256(LIBPIPER / 'bin' / name)}")
 
@@ -212,6 +241,7 @@ def cmd_libpiper(args):
         copy_libpiper_install(Path(args.from_dir))
         return
     cmd_fetch(args)
+    apply_libpiper_patches()
     ort_dir = BUILD / f"onnxruntime-win-x64-{ORT_VER}"
     if not (ort_dir / "lib" / "onnxruntime.dll").exists():
         BUILD.mkdir(exist_ok=True)
@@ -250,6 +280,10 @@ def cmd_test(args):
         run([host_test, "--host", BUILD / "x64" / "src" / "host" / "PiperSapiHost.exe",
              "--voices-dir", ROOT / "voices", "--espeak-data", LIBPIPER / "espeak-ng-data",
              "--voice", BUNDLED_VOICE], cwd=ROOT)
+    libpiper_test = BUILD / "x64" / "tests" / "libpiper_test.exe"
+    if libpiper_test.exists():
+        run([libpiper_test, "--voice", VOICES / f"{BUNDLED_VOICE}.onnx", "--espeak-data", LIBPIPER / "espeak-ng-data"],
+            cwd=ROOT)
     settings_exe = BUILD / "x64" / "src" / "settings" / "PiperVoiceSettings.exe"
     if settings_exe.exists():
         # The self-test's voice tab checks start the staged host (on a pipe of their own): stage it when it is missing

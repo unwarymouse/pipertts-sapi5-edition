@@ -1,0 +1,176 @@
+// The patched libpiper's own API (spec 3.4b): the session options piper_create_options gained and the cancel call.
+// Usage: libpiper_test --voice <voice.onnx> --espeak-data <dir>
+// A process holds one synthesizer (freeing it ends espeak-ng), so a check that needs another configuration runs in a
+// child process of this same exe: --child length|old-struct [--threads N] prints "samples <n> ms <t> rc <code>".
+#include <windows.h>
+#include <atomic>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cwchar>
+#include <string>
+#include <thread>
+#include <piper.h>
+
+static_assert(PIPER_CANCELLED == 2, "the host maps this value to DONE 1");
+
+static int g_failures = 0;
+#define CHECK(cond, what) do { if (cond) std::printf("  ok   %s\n", what); else { std::printf("  FAIL %s\n", what); ++g_failures; } } while (0)
+
+static const char kShort[] = "The quick brown fox jumps over the lazy dog.";
+// One sentence without a clause mark: libpiper runs it as one inference, long enough to cancel in its middle.
+static const char kLong[] =
+    "this single sentence goes on and on without any comma or full stop so that the voice model has to "
+    "render every word of it in one long inference that takes many times longer than the moment the test "
+    "waits before it asks the synthesizer to stop and then measures how quickly the call returns to it "
+    "and whether the next sentence still works after that";
+
+static std::wstring arg(int argc, wchar_t** argv, const wchar_t* name) {
+    for (int i = 1; i + 1 < argc; ++i) if (!wcscmp(argv[i], name)) return argv[i + 1];
+    return L"";
+}
+
+static std::string narrow(const std::wstring& w) {   // ANSI: libpiper opens its files through the ANSI code page
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_ACP, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_ACP, 0, w.c_str(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+static double now_ms() {
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return 1000.0 * static_cast<double>(c.QuadPart) / static_cast<double>(f.QuadPart);
+}
+
+struct Result { int rc = PIPER_ERR_GENERIC; size_t samples = 0; double ms = 0; };
+
+// One text to its end, or to the first return code that is neither PIPER_OK nor PIPER_DONE. Both noise scales are 0,
+// which makes the audio's length repeatable.
+static Result synthesize(piper_synthesizer* synth, const char* text) {
+    Result r;
+    piper_synthesize_options opts = piper_default_synthesize_options(synth);
+    opts.noise_scale = 0.0f;
+    opts.noise_w_scale = 0.0f;
+    const double t0 = now_ms();
+    r.rc = piper_synthesize_start(synth, text, &opts);
+    while (r.rc == PIPER_OK) {
+        piper_audio_chunk chunk{};
+        r.rc = piper_synthesize_next(synth, &chunk);
+        if (r.rc == PIPER_OK || r.rc == PIPER_DONE) r.samples += chunk.num_samples;
+    }
+    r.ms = now_ms() - t0;
+    return r;
+}
+
+static piper_synthesizer* create(const std::string& model, const std::string& espeak, int threads, bool old_struct) {
+    piper_create_options o;
+    piper_init_create_options(&o);
+    o.model_path = model.c_str();
+    o.espeak_data_path = espeak.c_str();
+    o.intra_op_num_threads = threads;
+    if (old_struct) o.struct_size = offsetof(piper_create_options, intra_op_num_threads);   // what a v1.8.0 caller passes
+    try { return piper_create_with_options(&o); } catch (...) { return nullptr; }
+}
+
+static int child(const std::wstring& what, const std::string& model, const std::string& espeak, int threads) {
+    piper_synthesizer* synth = create(model, espeak, threads, what == L"old-struct");
+    if (!synth) { std::printf("create failed\n"); return 2; }
+    synthesize(synth, kShort);   // the first run of a session is slower
+    const Result r = synthesize(synth, kShort);
+    std::printf("samples %zu ms %.0f rc %d\n", r.samples, r.ms, r.rc);
+    piper_free(synth);
+    return r.rc == PIPER_DONE && r.samples > 0 ? 0 : 1;
+}
+
+// Runs this exe again as a child and returns the sample count it printed (0: it failed).
+static size_t run_child(const std::wstring& exe, const std::wstring& what, int threads, const std::wstring& voice,
+                        const std::wstring& espeak) {
+    // cmd /c strips one pair of quotes around the whole command: hence the pair around it.
+    const std::wstring command = L"\"\"" + exe + L"\" --child " + what + L" --threads " + std::to_wstring(threads) +
+                                 L" --voice \"" + voice + L"\" --espeak-data \"" + espeak + L"\"\"";
+    FILE* pipe = _wpopen(command.c_str(), L"r");
+    if (!pipe) return 0;
+    char line[256] = "";
+    size_t samples = 0;
+    while (std::fgets(line, sizeof line, pipe)) {
+        std::printf("  child: %s", line);
+        unsigned long long n = 0;
+        if (sscanf_s(line, "samples %llu", &n) == 1) samples = static_cast<size_t>(n);   // _s: MSVC's C4996
+    }
+    return _pclose(pipe) == 0 ? samples : 0;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    const std::wstring voice = arg(argc, argv, L"--voice"), espeak = arg(argc, argv, L"--espeak-data");
+    const std::wstring what = arg(argc, argv, L"--child"), threads_text = arg(argc, argv, L"--threads");
+    if (voice.empty() || espeak.empty()) { std::printf("usage: see the file header\n"); return 3; }
+    const int threads = threads_text.empty() ? 4 : _wtoi(threads_text.c_str());
+    if (!what.empty()) return child(what, narrow(voice), narrow(espeak), threads);
+
+    std::printf("1. thread counts and a v1.8.0 caller's struct\n");
+    const size_t one = run_child(argv[0], L"length", 1, voice, espeak);
+    const size_t four = run_child(argv[0], L"length", 4, voice, espeak);
+    const size_t old = run_child(argv[0], L"old-struct", 4, voice, espeak);
+    CHECK(one > 0 && four > 0, "1 thread and 4 threads both synthesize");
+    const size_t diff = one > four ? one - four : four - one;
+    CHECK(one > 0 && diff * 100 <= one, "their audio has the same length within 1 %");
+    CHECK(old > 0, "a struct of v1.8.0's size still creates a synthesizer that speaks");
+
+    std::printf("2. this process: 4 threads\n");
+    piper_synthesizer* synth = create(narrow(voice), narrow(espeak), 4, false);
+    CHECK(synth != nullptr, "piper_create_with_options with intra_op_num_threads = 4");
+    if (!synth) { std::printf("LIBPIPER TEST FAIL (%d)\n", g_failures); return 1; }
+    const Result first = synthesize(synth, kShort);
+    CHECK(first.rc == PIPER_DONE && first.samples > 0, "a short sentence");
+
+    std::printf("3. a cancel from another thread ends a long inference\n");
+    const Result full = synthesize(synth, kLong);   // the reference time, and the session warmed up for this length
+    std::printf("  uncancelled: %zu samples in %.0f ms (rc %d)\n", full.samples, full.ms, full.rc);
+    CHECK(full.rc == PIPER_DONE && full.samples > 0, "the long sentence synthesizes");
+    if (full.ms < 150.0) {
+        std::printf("  this machine renders it in under 150 ms: the timing check is skipped\n");
+    } else {
+        piper_synthesize_reset_cancel(synth);
+        std::atomic<double> cancelled_at{0.0};
+        std::thread canceller([&] { Sleep(50); cancelled_at = now_ms(); piper_synthesize_cancel(synth); });
+        const Result cut = synthesize(synth, kLong);
+        const double returned_at = now_ms();
+        canceller.join();
+        const double lag = returned_at - cancelled_at.load();
+        std::printf("  cancelled: rc %d, %.0f ms after the cancel, %.0f ms into a %.0f ms run\n", cut.rc, lag, cut.ms, full.ms);
+        CHECK(cut.rc == PIPER_CANCELLED, "piper_synthesize_next returns PIPER_CANCELLED");
+        CHECK(lag <= 100.0, "within 100 ms of the cancel");
+        CHECK(cut.samples == 0, "no audio from the cancelled sentence");
+    }
+
+    std::printf("4. the cancel stays until it is reset\n");
+    piper_synthesize_cancel(synth);   // also the case of a cancel that arrives while nothing runs
+    const double t4 = now_ms();
+    const Result still = synthesize(synth, kShort);
+    CHECK(still.rc == PIPER_CANCELLED && still.samples == 0, "the next synthesis is cancelled");
+    CHECK(now_ms() - t4 < 50.0, "at once, without running the model");
+    piper_synthesize_reset_cancel(synth);
+    const Result after = synthesize(synth, kShort);
+    CHECK(after.rc == PIPER_DONE && after.samples == first.samples, "after piper_synthesize_reset_cancel the same sentence gives the same audio length");
+
+    std::printf("5. five more cancels in a row leave the synthesizer usable\n");
+    bool all_cancelled = true;
+    for (int i = 0; i < 5 && full.ms >= 150.0; ++i) {
+        piper_synthesize_reset_cancel(synth);
+        std::thread canceller([&] { Sleep(20 + 15 * i); piper_synthesize_cancel(synth); });
+        const Result cut = synthesize(synth, kLong);
+        canceller.join();
+        all_cancelled = all_cancelled && cut.rc == PIPER_CANCELLED;
+    }
+    CHECK(all_cancelled, "each one returned PIPER_CANCELLED");
+    piper_synthesize_reset_cancel(synth);
+    const Result last = synthesize(synth, kShort);
+    CHECK(last.rc == PIPER_DONE && last.samples == first.samples, "and the short sentence still gives the same audio length");
+
+    piper_free(synth);
+    std::printf(g_failures ? "LIBPIPER TEST FAIL (%d)\n" : "LIBPIPER TEST PASS\n", g_failures);
+    return g_failures ? 1 : 0;
+}

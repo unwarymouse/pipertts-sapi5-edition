@@ -30,6 +30,14 @@ if(PIPER_X64)
   target_link_libraries(unit_tests PRIVATE winhttp bcrypt normaliz uxtheme dwmapi comctl32)
   add_executable(host_test host_test/host_test.cpp)
   target_link_libraries(host_test PRIVATE piper_common)
+  # The patched libpiper's own API (spec 3.4b). It links piper.dll directly, so the DLLs go beside it as for the host.
+  add_executable(libpiper_test libpiper_test/libpiper_test.cpp)
+  target_include_directories(libpiper_test PRIVATE "${PIPER_LIBPIPER_DIR}/include")
+  target_link_libraries(libpiper_test PRIVATE "${PIPER_LIBPIPER_DIR}/lib/piper.lib")
+  add_custom_command(TARGET libpiper_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${PIPER_LIBPIPER_DIR}/bin/piper.dll" "${PIPER_LIBPIPER_DIR}/bin/onnxruntime.dll" "${PIPER_LIBPIPER_DIR}/bin/onnxruntime_providers_shared.dll"
+      "$<TARGET_FILE_DIR:libpiper_test>")
 endif()
 # End-to-end through SAPI for both bitnesses; needs `python build.py register-dev` first, so it is not an add_test.
 add_executable(sapi_smoke sapi_smoke/sapi_smoke.cpp)

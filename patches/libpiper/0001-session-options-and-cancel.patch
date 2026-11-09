@@ -1,0 +1,252 @@
+diff --git a/libpiper/include/piper.h b/libpiper/include/piper.h
+index 398b2da..6dea8f7 100644
+--- a/libpiper/include/piper.h
++++ b/libpiper/include/piper.h
+@@ -39,6 +39,8 @@ extern "C" {
+ #define PIPER_OK (0)
+ #define PIPER_DONE (1)
+ #define PIPER_ERR_GENERIC (-1)
++/* Piper TTS SAPI 5 edition: piper_synthesize_next was cancelled (see piper_synthesize_cancel). */
++#define PIPER_CANCELLED (2)
+ 
+ /**
+  * \brief Text-to-speech synthesizer.
+@@ -220,6 +222,33 @@ typedef struct piper_create_options {
+    * data_dir/espeak-ng-data and data_dir/g2pw / data_dir.
+    */
+   const char *data_dir;
++
++  /* The four fields below were added by the Piper TTS SAPI 5 edition (patches/libpiper in its
++   * source). They are not in upstream piper1-gpl v1.8.0. Each is read only when struct_size
++   * covers it, and 0 or NULL keeps v1.8.0's behaviour. */
++
++  /**
++   * \brief Threads ONNX Runtime may use inside one inference; the calling thread is one of
++   * them. 0 means 1.
++   */
++  int intra_op_num_threads;
++
++  /**
++   * \brief Graph optimization level: 0 = the library's choice (basic), 1 = none, 2 = basic,
++   * 3 = extended, 4 = all.
++   */
++  int graph_optimization_level;
++
++  /**
++   * \brief 1 turns ONNX Runtime's CPU memory arena on; 0 leaves it off.
++   */
++  int enable_cpu_mem_arena;
++
++  /**
++   * \brief Extra ONNX Runtime session configuration: NULL, or key, value, key, value, ...,
++   * NULL.
++   */
++  const char *const *session_config;
+ } piper_create_options;
+ 
+ /**
+@@ -235,6 +264,10 @@ static inline void piper_init_create_options(piper_create_options *opts) {
+     opts->espeak_data_path = NULL;
+     opts->g2pw_model_dir = NULL;
+     opts->data_dir = NULL;
++    opts->intra_op_num_threads = 0;
++    opts->graph_optimization_level = 0;
++    opts->enable_cpu_mem_arena = 0;
++    opts->session_config = NULL;
+   }
+ }
+ 
+@@ -324,6 +357,27 @@ int piper_synthesize_start(piper_synthesizer *synth, const char *text,
+ EXPORT_SYMBOL
+ int piper_synthesize_next(piper_synthesizer *synth, piper_audio_chunk *chunk);
+ 
++/**
++ * \brief Ask the synthesis on this synthesizer to stop as soon as possible.
++ *
++ * Added by the Piper TTS SAPI 5 edition. May be called from any thread while another thread
++ * is inside piper_synthesize_next. That call, or the next one, returns PIPER_CANCELLED and
++ * the rest of the text is dropped. The request stays in effect until
++ * piper_synthesize_reset_cancel; piper_synthesize_start does not clear it.
++ *
++ * \param synth Piper synthesizer.
++ */
++EXPORT_SYMBOL
++void piper_synthesize_cancel(piper_synthesizer *synth);
++
++/**
++ * \brief Clear a cancel request, so the next synthesis runs.
++ *
++ * \param synth Piper synthesizer.
++ */
++EXPORT_SYMBOL
++void piper_synthesize_reset_cancel(piper_synthesizer *synth);
++
+ /**
+  * \return piper version
+  */
+diff --git a/libpiper/include/piper_impl.hpp b/libpiper/include/piper_impl.hpp
+index f02eec0..46ecea5 100644
+--- a/libpiper/include/piper_impl.hpp
++++ b/libpiper/include/piper_impl.hpp
+@@ -5,6 +5,7 @@
+ #include "json.hpp"
+ #include "uni_algo.h"
+ 
++#include <atomic>
+ #include <cstdint>
+ #include <map>
+ #include <memory>
+@@ -87,6 +88,10 @@ struct piper_synthesizer {
+   Ort::AllocatorWithDefaultOptions session_allocator;
+   Ort::SessionOptions session_options;
+   Ort::Env session_env;
++  // Piper TTS SAPI 5 edition: every Run uses these options, so that
++  // piper_synthesize_cancel can end one from another thread
++  Ort::RunOptions run_options;
++  std::atomic<bool> cancel_requested{false};
+ 
+   // g2pw dict dir - for pinyin (zh-CN) - monophonic fallback only (Phase 1)
+   // Full BERT disambiguation deferred; see PR 271 review
+diff --git a/libpiper/src/piper.cpp b/libpiper/src/piper.cpp
+index 56b61b0..83241a4 100644
+--- a/libpiper/src/piper.cpp
++++ b/libpiper/src/piper.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <array>
+ #include <cstddef>
++#include <exception>
+ #include <filesystem>
+ #include <fstream>
+ #include <limits>
+@@ -58,6 +59,31 @@ auto piper_create_with_options(const piper_create_options *options)
+     data_dir_opt = options->data_dir;
+   }
+ 
++  // Piper TTS SAPI 5 edition: session options; 0 / NULL keep v1.8.0's behaviour
++  int intra_op_num_threads = 0;
++  int graph_optimization_level = 0;
++  int enable_cpu_mem_arena = 0;
++  const char *const *session_config = nullptr;
++  if (options->struct_size >=
++      offsetof(piper_create_options, intra_op_num_threads) +
++          sizeof(options->intra_op_num_threads)) {
++    intra_op_num_threads = options->intra_op_num_threads;
++  }
++  if (options->struct_size >=
++      offsetof(piper_create_options, graph_optimization_level) +
++          sizeof(options->graph_optimization_level)) {
++    graph_optimization_level = options->graph_optimization_level;
++  }
++  if (options->struct_size >=
++      offsetof(piper_create_options, enable_cpu_mem_arena) +
++          sizeof(options->enable_cpu_mem_arena)) {
++    enable_cpu_mem_arena = options->enable_cpu_mem_arena;
++  }
++  if (options->struct_size >= offsetof(piper_create_options, session_config) +
++                                  sizeof(options->session_config)) {
++    session_config = options->session_config;
++  }
++
+   // Resolve espeak_data_path via data_dir fallback
+   std::string resolved_espeak_data;
+   const char *final_espeak_data_path = espeak_data_path;
+@@ -260,14 +286,31 @@ auto piper_create_with_options(const piper_create_options *options)
+   }
+ 
+   // Load onnx model
+-  synth->session_options.DisableCpuMemArena();
++  if (enable_cpu_mem_arena == 1) {
++    synth->session_options.EnableCpuMemArena();
++  } else {
++    synth->session_options.DisableCpuMemArena();
++  }
+   synth->session_options.DisableMemPattern();
+   synth->session_options.DisableProfiling();
+-  synth->session_options.SetIntraOpNumThreads(1);
++  synth->session_options.SetIntraOpNumThreads(
++      intra_op_num_threads > 0 ? intra_op_num_threads : 1);
+   synth->session_options.SetInterOpNumThreads(1);
+-  synth->session_options.SetGraphOptimizationLevel(
+-      GraphOptimizationLevel::ORT_ENABLE_BASIC);
++  auto optimization_level = GraphOptimizationLevel::ORT_ENABLE_BASIC;
++  if (graph_optimization_level == 1) {
++    optimization_level = GraphOptimizationLevel::ORT_DISABLE_ALL;
++  } else if (graph_optimization_level == 3) {
++    optimization_level = GraphOptimizationLevel::ORT_ENABLE_EXTENDED;
++  } else if (graph_optimization_level == 4) {
++    optimization_level = GraphOptimizationLevel::ORT_ENABLE_ALL;
++  }
++  synth->session_options.SetGraphOptimizationLevel(optimization_level);
+   synth->session_options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
++  for (auto entry = session_config;
++       entry != nullptr && entry[0] != nullptr && entry[1] != nullptr;
++       entry += 2) {
++    synth->session_options.AddConfigEntry(entry[0], entry[1]);
++  }
+ 
+ #if !defined(WIN32)
+   const auto *model_path_ort = model_path;
+@@ -625,6 +668,14 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
+   chunk->alignments = nullptr;
+   chunk->num_alignments = 0;
+ 
++  // Piper TTS SAPI 5 edition: a cancel that was asked for before this call
++  if (synth->cancel_requested.load()) {
++    while (!synth->phoneme_id_queue.empty()) {
++      synth->phoneme_id_queue.pop();
++    }
++    return PIPER_CANCELLED;
++  }
++
+   if (synth->phoneme_id_queue.empty()) {
+     chunk->is_last = true;
+     return PIPER_DONE;
+@@ -679,9 +730,23 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
+     output_names.push_back(name.c_str());
+   }
+ 
+-  auto output_tensors = synth->session->Run(
+-      Ort::RunOptions{nullptr}, input_names.data(), input_tensors.data(),
+-      input_tensors.size(), output_names.data(), output_names.size());
++  std::vector<Ort::Value> output_tensors;
++  try {
++    output_tensors = synth->session->Run(
++        synth->run_options, input_names.data(), input_tensors.data(),
++        input_tensors.size(), output_names.data(), output_names.size());
++  } catch (const Ort::Exception &) {
++    if (!synth->cancel_requested.load()) {
++      // An error nobody asked for goes on to the caller, as in v1.8.0 (through a call: a bare
++      // throw in this extern "C" function draws MSVC's C4297)
++      std::rethrow_exception(std::current_exception());
++    }
++    // The run ended on the terminate flag that piper_synthesize_cancel set
++    while (!synth->phoneme_id_queue.empty()) {
++      synth->phoneme_id_queue.pop();
++    }
++    return PIPER_CANCELLED;
++  }
+ 
+   if ((output_tensors.empty()) || (!output_tensors.front().IsTensor())) {
+     return PIPER_ERR_GENERIC;
+@@ -742,4 +807,20 @@ auto piper_synthesize_next(struct piper_synthesizer *synth,
+   return chunk->is_last ? PIPER_DONE : PIPER_OK;
+ }
+ 
++void piper_synthesize_cancel(struct piper_synthesizer *synth) {
++  if (synth == nullptr) {
++    return;
++  }
++  synth->cancel_requested.store(true);
++  synth->run_options.SetTerminate();
++}
++
++void piper_synthesize_reset_cancel(struct piper_synthesizer *synth) {
++  if (synth == nullptr) {
++    return;
++  }
++  synth->run_options.UnsetTerminate();
++  synth->cancel_requested.store(false);
++}
++
+ auto piper_version(void) -> char const * { return PIPER_VERSION; }
