@@ -709,7 +709,7 @@ namespace piper_sapi {
 // 2026-11-08 led to (docs/research/latency). One place, so the next benchmark changes one file.
 constexpr int kAutoThreadCap = 4;       // automatic: the performance cores, at most this many
 constexpr int kMaxSynthThreads = 64;    // the most --threads and the Threads setting may ask for
-constexpr bool kHostAboveNormalPriority = false;
+constexpr bool kHostAboveNormalPriority = true;   // 38.5 % less time when the machine is busy, nothing lost when idle
 
 struct SynthThreads {
     int count = 1;
@@ -732,8 +732,11 @@ struct SynthTuning {
     int graph_optimization_level = 0;                               // 0 = libpiper's own (basic)
     bool cpu_mem_arena = false;
     std::vector<std::pair<std::string, std::string>> session_config;   // ONNX Runtime session configuration entries
+    std::vector<std::pair<std::string, std::string>> run_config;       // run configuration entries, for every inference
 };
-// The adopted options with `threads` threads.
+// The adopted options with `threads` threads: the CPU memory arena on (about 1.8 times faster: ONNX Runtime keeps
+// and reuses the memory of an inference's intermediate tensors), its shrinkage after each run (the host rests at
+// about 175 MB instead of the arena's peak) and thread spinning off (the same speed for less CPU time).
 SynthTuning synth_tuning(int threads);
 
 } // namespace piper_sapi
@@ -782,6 +785,9 @@ int performance_core_count() {
 SynthTuning synth_tuning(int threads) {
     SynthTuning t;
     t.threads = std::max(threads, 1);
+    t.cpu_mem_arena = true;
+    t.session_config = {{"session.intra_op.allow_spinning", "0"}};
+    t.run_config = {{"memory.enable_memory_arena_shrinkage", "cpu:0"}};   // needs the arena on
     return t;
 }
 
@@ -813,6 +819,10 @@ calls `cancel` while the loader thread may still be loading). `load` takes `cons
         for (const auto& [key, value] : tuning.session_config) { entries.push_back(key.c_str()); entries.push_back(value.c_str()); }
         entries.push_back(nullptr);
         options.session_config = tuning.session_config.empty() ? nullptr : entries.data();
+        std::vector<const char*> run_entries;
+        for (const auto& [key, value] : tuning.run_config) { run_entries.push_back(key.c_str()); run_entries.push_back(value.c_str()); }
+        run_entries.push_back(nullptr);
+        options.run_config = tuning.run_config.empty() ? nullptr : run_entries.data();
         synth = piper_create_with_options(&options);
 ```
 
@@ -902,9 +912,16 @@ TEST_CASE("count_performance_cores: the cores of the highest efficiency class") 
     CHECK(performance_core_count() >= 1);
 }
 
-TEST_CASE("synth_tuning carries the thread count") {
-    CHECK(synth_tuning(3).threads == 3);
+TEST_CASE("synth_tuning carries the thread count and the adopted options") {
+    const SynthTuning t = synth_tuning(3);
+    CHECK(t.threads == 3);
     CHECK(synth_tuning(0).threads == 1);
+    CHECK(t.cpu_mem_arena);
+    CHECK(t.graph_optimization_level == 0);
+    REQUIRE(t.session_config.size() == 1);
+    CHECK(t.session_config[0].first == "session.intra_op.allow_spinning"); CHECK(t.session_config[0].second == "0");
+    REQUIRE(t.run_config.size() == 1);   // shrinkage only works with the arena on
+    CHECK(t.run_config[0].first == "memory.enable_memory_arena_shrinkage"); CHECK(t.run_config[0].second == "cpu:0");
 }
 ```
 
@@ -928,8 +945,13 @@ one-sentence text of `tests/libpiper_test/libpiper_test.cpp` (`kLong`, copied: t
   (`%LOCALAPPDATA%\Piper TTS\logs\host-<voice>.log`, built with `local_app_data_dir`, `join_path` and
   `sanitize_voice_id` from `paths.h`); after the first connect CHECK that the bytes appended since then contain
   `synthesis threads: ` and `(automatic`. Then start a second host on its own pipe (`loc.pipe_override + L".t1"`,
-  `threads = 1`), CHECK it synthesizes "Hello again." and that the log's new bytes contain
-  `synthesis threads: 1 (--threads`, and send it `SHUTDOWN`.
+  `threads = 1`) with `HostClient::spawn_host`, keeping the process handle it returns; connect to it; CHECK it
+  synthesizes "Hello again.", that the log's new bytes contain `synthesis threads: 1 (--threads`, and that
+  `GetPriorityClass` of its process is `ABOVE_NORMAL_PRIORITY_CLASS`. Before its `SHUTDOWN`, "the arena gives its
+  memory back": have this second host synthesize the long one-sentence text in full, then "Hello again.", then read
+  its working set (`GetProcessMemoryInfo` on the handle `spawn_host` returned; link `psapi` if needed) and print
+  it. CHECK that it is below 240 MB: with the bundled voice the host rests near 175 MB when the arena shrinks after
+  each inference and near 300 MB when it does not. Then send `SHUTDOWN` and close the handle.
 
 - [ ] **Step 1:** Write `test_synth_tuning.cpp` and the two settings checks; add the files to CMake;
   `python build.py build` fails (no `synth_tuning.h`). Note the first error.

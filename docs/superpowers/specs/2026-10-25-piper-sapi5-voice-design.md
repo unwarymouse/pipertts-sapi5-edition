@@ -645,11 +645,13 @@ switch, so a choice the user dislikes is undone without a rebuild.
 pinned checkout before the CMake build, and from 1.5 the product ships that build of `piper.dll` (3.7). A caller
 that passes the old struct size and never calls the new functions gets 1.8.0's behaviour.
 
-- `piper_create_options` gets four fields at its end, each read only when `struct_size` covers it, each 0 for
+- `piper_create_options` gets five fields at its end, each read only when `struct_size` covers it, each 0 for
   1.8.0's behaviour: `int intra_op_num_threads` (threads ONNX Runtime may use inside one inference; the calling
   thread is one of them); `int graph_optimization_level` (1 none, 2 basic as in 1.8.0, 3 extended, 4 all);
   `int enable_cpu_mem_arena` (1 turns the CPU memory arena on); `const char *const *session_config` (NULL, or
-  `key, value, key, value, ..., NULL` for `AddConfigEntry`). `piper_init_create_options` zeroes them.
+  `key, value, key, value, ..., NULL` for the session's `AddConfigEntry`); `const char *const *run_config` (the
+  same form, for the run options every inference uses; added after the first benchmark, to measure the arena's
+  shrinkage). `piper_init_create_options` zeroes them.
 - `PIPER_CANCELLED` (2), a new return code of `piper_synthesize_next`.
 - `void piper_synthesize_cancel(piper_synthesizer*)`, callable from any thread while another is inside
   `piper_synthesize_next`: it sets the synthesizer's cancel flag and the terminate flag of the run options that
@@ -671,6 +673,16 @@ on a CPU with cores of several efficiency classes only those of the highest clas
 the first that applies: `--threads N` on the host's command line (1..64, for the tests and the benchmark), then
 HKCU `Software\Piper TTS\SAPI` `Threads` (REG_DWORD 1..64, read when the host starts; absent or 0 = automatic).
 The host logs the number and where it came from. The worker stays one thread and one request runs at a time.
+
+**A2. The memory arena, thread spinning and the host's priority (host; decided by the benchmark, below).** The
+host also passes `enable_cpu_mem_arena` = 1, the run option `memory.enable_memory_arena_shrinkage` = `cpu:0` and
+the session option `session.intra_op.allow_spinning` = `0`, and it runs at above-normal priority
+(`SetPriorityClass(ABOVE_NORMAL_PRIORITY_CLASS)` when it starts to serve a voice; a failure is logged and
+otherwise ignored). The arena makes ONNX Runtime keep and reuse the memory of an inference's intermediate
+tensors instead of allocating and freeing each one: the largest single gain measured. Shrinkage gives that
+memory back after each inference, so the host rests at about 175 MB with a medium voice (about 110 MB in 1.4)
+and reaches about 300 to 400 MB while a long sentence is synthesized (about 255 to 315 MB in 1.4). All of these
+live in one place, `src/common/synth_tuning.*`, with no setting of their own: `Threads` is the one knob.
 
 **B. A cancel that stops at once (host).** When the worker takes a job it calls `reset_cancel`; when
 `cancel_jobs_of` flags the running job (a `CANCEL`, the client's pipe closing, the host stopping) it calls
@@ -711,8 +723,10 @@ at the chosen thread count one change at a time (optimization level 3 and 4, the
 `session.intra_op.allow_spinning=0`, `session.set_denormal_as_zero=1`); threads 1, 2 and 4 with the process
 confined to 2 cores and to 4 cores, standing in for small CPUs; normal against above-normal priority while one
 busy thread per logical processor of one half of the CPU competes (the load and the benchmark confined to that
-half, so the rest of the machine, and the user's screen reader, stay responsive). Decision rules, the numbers and
-the outcome go to the research note's section 4:
+half, so the rest of the machine, and the user's screen reader, stay responsive). A fifth part was added after
+the first numbers (`--part 5`): at 3 threads the arena with and without shrinkage and with spinning off, then the
+thread curve with the arena and shrinkage on. Decision rules, the numbers and the outcome go to the research
+note's section 4:
 
 1. `kAutoThreadCap`: the smallest of 2, 3, 4, 6, 8 whose median is within 10 % of the best. Never more threads
    than cores.
@@ -722,6 +736,16 @@ the outcome go to the research note's section 4:
 3. Above-normal priority for the host process is adopted when it cuts the median under load by 25 % or more and
    changes nothing measurable without load.
 
+Decided 2026-11-08 (the research note's section 4 has the numbers and the reasons): `kAutoThreadCap` stays 4 (the
+curve measured with the arena on yields 4, by a margin inside the noise of that evening's machine; 3 would cost at
+most 10 %); the arena is adopted together with its shrinkage, which a fifth part of the benchmark measured after
+the arena alone had failed rule 2's memory condition on the user's voice (386 MB at rest; 178 MB with shrinkage,
+for 4 to 7 % of the arena's speed); thread spinning is turned off beside rule 2, because it leaves the speed
+within noise and saves a quarter to a third of the CPU time; optimization levels 3 and 4 and
+`session.set_denormal_as_zero` are not adopted (no repeatable gain); the host runs at above-normal priority
+(38.5 % less time under load, 0.6 % without). Together: the ten benchmark texts take 2.6 to 2.9 times less time
+than in 1.4.0's configuration on the bundled voice and on the user's two voices.
+
 **Tests.** The libpiper test and the benchmark synthesize with both noise scales 0, which makes the audio's
 length repeatable. A libpiper test (x64, `build.py test`): the patched API on the bundled voice (threads 1 and 4
 give audio of the same length within 1 %; a cancel from a second thread during a long sentence returns
@@ -729,7 +753,7 @@ give audio of the same length within 1 %; a cancel from a second thread during a
 synthesis makes the next `piper_synthesize_next` return `PIPER_CANCELLED` at once). Host test: a `CANCEL` 30 ms
 into a long sentence gets `DONE 1` within 150 ms and a request right behind it finishes in its own time; the
 same when the first client just closes its pipe; `--threads 1` and the automatic count both synthesize, and the
-log names the count. Unit tests: the early cut (weights at the limits, marks too early or too late, no mark,
+log names the count; a host the test starts runs at above-normal priority. Unit tests: the early cut (weights at the limits, marks too early or too late, no mark,
 only the first piece, SpellOut first, offsets, `sentence_end`, bookmarks, `QuickStart` 0) and the thread choice
 (1, 2, 4, 16 cores, a hybrid CPU, the overrides and their limits).
 

@@ -131,7 +131,42 @@ Upstream piper1-gpl `main`, `libpiper/src/piper.cpp`, fetched and read on 2026-1
   ONNX Runtime comes prebuilt from `downloads\onnxruntime\onnxruntime-win-x64-1.22.0.zip`.
 - Toolchain present: Visual Studio 2026 (MSVC 14.51.36231), CMake 4.3.1, Ninja 1.13.2, git 2.53, Python 3.10.11.
 
-## 4. Decisions after the benchmark
+## 4. Decisions after the benchmark (2026-11-08)
 
-(Filled in when `python build.py bench` has run: the numbers, the thread cap, the session options kept or
-dropped, the host's priority.)
+The measurements are in `2026-11-08-benchmark.md` (Tasks 19 and 19b; a review recomputed every score from the CSVs
+it names). The machine was not quiet: another session's UZDoom test gates ran in bursts all evening, so a difference
+under about 10 % cannot be told from noise in those numbers.
+
+**What the host passes to libpiper (Task 20):**
+
+| Setting | Decision | Why |
+|---|---|---|
+| Threads | the performance cores, at most **4** (`kAutoThreadCap`) | Rule 1 on the curve measured under the configuration that ships (arena with shrinkage) yields 4 on the bundled voice in both clean passes and on the user's voice in the one clean pass. The margin between 3 and 4 is inside the spread of two runs of the same configuration, and 8 threads are 4 to 5 % faster still for twice the cores. 4 is also what upstream piper chose after v1.8.0. |
+| CPU memory arena | **on** (`enable_cpu_mem_arena = 1`) | 1.7 to 2.0 times faster at 3 threads on both voices, on every text, with identical audio, in every pass. Without the arena ONNX Runtime allocates and frees each intermediate tensor on every inference. |
+| Arena shrinkage | **on** (run option `memory.enable_memory_arena_shrinkage` = `cpu:0`) | The arena alone keeps the working set at its peak (about 300 MB with the bundled voice, 390 MB with the user's). With shrinkage after each run it falls back to 170 to 180 MB (106 to 112 MB without the arena) for 4 to 7 % of the arena's speed. This is what makes the arena pass rule 2's memory condition on both voices. |
+| Thread spinning | **off** (`session.intra_op.allow_spinning` = `0`) | The same speed within noise (-1.3 to +2.6 % at 3 threads in Task 19b; at 4 threads in the confirmation below 1323 against 1349, 1858 against 1872 and 1936 against 2050 ms) for a quarter to a third less CPU time (CPU / wall 3.5 to 2.2 at 4 threads). Rule 2 as written looks at speed only, so this is a decision beside the rule: an option that leaves the speed alone and saves that much CPU is taken. |
+| Graph optimization level 3 or 4 | not adopted | -4 to +2 % in the clean run, +10 to +14 % in one disturbed run: not repeatable. |
+| `session.set_denormal_as_zero` | not adopted | +1 to +3 %. |
+| Host priority | **above normal** (`kHostAboveNormalPriority = true`) | Rule 3: under a load of one busy thread per logical processor it cuts the score by 38.5 % (53 % in another run); without load 0.6 %. |
+
+**The configuration that ships against the one 1.4.0 shipped**, measured by the controller with `piper_bench`
+(about 21:35, two interleaved passes, the mean; the score is the sum of the ten texts' median times; the user's
+voices at length scale 1.25; one pass partly disturbed by four UZDoom engines):
+
+| Voice | 1.4.0: 1 thread, no arena | 1.5: 4 threads, arena, shrinkage, no spinning | Faster by | Working set at rest | Peak working set |
+|---|---|---|---|---|---|
+| bundled Northern English Male | 3547 ms | 1323 ms | 2.7 times | 106 to 169 MB | 256 to 297 MB |
+| `en_US-deckard_cain_2h-medium` | 4889 ms | 1858 ms | 2.6 times | 110 to 179 MB | 312 to 396 MB |
+| `en_US-lorath-medium` (the active voice since about 21:00) | 5519 ms | 1936 ms | 2.9 times | 111 to 178 MB | 316 to 399 MB |
+
+Single texts with `deckard_cain` (median ms, 1.4.0's configuration against 1.5's): "OK." 81 to 39; a list item of
+28 characters 154 to 65; a sentence of 72 characters 275 to 101; one of 122 characters 508 to 199; a full piece of
+211 characters 805 to 297. Three threads in place of four gave 1474, 2061 and 1918 ms on the three voices: about
+10 % slower on two of them and the same on the third, whose run was disturbed.
+
+**What the numbers do not settle.** The cap could as well be 3 (one core less for at most 10 % more time), and a
+quiet machine might show 6 just inside rule 1; `Threads` in the registry lets a user choose. The arena's memory was
+measured with medium voices and pieces of at most 211 characters at length scale 1.25: a high-quality voice or a
+much slower `Speed` makes more audio per piece and a higher peak, which shrinkage gives back after each run. The
+slow short requests seen in the host log (assessment 1.2) are long audio, not slow inference: time against audio
+length is flat (0.053 to 0.069 with one thread) across every text.
