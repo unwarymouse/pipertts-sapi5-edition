@@ -39,4 +39,9 @@ struct SynthTuning {
 // about 175 MB instead of the arena's peak) and thread spinning off (the same speed for less CPU time).
 SynthTuning synth_tuning(int threads);
 
+// The host's log line on what it set up, read from `tuning` and the priority it got, never fixed text:
+// "session: memory arena on|off, shrinks after each run|keeps its memory, thread spinning off|on; priority above
+// normal|normal". The host test reads it: the working set alone cannot tell an arena that is off.
+std::string describe_session(const SynthTuning& tuning, bool above_normal_priority);
+
 } // namespace piper_sapi

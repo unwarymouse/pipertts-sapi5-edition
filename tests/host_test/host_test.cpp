@@ -24,6 +24,7 @@ static const char kLong[] =
     "and whether the next sentence still works after that";
 
 static int g_failures = 0;
+static int g_skipped = 0;   // timing sections skipped on a machine too fast for them: named in the last line
 #define CHECK(cond, what) do { if (cond) std::printf("  ok   %s\n", what); else { std::printf("  FAIL %s\n", what); ++g_failures; } } while (0)
 
 struct Collected { std::vector<AudioFrame> audio; DoneMsg done{}; bool got_done = false; std::wstring error; };
@@ -313,27 +314,70 @@ int wmain(int argc, wchar_t** argv) {
       if (second != INVALID_HANDLE_VALUE) CloseHandle(second);
       if (server != INVALID_HANDLE_VALUE) CloseHandle(server); }
 
-    std::printf("13. a CANCEL ends the inference that is running\n");
+    std::printf("13. --threads, the session options and the priority\n");
+    // The one-thread host also serves sections 14 to 16: the long sentence takes over a second on it, far from the
+    // timing sections' skip rule, where the four threads of the first host take 400 to 600 ms here.
+    HostLocation single = loc; single.pipe_override = loc.pipe_override + L".t1"; single.threads = 1;
+    HANDLE single_process = nullptr;
+    HostClient client;
+    bool single_up = false;
+    { const std::string added = appended_since(log_path, log_at_start);
+      const std::string first = line_with(added, "synthesis threads: ");
+      const bool automatic = first.find("(automatic") != std::string::npos;
+      const bool setting = first.find("(Threads setting") != std::string::npos;
+      std::printf("  the first host: %s\n", first.empty() ? "(no such log line)" : first.c_str());
+      if (automatic || setting) std::printf("  its source: %s\n", automatic ? "automatic" : "the Threads setting (HKCU)");
+      CHECK(!first.empty() && (automatic || setting), "the first host logged its thread count, automatic or from the Threads setting");
+      const long long log_before = file_size(log_path);
+      std::wstring e;
+      CHECK(HostClient::spawn_host(single, &single_process, e), "a host with --threads 1 spawned");
+      // Its pipe first, so connect() attaches to this host and not to one it would start itself (as in section 9).
+      const bool listening = single_process && wait_for_pipe(HostClient::pipe_name(single), 10000);
+      CHECK(listening, "its pipe is up");
+      single_up = listening && client.connect(single, 30000, [] { return false; }, e) == HostClient::ConnectResult::Ok;
+      CHECK(single_up, "connected to it");
+      if (single_up) {
+          auto hello = synth_and_collect(client, "Hello again.");
+          CHECK(hello.got_done && hello.done.status == kDoneOk && !hello.audio.empty(), "it synthesizes");
+          const std::string since = appended_since(log_path, log_before);
+          const std::string line = line_with(since, "synthesis threads: 1 (--threads");
+          std::printf("  the second host: %s\n", line.empty() ? "(no such log line)" : line.c_str());
+          CHECK(!line.empty(), "it logged synthesis threads: 1 (--threads ...)");
+          // The session line of the host just started: the first one after its threads line.
+          const size_t threads_at = since.find("synthesis threads: 1 (--threads");
+          const std::string session = line_with(threads_at == std::string::npos ? std::string() : since.substr(threads_at), "session: ");
+          std::printf("  %s\n", session.empty() ? "(no session log line)" : session.c_str());
+          CHECK(session.find("memory arena on") != std::string::npos && session.find("shrinks after each run") != std::string::npos,
+                "it logged its session: memory arena on, shrinks after each run");
+          const DWORD priority = GetPriorityClass(single_process);
+          std::printf("  its priority class: 0x%lX\n", static_cast<unsigned long>(priority));
+          CHECK(priority == ABOVE_NORMAL_PRIORITY_CLASS, "it runs at above-normal priority");
+      } }
+
+    std::printf("14. a CANCEL ends the inference that is running (on the one-thread host)\n");
     ULONGLONG long_ms = 0, short_ms = 0;
-    { const ULONGLONG tl = GetTickCount64();
-      auto full = synth_and_collect(c, kLong);
-      long_ms = GetTickCount64() - tl;
-      CHECK(full.got_done && full.done.status == kDoneOk && !full.audio.empty(), "the long sentence synthesizes");
-      const ULONGLONG ts = GetTickCount64();
-      auto quick = synth_and_collect(c, "Hello again.");
-      short_ms = GetTickCount64() - ts;
-      CHECK(quick.got_done && quick.done.status == kDoneOk && !quick.audio.empty(), "so does a short one");
-      std::printf("  uncancelled: the long sentence %llu ms, \"Hello again.\" %llu ms\n", long_ms, short_ms); }
-    const bool timed = long_ms >= 400;
-    if (!timed) {
+    if (single_up) {
+        const ULONGLONG tl = GetTickCount64();
+        auto full = synth_and_collect(client, kLong);
+        long_ms = GetTickCount64() - tl;
+        CHECK(full.got_done && full.done.status == kDoneOk && !full.audio.empty(), "the long sentence synthesizes");
+        const ULONGLONG ts = GetTickCount64();
+        auto quick = synth_and_collect(client, "Hello again.");
+        short_ms = GetTickCount64() - ts;
+        CHECK(quick.got_done && quick.done.status == kDoneOk && !quick.audio.empty(), "so does a short one");
+        std::printf("  uncancelled: the long sentence %llu ms, \"Hello again.\" %llu ms\n", long_ms, short_ms);
+    }
+    const bool timed = single_up && long_ms >= 400;
+    if (single_up && !timed) {
         std::printf("  the long sentence takes under 400 ms here: the timing checks are skipped\n");
-    } else {
-        SynthRequest rl; rl.request_id = c.next_request_id(); rl.text = kLong;
-        SynthRequest rs; rs.request_id = c.next_request_id(); rs.text = "Hello again.";
-        bool sent = c.send_synth(rl);
+        ++g_skipped;
+    } else if (timed) {
+        SynthRequest rl; rl.request_id = client.next_request_id(); rl.text = kLong;
+        SynthRequest rs; rs.request_id = client.next_request_id(); rs.text = "Hello again.";
+        bool sent = client.send_synth(rl);
         Sleep(30);                                        // the long one is being synthesized
-        sent = c.send_synth(rs) && sent;                  // and the short one waits behind it
-        sent = c.send_cancel(rl.request_id) && sent;
+        sent = client.send_synth(rs) && sent;             // and the short one waits behind it
+        sent = client.send_cancel(rl.request_id) && sent;
         const ULONGLONG cancel_at = GetTickCount64();
         CHECK(sent, "the long request, a short one behind it and a CANCEL for the long one sent");
         DoneMsg long_done{}, short_done{};
@@ -342,7 +386,7 @@ int wmain(int argc, wchar_t** argv) {
         size_t short_samples = 0;
         while ((!got_long || !got_short) && GetTickCount64() - cancel_at < 30000) {
             Frame f;
-            const auto st = c.read(f, 500);
+            const auto st = client.read(f, 500);
             if (st == PipeStream::ReadStatus::Timeout) continue;
             if (st != PipeStream::ReadStatus::Ok) break;
             if (f.type == MsgType::Audio) {
@@ -363,12 +407,13 @@ int wmain(int argc, wchar_t** argv) {
               "the short one is done, with audio, within 150 ms plus its own time (and 100 ms) of the CANCEL");
     }
 
-    std::printf("14. a client that leaves ends its inference too\n");
-    if (!timed) {
+    std::printf("15. a client that leaves ends its inference too (on the one-thread host)\n");
+    if (single_up && !timed) {
         std::printf("  the long sentence takes under 400 ms here: skipped\n");
-    } else {
+        ++g_skipped;
+    } else if (timed) {
         HostClient d; std::wstring e;
-        const bool up = d.connect(loc, 30000, [] { return false; }, e) == HostClient::ConnectResult::Ok;
+        const bool up = d.connect(single, 30000, [] { return false; }, e) == HostClient::ConnectResult::Ok;
         CHECK(up, "a second client connected");
         if (up) {
             SynthRequest r; r.request_id = d.next_request_id(); r.text = kLong;
@@ -376,7 +421,7 @@ int wmain(int argc, wchar_t** argv) {
             Sleep(30);
             d.close();
             const ULONGLONG tl = GetTickCount64();
-            auto after = synth_and_collect(c, "Hello again.");
+            auto after = synth_and_collect(client, "Hello again.");
             const ULONGLONG ms = GetTickCount64() - tl;
             std::printf("  the first client's \"Hello again.\" done %llu ms after the second client closed\n", ms);
             CHECK(after.got_done && after.done.status == kDoneOk && !after.audio.empty() && ms <= 150 + short_ms + 100,
@@ -384,47 +429,28 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
-    std::printf("15. --threads\n");
-    { const std::string first = line_with(appended_since(log_path, log_at_start), "synthesis threads: ");
-      std::printf("  the first host: %s\n", first.empty() ? "(no such log line)" : first.c_str());
-      CHECK(!first.empty() && first.find("(automatic") != std::string::npos, "the first host logged its automatic thread count");
-      HostLocation single = loc; single.pipe_override = loc.pipe_override + L".t1"; single.threads = 1;
-      const long long log_before = file_size(log_path);
-      HANDLE p = nullptr; std::wstring e;
-      CHECK(HostClient::spawn_host(single, &p, e), "a host with --threads 1 spawned");
-      // Its pipe first, so connect() attaches to this host and not to one it would start itself (as in section 9).
-      const bool listening = p && wait_for_pipe(HostClient::pipe_name(single), 10000);
-      CHECK(listening, "its pipe is up");
-      HostClient client;
-      const bool up = listening && client.connect(single, 30000, [] { return false; }, e) == HostClient::ConnectResult::Ok;
-      CHECK(up, "connected to it");
-      if (up) {
-          auto hello = synth_and_collect(client, "Hello again.");
-          CHECK(hello.got_done && hello.done.status == kDoneOk && !hello.audio.empty(), "it synthesizes");
-          const std::string line = line_with(appended_since(log_path, log_before), "synthesis threads: 1 (--threads");
-          std::printf("  the second host: %s\n", line.empty() ? "(no such log line)" : line.c_str());
-          CHECK(!line.empty(), "it logged synthesis threads: 1 (--threads ...)");
-          const DWORD priority = GetPriorityClass(p);
-          std::printf("  its priority class: 0x%lX\n", static_cast<unsigned long>(priority));
-          CHECK(priority == ABOVE_NORMAL_PRIORITY_CLASS, "it runs at above-normal priority");
-          std::printf("  the arena gives its memory back\n");
-          auto big = synth_and_collect(client, kLong);
-          auto hello_again = synth_and_collect(client, "Hello again.");
-          CHECK(big.got_done && big.done.status == kDoneOk && hello_again.got_done && hello_again.done.status == kDoneOk,
-                "the long sentence in full, then \"Hello again.\"");
-          PROCESS_MEMORY_COUNTERS pmc{}; pmc.cb = sizeof pmc;
-          const bool read = GetProcessMemoryInfo(p, &pmc, sizeof pmc) != FALSE;
-          std::printf("  working set %.1f MB (peak %.1f MB)\n", pmc.WorkingSetSize / 1048576.0, pmc.PeakWorkingSetSize / 1048576.0);
-          CHECK(read && pmc.WorkingSetSize < size_t{240} << 20, "its working set at rest is below 240 MB");
-          CHECK(client.send_shutdown(), "shutdown sent to it");
-          { Frame f; CHECK(client.read(f, 5000) == PipeStream::ReadStatus::Ok && f.type == MsgType::Done, "done after shutdown"); }
-          client.close();
-          DWORD code = 99;
-          CHECK(wait_exit(p, 10000, &code) && code == 0, "it exited with 0");
-      }
-      if (p) CloseHandle(p); }
+    std::printf("16. the arena gives its memory back (the one-thread host)\n");
+    if (single_up) {
+        auto big = synth_and_collect(client, kLong);
+        auto hello_again = synth_and_collect(client, "Hello again.");
+        CHECK(big.got_done && big.done.status == kDoneOk && hello_again.got_done && hello_again.done.status == kDoneOk,
+              "the long sentence in full, then \"Hello again.\"");
+        PROCESS_MEMORY_COUNTERS pmc{}; pmc.cb = sizeof pmc;
+        const bool read = GetProcessMemoryInfo(single_process, &pmc, sizeof pmc) != FALSE;
+        std::printf("  working set %.1f MB (peak %.1f MB)\n", pmc.WorkingSetSize / 1048576.0, pmc.PeakWorkingSetSize / 1048576.0);
+        // With the bundled voice the host rests near 175 MB when the arena shrinks after each run and near 300 MB
+        // when it keeps its memory: this catches the second. It cannot see an arena that is off (near 110 MB): the
+        // session log line of section 13 and the benchmark cover that.
+        CHECK(read && pmc.WorkingSetSize < size_t{240} << 20, "its working set at rest is below 240 MB");
+        CHECK(client.send_shutdown(), "shutdown sent to it");
+        { Frame f; CHECK(client.read(f, 5000) == PipeStream::ReadStatus::Ok && f.type == MsgType::Done, "done after shutdown"); }
+        client.close();
+        DWORD code = 99;
+        CHECK(wait_exit(single_process, 10000, &code) && code == 0, "it exited with 0");
+    }
+    if (single_process) CloseHandle(single_process);
 
-    std::printf("16. shutdown\n");
+    std::printf("17. shutdown\n");
     CHECK(c.send_shutdown(), "shutdown sent");
     { Frame f; const auto st = c.read(f, 5000); CHECK(st == PipeStream::ReadStatus::Ok && f.type == MsgType::Done, "done after shutdown"); }
     c.close();
@@ -433,6 +459,8 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(probe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND, "pipe gone after shutdown");
     if (probe != INVALID_HANDLE_VALUE) CloseHandle(probe);
 
-    std::printf(g_failures ? "HOST TEST FAIL (%d)\n" : "HOST TEST PASS\n", g_failures);
+    if (g_failures) std::printf("HOST TEST FAIL (%d)\n", g_failures);
+    else if (g_skipped) std::printf("HOST TEST PASS (%d timing sections skipped: this machine is too fast for them)\n", g_skipped);
+    else std::printf("HOST TEST PASS\n");
     return g_failures ? 1 : 0;
 }

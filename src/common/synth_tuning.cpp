@@ -44,4 +44,15 @@ SynthTuning synth_tuning(int threads) {
     return t;
 }
 
+std::string describe_session(const SynthTuning& tuning, bool above_normal_priority) {
+    const auto holds = [](const std::vector<std::pair<std::string, std::string>>& entries, const char* key, const char* value) {
+        return std::find(entries.begin(), entries.end(), std::pair<std::string, std::string>(key, value)) != entries.end();
+    };
+    const bool shrinks = holds(tuning.run_config, "memory.enable_memory_arena_shrinkage", "cpu:0");
+    const bool spinning_off = holds(tuning.session_config, "session.intra_op.allow_spinning", "0");
+    return std::string("session: memory arena ") + (tuning.cpu_mem_arena ? "on" : "off") + ", " +
+           (shrinks ? "shrinks after each run" : "keeps its memory") + ", thread spinning " + (spinning_off ? "off" : "on") +
+           "; priority " + (above_normal_priority ? "above normal" : "normal");
+}
+
 } // namespace piper_sapi

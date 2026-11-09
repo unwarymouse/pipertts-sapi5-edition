@@ -45,3 +45,14 @@ TEST_CASE("synth_tuning carries the thread count and the adopted options") {
     REQUIRE(t.run_config.size() == 1);   // shrinkage only works with the arena on
     CHECK(t.run_config[0].first == "memory.enable_memory_arena_shrinkage"); CHECK(t.run_config[0].second == "cpu:0");
 }
+
+TEST_CASE("describe_session reads the tuning and the priority") {
+    CHECK(describe_session(synth_tuning(4), true) ==
+          "session: memory arena on, shrinks after each run, thread spinning off; priority above normal");
+    CHECK(describe_session(SynthTuning{}, false) ==
+          "session: memory arena off, keeps its memory, thread spinning on; priority normal");
+    SynthTuning t = synth_tuning(4);
+    t.run_config[0].second = "gpu:0";             // shrinks another device's arena, not the CPU's
+    t.session_config[0].second = "1";
+    CHECK(describe_session(t, false) == "session: memory arena on, keeps its memory, thread spinning on; priority normal");
+}

@@ -230,8 +230,11 @@ int serve_voice(const Args& a) {
     log.open(join_path(join_path(local_app_data_dir(), L"Piper TTS\\logs"), L"host-" + sanitize_voice_id(a.voice) + L".log"));
     // Speech is what the user waits on: under load (a build, a game) above-normal priority keeps it from queueing
     // behind normal work (research note 2026-11-08, section 4); idle, it changes nothing.
-    if (kHostAboveNormalPriority && !SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
-        log.log("cannot raise the host's priority to above normal (error %lu)", GetLastError());
+    bool above_normal = false;
+    if (kHostAboveNormalPriority) {
+        above_normal = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) != FALSE;
+        if (!above_normal) log.log("cannot raise the host's priority to above normal (error %lu)", GetLastError());
+    }
     host::ServerOptions opts{a.pipe.empty() ? pipe_name_for_voice(a.voice) : a.pipe, a.idle_seconds};
     if (opts.pipe_name.empty()) {   // pipe_name_for_voice: the process token's user SID could not be read
         log.log("not serving voice %ls: cannot determine the current user (its SID is part of the pipe name)", a.voice.c_str());
@@ -252,6 +255,7 @@ int serve_voice(const Args& a) {
     const SynthThreads threads = choose_synth_threads(a.threads, load_user_settings().threads, cores);
     log.log("synthesis threads: %d (%s; %d performance cores)", threads.count, threads.source, cores);
     const SynthTuning tuning = synth_tuning(threads.count);
+    log.log("%s", describe_session(tuning, above_normal).c_str());
     std::atomic<bool> load_ok{false}, run_finished{false};
     std::thread loader([&] {
         const ULONGLONG t0 = GetTickCount64();
