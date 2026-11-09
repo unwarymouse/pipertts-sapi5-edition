@@ -353,8 +353,8 @@ def cmd_test(args):
 
 PROGRAMDATA_VOICES = Path(r"C:\ProgramData\Piper TTS\voices")   # read only: the installed product's voices
 BENCH_CSV_FIELDS = ("part", "label", "voice", "threads", "opt", "arena", "config", "run_config", "length_scale",
-                    "affinity", "priority", "text", "bytes", "median_ms", "min_ms", "audio_ms", "ratio", "load_ms", "peak_mb",
-                    "end_mb", "cpu_ms", "wall_ms")
+                    "affinity", "priority", "text", "bytes", "median_ms", "min_ms", "audio_ms", "ratio", "load_ms",
+                    "peak_mb", "end_mb", "cpu_ms", "wall_ms")
 
 
 def _physical_cores() -> int | None:
@@ -450,6 +450,48 @@ def _bench_t_star(scores: dict[int, float], cores: int, name: str, what: str = "
     return t_star
 
 
+def _kill_on_close_job():
+    """A job object whose processes are killed when its last handle closes (with this process, however it ends), or
+    None when this process sits in a job that does not allow one inside it (the finally alone then ends the load)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_ulonglong) for n in ("ReadOperationCount", "WriteOperationCount",
+                                                       "OtherOperationCount", "ReadTransferCount",
+                                                       "WriteTransferCount", "OtherTransferCount")]
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", BasicLimits), ("IoInfo", IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+    k32 = ctypes.windll.kernel32
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
+    k32.SetInformationJobObject.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    job = k32.CreateJobObjectW(None, None)
+    info = ExtendedLimits()
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not job or not k32.SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(info),
+                                                  ctypes.sizeof(info)):
+        if job:
+            k32.CloseHandle(job)
+        print("no job object for the load: it ends in the finally only (a hard kill of this driver would leave it)")
+        return None
+    return job
+
+
 def _bench_part4(writer, f, bundled, logical: int, t_star: int):
     """Part 4: priority, in the upper half of the logical processors, without and with load."""
     import ctypes
@@ -465,17 +507,24 @@ def _bench_part4(writer, f, bundled, logical: int, t_star: int):
     k32 = ctypes.windll.kernel32
     k32.GetCurrentProcess.restype = ctypes.c_void_p
     k32.SetProcessAffinityMask.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+    k32.AssignProcessToJobObject.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    k32.CloseHandle.argtypes = (ctypes.c_void_p,)
     k32.GetProcessAffinityMask.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
                                            ctypes.POINTER(ctypes.c_size_t))
     own, system = ctypes.c_size_t(0), ctypes.c_size_t(0)
     k32.GetProcessAffinityMask(k32.GetCurrentProcess(), ctypes.byref(own), ctypes.byref(system))
     load: list[subprocess.Popen] = []
+    job = _kill_on_close_job()   # the load dies with this process even when a hard kill skips the finally
     try:
-        k32.SetProcessAffinityMask(k32.GetCurrentProcess(), upper)
+        if not k32.SetProcessAffinityMask(k32.GetCurrentProcess(), upper):
+            print("part 4 stopped: SetProcessAffinityMask failed for the driver, so the load could not be confined")
+            return
         try:
             for _ in range(logical - logical // 2):
                 p = subprocess.Popen([sys.executable, "-c", "while True: pass"])
                 load.append(p)
+                if job and not k32.AssignProcessToJobObject(job, ctypes.c_void_p(int(p._handle))):
+                    raise SystemExit("AssignProcessToJobObject failed for a load process")
                 if not k32.SetProcessAffinityMask(ctypes.c_void_p(int(p._handle)), upper):
                     raise SystemExit("SetProcessAffinityMask failed for a load process")
         finally:
@@ -490,6 +539,8 @@ def _bench_part4(writer, f, bundled, logical: int, t_star: int):
             p.kill()
         for p in load:
             p.wait()
+        if job:
+            k32.CloseHandle(job)
     f.flush()
     _bench_table(f"Part 4: priority, upper half (mask {upper:x}), {logical - logical // 2} busy processes in the "
                  f"load runs, {bundled[0]} (vs ref = speed-up over normal priority idle)", runs, runs[0])
@@ -550,8 +601,13 @@ def cmd_bench(args):
                 _bench_table(f"Part 2: session options at T* = {t_star}, {voice[0]} (vs ref = speed-up over the "
                              f"baseline)", runs, runs[0])
 
+        # Parts 3 and 4 confine processes with one 64-bit affinity mask and assume alike cores; part 3's masks also
+        # assume two logical processors per core or one, as on the machine the benchmark was written on.
         if logical < 8 and {3, 4} & parts:
             print("\nfewer than 8 logical processors: parts 3 and 4 skipped")
+            parts = parts - {3, 4}
+        if logical > 64 and {3, 4} & parts:
+            print("\nmore than 64 logical processors (more than one processor group): parts 3 and 4 skipped")
             parts = parts - {3, 4}
 
         # Part 3: small CPUs: the process confined to 2 and to 4 cores (the first logical processors).
@@ -581,10 +637,11 @@ def cmd_bench(args):
                 f.flush()
                 _bench_table(f"Part 5: the arena at 3 threads, {voice[0]} (vs ref = speed-up over the baseline)",
                              runs, runs[0])
-                curve = {t: _bench_one(writer, "5", f"p5 {s} t{t} arena+shrink", voice,
-                                       ["--threads", str(t)] + arena + shrink) for t in (1, 2, 3, 4, 6, 8)}
-                cross = [_bench_one(writer, "5", f"p5 {s} t{t} arena", voice, ["--threads", str(t)] + arena)
-                         for t in (3, 4)]
+                # The curve's 3-thread run repeats the sequence's arena+shrink run: its own label tells them apart
+                curve = {t: _bench_one(writer, "5", f"p5 {s} t{t} arena+shrink" + (" (curve)" if t == 3 else ""),
+                                       voice, ["--threads", str(t)] + arena + shrink) for t in (1, 2, 3, 4, 6, 8)}
+                cross = [_bench_one(writer, "5", f"p5 {s} t{t} arena (cross-check)", voice,
+                                    ["--threads", str(t)] + arena) for t in (3, 4)]
                 f.flush()
                 _bench_table(f"Part 5: threads with arena and shrinkage, {voice[0]} (vs ref = speed-up over 1 thread)",
                              list(curve.values()) + cross, curve[1])

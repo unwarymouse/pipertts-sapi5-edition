@@ -21,6 +21,11 @@ three rules yield from them; the decisions are written in section 4 of `2026-11-
 - The texts (`ok`, `item`, `pangram`, `medium`, `long`, `full`, `words`, `digits`, `letters`, `code`) are listed in
   `piper_bench.cpp`; the audio they produce totals 49.3 s with the bundled voice and 68.4 s with the user's.
 - "Speed-up" in the tables is the score of the table's reference run divided by the run's score (above 1 = faster).
+- The order of the configurations within a part is fixed and never interleaved: a drift in the machine's load during
+  a part shows up as a difference between configurations. That is why each part carries its own baseline, run just
+  before the configurations it is compared with.
+- "CPU / wall" is the process's user + kernel time over its wall time from start to end: the whole process, the
+  voice's load and the warm-up included, which dilutes it about equally for every configuration of a voice.
 
 ### Load on the machine
 
@@ -347,9 +352,11 @@ The disturbed passes, for the spread (scores in ms; arena / arena+shrink at 3 th
 curve 3204 / 2057 / 1712 / 1707 / 1568 / 1475. Pass 3 bundled 1130 / 1278, curve 2179 / 1476 / 1229 / 1326 / 1270 /
 1182; user 1932 / 1730, curve 3476 / 2524 / 2115 / 1937 / 1773 / 1692.
 
-The CSVs label the curve's 3-thread arena+shrink run and the cross-check's 3-thread arena run like the sequence's
-runs of the same configuration (`p5 <voice> t3 arena+shrink`, `p5 <voice> t3 arena`); the first of the two in the
-file is the sequence's. The tables above call the second "(curve)" and "(cross-check)".
+The four CSVs named here were written before the driver gave these runs labels of their own: they label the curve's
+3-thread arena+shrink run and the cross-check's 3-thread arena run like the sequence's runs of the same
+configuration (`p5 <voice> t3 arena+shrink`, `p5 <voice> t3 arena`), and the first of the two in the file is the
+sequence's. The tables above call the second "(curve)" and "(cross-check)"; the driver now writes
+`p5 <voice> t3 arena+shrink (curve)` and `p5 <voice> t<n> arena (cross-check)`.
 
 ### Per text at 3 threads (pass 1, median ms)
 
@@ -398,12 +405,19 @@ Pass 4's per-text medians are in its CSV.
   stretches. Per text the cost sits in the longer texts (`long`, `full`, `letters`, `code`: +1 % to +14 %); the short
   ones (`ok`, `item`, `pangram`, `medium`) stay within -5 % to +3 %. Against the baseline, arena + shrink is still
   1.89x / 1.71x faster (pass 1) and 1.83x faster on the bundled voice in pass 4.
-- **The thread curve with the arena on** has the shape of part 1's but lower, and 4 threads now gain clearly over 3:
+- **The thread curve with the arena on** has the shape of part 1's but lower, and in the curve 4 threads gain over 3:
   arena + shrink, 3 -> 4 threads: -13 % / -12 % (bundled, passes 1 and 4), -12 % (lorath, pass 1); the cross-check
   without shrink agrees: -12.5 % / -11 % (bundled), -7 % (lorath, pass 1). Beyond 4 threads the score moves by 0-5 %.
-  With the allocation cost gone, the 4th thread pays more than it did without the arena (part 1: 3 -> 4 threads
-  -2 % to -13 % on the bundled voice, -2 % to -4 % on deckard).
-- **allow_spinning=0 under the arena** changes the speed by -1.4 % to +2.6 % in the undisturbed runs (arena vs
+  With the allocation cost gone, the 4th thread seems to pay more than it did without the arena (part 1: 3 -> 4
+  threads -2 % to -13 % on the bundled voice, -2 % to -4 % on deckard). But the curve's 3-thread run is the second
+  run of a configuration the sequence ran minutes before (arena + shrink, 3 threads), and the two differ: pass 1
+  bundled 1115 against 1153 ms (+3.4 %), lorath 1644 against 1767 ms (+7.4 %); pass 4 bundled 1220 against 1208 ms
+  (-1.0 %), lorath 1831 against 1686 ms (-7.9 %, a disturbed stretch). The cross-check's 3-thread arena run against
+  the sequence's: 1077 against 1052 ms and 1588 against 1578 ms (pass 1), 1155 against 1140 ms (pass 4 bundled).
+  Measured against the sequence's run instead of the curve's, lorath's gain from 3 to 4 threads in pass 1 is 5 %, not
+  12 % (bundled: 10 % and 12.5 %). The 3 -> 4 step is therefore of the same size as the spread between two runs of one
+  configuration on this machine tonight.
+- **allow_spinning=0 under the arena** changes the speed by -1.3 % to +2.6 % in the undisturbed runs (arena vs
   arena + no_spin; arena + shrink vs arena + shrink + no_spin -1.5 % to +2.2 %) and cuts CPU / wall from 2.64-2.71 to
   1.97-2.13, a quarter less CPU at 3 threads. Per text it costs the shortest text a few ms (`ok`: 16.6 -> 17.8 ms
   bundled, 28.0 -> 33.7 ms lorath in pass 1): waking parked threads instead of spinning ones.
@@ -442,17 +456,26 @@ controller's (assessment section 4).
 ### With the arena on (part 5)
 
 1. **The thread cap again, from the arena + shrink curve on the user's voice** (lorath, length scale 1.25):
-   - pass 1: best 8 threads, 1487 ms (that run had 4 extra UZDoom engines; a faster true score would lower the limit,
-     not move the answer below 4); 10 % above it is 1636 ms. 2 threads 1990 (no), 3 threads 1767 (no), **4 threads
+   - pass 1: best 8 threads, 1487 ms (that run had 4 extra UZDoom engines; see below for what a faster true score
+     would change); 10 % above it is 1636 ms. 2 threads 1990 (no), 3 threads 1767 (no), **4 threads
      1556 ms (yes): T* = 4**.
    - pass 4: best 3 threads, 1686 ms, so **T* = 3**; but its 4-, 6- and 8-thread runs ran with 2-5 extra UZDoom
      engines (1905 / 1748 / 1706 ms, all slower than its 3-thread run, against 12 % faster in pass 1), so this pass
      does not settle the cap. Passes 2 and 3 (disturbed throughout the user's part) give 6 and 6.
    - On the bundled voice, both undisturbed passes give 4 (pass 1: limit 1060, 4 threads 1002; pass 4: limit 1139,
      3 threads 1208 no, 4 threads 1068 yes).
-   - So with the configuration that would ship, the one clean measurement on the user's voice and both clean ones on
-     the bundled voice yield **T* = 4**, where part 1 (no arena) yielded 3. A quiet machine would settle the user's
-     voice firmly.
+   - How firm that is, in both directions. Downwards: the sequence ran the same configuration (arena + shrink,
+     3 threads) a few minutes before the curve, at 1644 ms on lorath in pass 1 against the curve's 1767 ms (1115
+     against 1153 ms bundled; pass 4 bundled 1220 against 1208 ms). Had the curve measured 1644 ms, 3 threads would
+     still have failed, but by 9 ms (1644.3 against the limit of 1635.4 from the CSV's unrounded scores), and lorath's
+     gain from 3 to 4 threads would be 5 %. Upwards: the best run (8 threads, 1487 ms) was disturbed; a true best under
+     about 1415 ms (4 threads' 1556 ms / 1.1) would fail 4 threads and yield 6. On the bundled voice the margins are
+     a little wider: 4 threads pass by 58 ms in pass 1 (1002 against 1060) and 71 ms in pass 4 (1068 against 1139),
+     and 3 threads fail in both whichever of the two 3-thread runs is taken.
+   - So the rule yields **4** on the bundled voice in both clean passes and on the user's voice in the one clean pass,
+     by a margin smaller than the spread between two runs of the same configuration (1-8 %). Part 1 (no arena)
+     yielded 3. On this machine tonight 3 and 4 cannot be told apart firmly, and 6 is not excluded; a quiet machine
+     would settle it.
 2. **Session options under the arena**:
    - arena + shrink at 3 threads against the baseline: 47 % / 42 % less time (pass 1, bundled / lorath; pass 4 bundled
      45 %), audio identical, working set after the long texts 173 / 178 MB (pass 4: 170 / 180 MB), under 350 MB: the

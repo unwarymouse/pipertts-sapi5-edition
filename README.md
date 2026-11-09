@@ -351,7 +351,8 @@ From the repository root, in this order (the elevated steps need a command promp
    `piper_synthesize_cancel`).
 3. `python build.py build`: `build\x64` and `build\x86` with Ninja and MSVC.
 4. `python build.py test`: unit tests (x64 and x86), the host test and the settings window's self-test.
-   `python build.py bench [--quick] [--part N]` (not part of `test` or `all`): the synthesis benchmark, `build\bench\bench-<stamp>.csv`.
+   `python build.py bench` (not part of `test` or `all`): the synthesis benchmark, written to
+   `build\bench\bench-<stamp>.csv`; `--quick` runs a one-minute smoke test, `--part N` one part only.
 5. `python build.py stage`: `dist\stage` in the install layout.
 6. `python build.py register-dev` (elevated): registers `dist\stage` as the Piper TTS voice, for testing
    without the installer. Then `python build.py test --sapi` runs the tests above plus the end-to-end

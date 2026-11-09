@@ -6,6 +6,8 @@
 //             [--run-config key=value]... [--length-scale F] [--repeat N] [--affinity HEXMASK]
 //             [--priority normal|above] [--label TEXT]
 // --config entries are session configuration (session_config), --run-config entries run configuration (run_config).
+// Accepted values: threads 1..64, opt 0, 1, 3, 4 (0 = the library's basic level), arena 0 or 1, length scale 0.25..4,
+// repeat 1..1000, affinity a non-zero hex mask; anything else is refused, so the config record always says what ran.
 //
 // Records, one per line, fields separated by tabs:
 //   config   <label> threads=<n> opt=<n> arena=<n> config=<k=v;k=v or -> run_config=<k=v;k=v or ->
@@ -18,6 +20,7 @@
 #include <windows.h>
 #include <psapi.h>
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -60,9 +63,10 @@ double now_ms() {
 
 std::string narrow(const std::wstring& w, UINT code_page) {
     if (w.empty()) return {};
-    const int n = WideCharToMultiByte(code_page, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    const int size = static_cast<int>(w.size());
+    const int n = WideCharToMultiByte(code_page, 0, w.c_str(), size, nullptr, 0, nullptr, nullptr);
     std::string s(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(code_page, 0, w.c_str(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    WideCharToMultiByte(code_page, 0, w.c_str(), size, s.data(), n, nullptr, nullptr);
     return s;
 }
 
@@ -70,6 +74,35 @@ int fail(int code, const char* what) {
     std::fflush(stdout);
     std::fprintf(stderr, "piper_bench: %s\n", what);
     return code;
+}
+
+// Whole-string number parsing: a value the tool would run differently from what its config record says ("x" read as
+// 0, "2" for an arena flag) is refused rather than measured under a wrong label.
+bool parse_int(const wchar_t* text, long lo, long hi, int& out) {
+    wchar_t* end = nullptr;
+    errno = 0;
+    const long v = std::wcstol(text, &end, 10);
+    if (end == text || *end != L'\0' || errno == ERANGE || v < lo || v > hi) return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+bool parse_float(const wchar_t* text, double lo, double hi, float& out) {
+    wchar_t* end = nullptr;
+    errno = 0;
+    const double v = std::wcstod(text, &end);
+    if (end == text || *end != L'\0' || errno == ERANGE || !(v >= lo && v <= hi)) return false;
+    out = static_cast<float>(v);
+    return true;
+}
+
+bool parse_mask(const wchar_t* text, unsigned long long& out) {
+    wchar_t* end = nullptr;
+    errno = 0;
+    const unsigned long long v = std::wcstoull(text, &end, 16);
+    if (end == text || *end != L'\0' || errno == ERANGE || v == 0 || text[0] == L'-') return false;
+    out = v;
+    return true;
 }
 
 struct Run { int rc = PIPER_ERR_GENERIC; size_t samples = 0; int sample_rate = 0; double ms = 0; };
@@ -138,32 +171,48 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<std::string> config, run_config;   // key, value, key, value, ...
     for (int i = 1; i < argc; ++i) {
         const std::wstring name = argv[i];
-        if (i + 1 >= argc) return fail(3, "every option takes a value");
+        if (i + 1 >= argc) {
+            const std::string what = "option " + narrow(name, CP_UTF8) + " takes a value";
+            return fail(3, what.c_str());
+        }
         const wchar_t* value = argv[++i];
+        const char* bad = nullptr;   // what the option takes, when its value is refused
         if (name == L"--voice") voice = value;
         else if (name == L"--espeak-data") espeak = value;
-        else if (name == L"--threads") threads = _wtoi(value);
-        else if (name == L"--opt") opt = _wtoi(value);
-        else if (name == L"--arena") arena = _wtoi(value);
-        else if (name == L"--length-scale") length_scale = static_cast<float>(_wtof(value));
-        else if (name == L"--repeat") repeat = _wtoi(value);
-        else if (name == L"--affinity") affinity = wcstoull(value, nullptr, 16);
-        else if (name == L"--priority") priority = value;
+        else if (name == L"--threads") { if (!parse_int(value, 1, 64, threads)) bad = "1..64"; }
+        else if (name == L"--opt") {   // 2 is the library's default level (basic), which 0 already says
+            if (!parse_int(value, 0, 4, opt) || opt == 2) bad = "0, 1, 3 or 4";
+        }
+        else if (name == L"--arena") { if (!parse_int(value, 0, 1, arena)) bad = "0 or 1"; }
+        else if (name == L"--length-scale") { if (!parse_float(value, 0.25, 4.0, length_scale)) bad = "0.25..4"; }
+        else if (name == L"--repeat") { if (!parse_int(value, 1, 1000, repeat)) bad = "1..1000"; }
+        else if (name == L"--affinity") { if (!parse_mask(value, affinity)) bad = "a non-zero hex mask"; }
+        else if (name == L"--priority") {
+            priority = value;
+            if (priority != L"normal" && priority != L"above") bad = "normal or above";
+        }
         else if (name == L"--label") label = value;
         else if (name == L"--config" || name == L"--run-config") {
             const std::wstring entry = value;
             const size_t eq = entry.find(L'=');
-            if (eq == std::wstring::npos || eq == 0) return fail(3, "--config and --run-config take key=value");
-            std::vector<std::string>& into = name == L"--config" ? config : run_config;
-            into.push_back(narrow(entry.substr(0, eq), CP_UTF8));
-            into.push_back(narrow(entry.substr(eq + 1), CP_UTF8));
+            if (eq == std::wstring::npos || eq == 0) {
+                bad = "key=value with a non-empty key";
+            } else {
+                std::vector<std::string>& into = name == L"--config" ? config : run_config;
+                into.push_back(narrow(entry.substr(0, eq), CP_UTF8));
+                into.push_back(narrow(entry.substr(eq + 1), CP_UTF8));
+            }
         } else {
-            return fail(3, "unknown option (see the file header)");
+            const std::string what = "unknown option " + narrow(name, CP_UTF8) + " (see the file header)";
+            return fail(3, what.c_str());
+        }
+        if (bad) {
+            const std::string what =
+                "bad " + narrow(name, CP_UTF8) + " '" + narrow(value, CP_UTF8) + "': it takes " + bad;
+            return fail(3, what.c_str());
         }
     }
     if (voice.empty() || espeak.empty()) return fail(3, "--voice and --espeak-data are required");
-    if (repeat < 1 || threads < 0 || length_scale <= 0.0f) return fail(3, "bad --repeat, --threads or --length-scale");
-    if (priority != L"normal" && priority != L"above") return fail(3, "--priority takes normal or above");
 
     // Affinity and priority first, so that ONNX Runtime's thread pool is created inside them.
     if (affinity && !SetProcessAffinityMask(GetCurrentProcess(), static_cast<DWORD_PTR>(affinity)))
