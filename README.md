@@ -131,8 +131,8 @@ comma, semicolon, colon or dash followed by a space. On the developer's 16-core 
 developer's own voices, in two runs, a sentence of 72 characters took 248 and 233 ms to synthesize with
 1.4.0's settings and 89 and 80 ms with 1.5.0's. How much faster your computer gets depends on its processor:
 one with two cores and no second thread per core uses one synthesis thread, as 1.4.0 did, and should gain
-roughly 1.3 to 1.5 times, an estimate from the developer's machine. There is nothing to set. The voice host uses more memory than in 1.4.0:
-with a medium voice it rests at about 140 to 195 MB (about 105 to 110 MB in 1.4.0), and while it synthesizes
+roughly 1.3 to 1.5 times, an estimate from the developer's machine. There is nothing to set. The voice host
+uses more memory than in 1.4.0: with a medium voice it rests at about 140 to 195 MB (about 105 to 110 MB in 1.4.0), and while it synthesizes
 a long piece of text it needs about 300 to 400 MB (about 255 to 315 MB in 1.4.0), about 720 to 830 MB at the
 slowest Speed (about 570 to 700 MB in 1.4.0).
 
@@ -329,8 +329,8 @@ and secure screens; programs you run as administrator share your account's host,
 the voice from your other programs.
 
 **The first sentence after a break is slow.** The voice host starts when a program first speaks and
-closes 10 minutes after the last program that spoke through it has closed, to free memory. The first sentence after that takes about a second
-longer while the voice loads.
+closes 10 minutes after the last program that spoke through it has closed, to free memory. The first
+sentence after that takes about a second longer while the voice loads.
 
 **Two hidden settings for the response time.** Nothing in Piper TTS writes them and the settings window has
 no control for them; they are DWORD values under `HKEY_CURRENT_USER\Software\Piper TTS\SAPI`, set from a
@@ -343,8 +343,8 @@ command prompt as `Debug` is above.
   above 64 means automatic (the performance cores, at most 4, and never every logical processor). It is read
   only when the voice host starts. A running host stays as long as any program has the voice open (a
   screen reader that speaks with Piper TTS has it open while it runs) and for ten minutes after the last
-  one closes, so for a new value close the screen reader and every other program that speaks with Piper TTS, wait ten minutes, then start
-  the screen reader again; restarting Windows does the same. The lines that `host-<voice>.log` gets when
+  one closes, so for a new value close the screen reader and every other program that speaks with Piper
+  TTS, wait ten minutes, then start the screen reader again; restarting Windows does the same. The lines that `host-<voice>.log` gets when
   the host starts say how many threads it chose and why ("synthesis threads: ...").
 
   ```
