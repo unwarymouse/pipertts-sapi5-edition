@@ -245,11 +245,14 @@ int wmain(int argc, wchar_t** argv) {
 
     std::printf("4. cancel after the first chunk\n");
     std::string longtext; for (int i = 0; i < 10; ++i) longtext += "Sentence number " + std::to_string(i + 1) + " of a long paragraph that keeps going. ";
+    // The CANCEL must reach the host before it has synthesized the rest: 40 sentences, not section 10's ten, so that
+    // margin stays wide on a much faster machine or host (since 1.5, six short sentences take about 300 ms here).
+    std::string cuttext; for (int i = 0; i < 40; ++i) cuttext += "Sentence number " + std::to_string(i + 1) + " of a long paragraph that keeps going. ";
     const ULONGLONG tc = GetTickCount64();
-    auto cut = synth_and_collect(c, longtext, true);
+    auto cut = synth_and_collect(c, cuttext, true);
     CHECK(cut.got_done && cut.done.status == kDoneCancelled, "done cancelled");
     CHECK(GetTickCount64() - tc < 5000, "cancel honoured within 5 s");
-    CHECK(cut.audio.size() < 10, "not every sentence was synthesized");
+    CHECK(cut.audio.size() < 40, "not every sentence was synthesized");
 
     std::printf("5. empty text\n");
     auto empty = synth_and_collect(c, "   ");

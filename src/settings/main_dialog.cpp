@@ -962,13 +962,21 @@ void check_voice_tab(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& 
         t.check(tested == L"Test of " + name + L" finished." && samples > 0,
                 L"Test voice speaks \"Hello.\" to the end through the voice's host (" + std::to_wstring(samples) + L" samples counted): \"" + tested + L"\"");
 
-        std::wstring long_text;   // six sentences of ten words: still speaking when Stop comes
-        for (int i = 1; i <= 6; ++i) long_text += L"This is sentence number " + std::to_wstring(i) + L" of a rather long test. ";
+        // Still speaking when Stop comes, however fast the host: the audio is counted, not played, so a test lasts only
+        // as long as the synthesis, and six sentences took 300 ms once the 1.5 host got faster. 400 sentences of ten
+        // words (about 20,000 characters; the tester sends one SYNTH per sentence, so no request limit applies) keep
+        // this machine's host busy for about 30 s; a host 50 times faster would still be busy when Stop comes.
+        std::wstring long_text;
+        for (int i = 1; i <= 400; ++i) long_text += L"This is sentence number " + std::to_wstring(i) + L" of a rather long test. ";
         SetDlgItemTextW(dlg, IDC_TEST_TEXT, long_text.c_str());
+        const bool whole = window_text(GetDlgItem(dlg, IDC_TEST_TEXT)) == long_text;   // no edit limit cut it short
+        const ULONGLONG test_at = GetTickCount64();
         click(page, IDC_TEST_VOICE);
-        pump(300);
+        pump(300);   // the worker connects and the host is into the text: Stop ends a synthesis, not a connect
         const bool was_running = d->voice.test_running();
+        const ULONGLONG stop_at = GetTickCount64();
         click(dlg, IDC_STOP);   // the main dialog's Stop
+        const ULONGLONG stop_ms = GetTickCount64() - stop_at;
         const std::wstring stopped = window_text(status);
         const bool ended = !d->voice.test_running();
         pump(1500);
@@ -978,11 +986,15 @@ void check_voice_tab(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& 
         const std::wstring again = window_text(status);
         pump_until([status, &again] { return window_text(status) != again; }, 40000);
         const std::wstring retested = window_text(status);
-        const bool stop_ok = was_running && stopped == L"Test stopped." && ended;
+        // At once: Stop joins the worker, so a Stop that did not abort it would hang here until the text was done.
+        const bool stop_ok = whole && was_running && stopped == L"Test stopped." && ended && stop_ms <= 1000;
         const bool stale_ok = later == L"Test stopped.";
         const bool reuse_ok = retested == L"Test of " + name + L" finished.";
-        t.check(stop_ok && stale_ok && reuse_ok, L"Stop during a test: \"" + stopped + L"\" at once, still \"" + later + L"\" 1.5 s later; then \"" + retested + L"\"" +
-                                                     failed_parts({{stop_ok, L"stop"}, {stale_ok, L"stale done message"}, {reuse_ok, L"test again"}}));
+        t.check(stop_ok && stale_ok && reuse_ok, L"Stop during a test (" + std::to_wstring(stop_at - test_at) + L" ms into it, Stop took " +
+                                                     std::to_wstring(stop_ms) + L" ms): \"" + stopped + L"\" at once, still \"" + later +
+                                                     L"\" 1.5 s later; then \"" + retested + L"\"" +
+                                                     failed_parts({{whole, L"text cut short"}, {was_running, L"already over"}, {stop_ok, L"stop"},
+                                                                   {stale_ok, L"stale done message"}, {reuse_ok, L"test again"}}));
 
         const int before = ListView_GetNextItem(list, -1, LVNI_SELECTED);
         const std::wstring selected = row_text(list, before);
