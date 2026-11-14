@@ -6,14 +6,12 @@
     "article",
     "book",
     "canto",
-    "category",
     "chapter",
     "division",
     "episode",
     "grade",
     "level",
     "mk",
-    "mk.",
     "part",
     "phase",
     "plate",
@@ -26,14 +24,13 @@
     "super bowl",
     "tier",
     "title",
-    "type",
     "vol",
     "vol.",
     "volume",
     "world war",
     "wrestlemania"
   ],
-  "titles_single_letter": [
+  "titles": [
     {
       "title": "atlas",
       "numerals": [
@@ -55,32 +52,37 @@
     {
       "title": "civ",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
       "title": "civilization",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
       "title": "dragon quest",
       "numerals": [
         "V",
+        "VI",
         "X"
       ]
     },
     {
       "title": "elder scrolls",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
       "title": "final fantasy",
       "numerals": [
         "V",
+        "VI",
         "X"
       ]
     },
@@ -93,13 +95,15 @@
     {
       "title": "grand theft auto",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
       "title": "gta",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
@@ -111,7 +115,8 @@
     {
       "title": "king's quest",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
@@ -130,6 +135,7 @@
       "title": "might and magic",
       "numerals": [
         "V",
+        "VI",
         "X"
       ]
     },
@@ -154,7 +160,8 @@
     {
       "title": "samurai shodown",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
@@ -172,13 +179,15 @@
     {
       "title": "soulcalibur",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
       "title": "space quest",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
@@ -190,7 +199,8 @@
     {
       "title": "star trek",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
@@ -208,13 +218,15 @@
     {
       "title": "ultima",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     },
     {
       "title": "wizardry",
       "numerals": [
-        "V"
+        "V",
+        "VI"
       ]
     }
   ],
@@ -276,7 +288,7 @@
     "gustav",
     "haakon",
     "hadrian",
-    "hans adam",
+    "hans-adam",
     "harald",
     "harold",
     "hassan",
@@ -659,6 +671,107 @@
     "tsar",
     "tsarina"
   ],
+  "after_pronoun_i": [
+    "agree",
+    "also",
+    "always",
+    "am",
+    "argue",
+    "ask",
+    "asked",
+    "assume",
+    "ate",
+    "beat",
+    "believe",
+    "bought",
+    "built",
+    "can",
+    "can't",
+    "cannot",
+    "chose",
+    "could",
+    "couldn't",
+    "did",
+    "didn't",
+    "disagree",
+    "do",
+    "don't",
+    "doubt",
+    "enjoyed",
+    "ever",
+    "expect",
+    "feel",
+    "felt",
+    "finished",
+    "forgot",
+    "found",
+    "gave",
+    "get",
+    "got",
+    "guess",
+    "hate",
+    "hated",
+    "have",
+    "haven't",
+    "hope",
+    "just",
+    "knew",
+    "know",
+    "learned",
+    "like",
+    "liked",
+    "love",
+    "loved",
+    "made",
+    "may",
+    "mean",
+    "meant",
+    "met",
+    "might",
+    "missed",
+    "must",
+    "need",
+    "needed",
+    "never",
+    "only",
+    "ordered",
+    "played",
+    "prefer",
+    "read",
+    "really",
+    "recommend",
+    "remember",
+    "said",
+    "saw",
+    "say",
+    "see",
+    "shall",
+    "should",
+    "shouldn't",
+    "started",
+    "still",
+    "suggest",
+    "suppose",
+    "think",
+    "thought",
+    "told",
+    "took",
+    "tried",
+    "understand",
+    "use",
+    "used",
+    "want",
+    "wanted",
+    "watched",
+    "went",
+    "wish",
+    "won't",
+    "wonder",
+    "would",
+    "wouldn't",
+    "write",
+    "wrote"
+  ],
   "iv_before": [
     "a",
     "an",
@@ -675,7 +788,6 @@
   "iv_before_weak": [
     "after",
     "among",
-    "and",
     "another",
     "before",
     "by",
@@ -712,7 +824,6 @@
     "obtained",
     "of",
     "on",
-    "or",
     "place",
     "placed",
     "placing",
@@ -729,7 +840,6 @@
     "started",
     "starting",
     "starts",
-    "through",
     "with",
     "without"
   ],
@@ -805,21 +915,78 @@
   ],
   "iv_not_after": [
     "army",
+    "beta",
+    "campaign",
+    "cast",
     "century",
+    "characters",
     "chord",
     "chords",
     "congress",
     "corps",
     "crusade",
+    "demo",
     "division",
     "edition",
+    "ending",
+    "engine",
+    "era",
+    "expansion",
     "fleet",
+    "game",
+    "games",
+    "graphics",
     "international",
     "legion",
+    "map",
+    "mod",
+    "mods",
     "movement",
+    "multiplayer",
+    "patch",
+    "physics",
+    "prequel",
     "progression",
+    "protagonist",
     "reich",
+    "release",
+    "remake",
+    "remaster",
+    "remastered",
     "republic",
-    "symphony"
+    "sequel",
+    "soundtrack",
+    "story",
+    "symphony",
+    "trailer",
+    "trilogy",
+    "update",
+    "version"
+  ],
+  "iv_not_before": [
+    "appendix",
+    "category",
+    "class",
+    "exhibit",
+    "figure",
+    "gen",
+    "generation",
+    "group",
+    "item",
+    "lesson",
+    "model",
+    "module",
+    "rank",
+    "round",
+    "rule",
+    "season",
+    "sector",
+    "series",
+    "step",
+    "table",
+    "type",
+    "unit",
+    "version",
+    "zone"
   ]
 }

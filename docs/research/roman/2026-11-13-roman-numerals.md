@@ -380,3 +380,25 @@ Second round, after the rule was built and reviewed (2026-11-13):
   Dynasty"), besides the veto list. A clearly medical noun still wins ("The IV Drip").
 - A generic noun after "IV" counts without a word before it only when "IV" is the first word of the piece. After
   a comma it does not: "Diablo III, IV use the same engine".
+
+Third round, after the final whole-branch review (2026-11-13; the review is `.superpowers/sdd/final-review-1.6.md`
+on the maintainer's machine, its findings are summarized in HANDOFF):
+
+- The lists as researched are now `docs/research/roman/lists-as-researched.json`; `data/roman/lists.json` is what
+  the engine is built from.
+- eSpeak NG keeps its entry that spells a lone "VI": it is also the abbreviation for "visually impaired" ("blind
+  and VI users"), and the user of this voice is blind. The rule reads "VI" as six after a heading word, a ruler
+  and the titles that list it ("Civilization VI", "GTA VI", "Final Fantasy VI"). The key `titles_single_letter`
+  became `titles`, with the numerals V, X and VI.
+- heading: "type" (a verb, and a type parameter in code: "of type V", "Type X to exit"), "category" ("Pregnancy
+  Category X") and "mk." (the splitter ends a sentence after "Mk.") were removed. A single V now needs the
+  capitalized heading word as I and X do ("volume V and temperature T" is a symbol). Numerals of 90 and more
+  after a heading word stay as written ("Book CD", "Section DC").
+- `after_pronoun_i`: words that usually follow the pronoun. A single I before one of them is the pronoun even
+  after a capitalized heading word ("The Best Book I Read This Year") or a king's name.
+- The rule runs before the bias dictionaries, whose terms spell acronyms as single capital letters ("ID" is
+  said "I D"); a single I, V or X beside another single capital letter is never a numeral.
+- Words before a numeral are separated by exactly one space: NVDA joins separate screen elements with two.
+- "IV": "and", "or" and "through" left `iv_before_weak` ("Diablo III and IV use the same engine"); `iv_not_after`
+  got the nouns of games and films ("the IV remake"); `iv_not_before` is new ("Class IV medications").
+- regnal: "hans adam" became "hans-adam", as the name is written.
