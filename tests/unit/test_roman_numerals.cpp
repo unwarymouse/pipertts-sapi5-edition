@@ -3,7 +3,9 @@
 // (docs/research/roman/2026-11-13-roman-numerals.md, numbered R1..R99 below) with the exact text the rule writes, and
 // the details of the brief (.superpowers/sdd/task-24-brief.md).
 #include <doctest.h>
+#include <filesystem>
 #include <string>
+#include "bias.h"
 #include "roman_numerals.h"
 #include "text_rules.h"
 #include "utf.h"
@@ -37,7 +39,6 @@ TEST_CASE("roman numerals: heading words become digits") {
         {L"Act I, Scene V is short.", L"Act 1, Scene 5 is short."},                                     // R10
         {L"Phase I trials began.", L"Phase 1 trials began."},                                           // R11
         {L"Stage IV cancer.", L"Stage 4 cancer."},                                                      // R12
-        {L"Type I diabetes.", L"Type 1 diabetes."},                                                     // R13
         {L"Level I trauma centre.", L"Level 1 trauma centre."},                                         // R14
         {L"Division I basketball.", L"Division 1 basketball."},                                         // R15
         {L"Amendment X.", L"Amendment 10."},                                                            // R16
@@ -48,16 +49,20 @@ TEST_CASE("roman numerals: heading words become digits") {
         {L"Mk I Spitfire.", L"Mk 1 Spitfire."},                                                         // R21
         {L"Vol. V of the set.", L"Vol. 5 of the set."},                                                 // R22
         {L"WORLD WAR I", L"WORLD WAR 1"},                          // a capital first letter, in capitals
-        {L"see part V for details", L"see part 5 for details"},    // a single V needs no capital
-        {L"see part VI for details", L"see part 6 for details"},
+        {L"Volume V", L"Volume 5"},                                // a single V with the capital, as I and X
+        {L"see part VI for details", L"see part 6 for details"},   // two letters need no capital
         {L"Chapter V. The Journey", L"Chapter 5. The Journey"},    // no initial exception for headings
-        {L"Chapter MCMXCIX", L"Chapter 1999"},
-        {L"Chapter MMMCMXCIX ends", L"Chapter 3999 ends"},
+        {L"Chapter XLII", L"Chapter 42"},                          // values up to 89
+        {L"Chapter LXXXIX ends", L"Chapter 89 ends"},
+        {L"WrestleMania XL", L"WrestleMania 40"},
         {L"Vol IV", L"Vol 4"},
-        {L"Mk. II tanks", L"Mk. 2 tanks"},                         // the entry with its full stop
-        {L"Super  Bowl  X", L"Super  Bowl  10"},                   // one or more spaces between the words
+        {L"Mk II tanks", L"Mk 2 tanks"},
+        {L"Super Bowl X", L"Super Bowl 10"},             // one space or one no-break space between words
+        {L"Part I A New Hope", L"Part 1 A New Hope"},              // a single A or I after is no spelled word
+        {L"Chapter V I describe", L"Chapter 5 I describe"},
+        {L"Book I, read it twice", L"Book 1, read it twice"},      // a comma: no word after for the pronoun list
+        {L"Book I  read it twice", L"Book 1  read it twice"},      // two spaces after: no word after either
         {L"Chapter IV", L"Chapter 4"},                   // a non-breaking space separates words too
-        {L"Chapter   IV", L"Chapter   4"},
         {L"the Super Bowl LVIII's halftime show", L"the Super Bowl 58's halftime show"},   // a possessive stays
         {L"Chapter IV’s end", L"Chapter 4’s end"},
         {L"(Chapter IV)", L"(Chapter 4)"},
@@ -94,6 +99,36 @@ TEST_CASE("roman numerals: what is no heading numeral") {
         {L"Susan V sent the file.", nullptr},                      // R37
         {L"Class X felony.", nullptr},                             // R38
         {L"reach level X to unlock it", nullptr},                  // a single X after a heading word in lower case
+        {L"see part V for details", nullptr},                      // a single V too (1.6b)
+        {L"an ideal gas with pressure P, volume V and temperature T", nullptr},
+        {L"Type I diabetes.", nullptr},                            // R13: "type" is no heading word (1.6b)
+        {L"Category V hurricane", nullptr},                        // nor is "category"
+        {L"Mk. II tanks", nullptr},                                // nor is "mk." (the splitter ends a piece after it)
+        {L"Chapter MCMXCIX", nullptr},                             // 90 and more after a heading word
+        {L"Chapter MMMCMXCIX ends", nullptr},
+        {L"Chapter XC", nullptr},
+        {L"Psalm CXIX", nullptr},
+        {L"Book CD", nullptr},
+        {L"Section DC", nullptr},
+        {L"Super Bowl C", nullptr},
+        {L"Level I D", nullptr},                                   // a spelled word: a single capital letter after
+        {L"Category I D", nullptr},
+        {L"Scene X Y", nullptr},
+        {L"Part V X", nullptr},
+        {L"Super  Bowl  X", nullptr},                              // exactly one space: two end the context
+        {L"Chapter  IV", nullptr},
+        {L"Chapter   IV", nullptr},
+        {L"Title  I Am Legend", nullptr},                          // NVDA's two spaces between a header and a cell
+        {L"Column  Chapter IV", L"Column  Chapter 4"},             // a phrase may begin after them
+        {L"World  War II", nullptr},
+        {L"Chapter  IV", nullptr},
+        {L"Chapter\nIV", nullptr},
+        {L"Chapter\r\nIV", nullptr},
+        {L"The Best Book I Read This Year", nullptr},              // the pronoun: a listed word after a single I
+        {L"In this Part I argue that the rule is wrong.", nullptr},
+        {L"Book I ordered arrived today.", nullptr},
+        {L"Act I think is best.", nullptr},
+        {L"THE LEVEL I NEVER BEAT", nullptr},                      // the word after is compared in lower case
         {L"Section M", nullptr},
         {L"Chapter IIII", nullptr},                                // not strict modern form
         {L"Chapter VX", nullptr},
@@ -109,7 +144,7 @@ TEST_CASE("roman numerals: what is no heading numeral") {
         {L"Chapter iv", nullptr},                                  // lower case is no numeral (layer 1 reads it)
         {L"Chapter Iv", nullptr},
         {L"Chapter. IV", nullptr},                                 // "chapter." is no entry
-        {L"Chapter\tIV", nullptr},                                 // only spaces separate the words
+        {L"Chapter\tIV", nullptr},                                 // only a space separates the words
         {L"Chapter, IV", nullptr},
         {L"Chapter “IV”", nullptr},                      // the quote stands between the word and the numeral
         {L"Chapters IV", nullptr},
@@ -134,7 +169,12 @@ TEST_CASE("roman numerals: rulers become \"the\" and an ordinal") {
         {L"Queen Elizabeth I ruled in 1600.", L"Queen Elizabeth the first ruled in 1600."},   // R70
         {L"King Charles I was beheaded.", L"King Charles the first was beheaded."},           // R71
         {L"Charles I's head fell.", L"Charles the first's head fell."},                       // R72
-        {L"Pope Francis I met them.", L"Pope Francis the first met them."},                   // R73
+        {L"Pope Francis I spoke.", L"Pope Francis the first spoke."},                         // R73 with another verb
+        {L"Hans-Adam II rules Liechtenstein.", L"Hans-Adam the second rules Liechtenstein."},   // a name with a hyphen
+        {L"Prince Hans-Adam II", L"Prince Hans-Adam the second"},
+        {L"King Hans-Adam V", L"King Hans-Adam the fifth"},        // the royal title before the hyphenated name
+        {L"Hans-adam II", L"Hans-adam the second"},                // the first letter of the whole name counts
+        {L"Jean-Paul II", L"Jean-Paul the second"},                // the part after the hyphen, as before
         {L"Henry IV was king.", L"Henry the fourth was king."},                               // R91
         {L"Louis XIV's court", L"Louis the fourteenth's court"},
         {L"Louis XIV’s court", L"Louis the fourteenth’s court"},
@@ -201,6 +241,16 @@ TEST_CASE("roman numerals: what is no ruler numeral") {
         {L"Rambo II.", nullptr},                                   // R77
         {L"Louis I think will win.", nullptr},                     // R78
         {L"Mary I never knew.", nullptr},                          // R79
+        {L"Pope Francis I met them.", nullptr},                    // R73: "met" follows the pronoun (1.6b)
+        {L"King Charles I think was the best.", nullptr},          // the pronoun after a royal title
+        {L"Queen Mary I never met.", nullptr},
+        {L"King Henry V D", nullptr},                              // a spelled word after
+        {L"King  Mary V", nullptr},                                // two spaces: no royal title before the name
+        {L"Prince Hans-Adam V", nullptr},                          // "prince" is no royal title
+        {L"hans-adam II", nullptr},                                // the name begins with a capital letter
+        {L"Hans Adam II", nullptr},                                // the name is written with its hyphen
+        {L"Hans-Adam-II", nullptr},
+        {L"-Adam II", nullptr},
         {L"John Paul I", nullptr},
         {L"Charles I", nullptr},
         {L"James V. Forrestal", nullptr},                          // a single V or X, a stop and a capital: an initial
@@ -288,6 +338,17 @@ TEST_CASE("roman numerals: what is no intravenous IV") {
         {L"Access: IV line", nullptr},
         {L"Diablo III; IV line", nullptr},
         {L"Diablo III - IV use", nullptr},
+        {L"Class IV medications", nullptr},                        // a word before that makes IV a number (1.6b)
+        {L"type IV therapy", nullptr},
+        {L"NYHA class iv therapy", nullptr},
+        {L"the Category IV drip", nullptr},
+        {L"Diablo III and IV use the same engine.", nullptr},      // "and", "or", "through" are no weak words
+        {L"Parts III or IV start on page 40.", nullptr},
+        {L"Is the IV remake worth it?", nullptr},                  // the nouns of games and films veto (a)
+        {L"the IV physics were better", nullptr},
+        {L"the  IV pole", nullptr},                                // two spaces before: no word before for (a)
+        {L"Diablo IV  drip", nullptr},                             // two spaces after: no word after for (b)
+        {L"needs IV  access", nullptr},
     };
     check_table(cases);
 }
@@ -312,6 +373,11 @@ TEST_CASE("roman numerals: a single V or X after a listed title") {
         {L"Shin Megami Tensei V", L"Shin Megami Tensei 5"},        // three words
         {L"Might and Magic X", L"Might and Magic 10"},
         {L"Saturn V.", L"Saturn 5."},
+        {L"Civilization VI is out.", L"Civilization 6 is out."},  // VI where the title lists it (1.6b)
+        {L"gta VI trailer", L"gta 6 trailer"},
+        {L"Final Fantasy VI", L"Final Fantasy 6"},
+        {L"Grand Theft Auto VI's map", L"Grand Theft Auto 6's map"},
+        {L"Civ  V", nullptr},                                      // exactly one space
     };
     check_table(cases);
 }
@@ -329,7 +395,9 @@ TEST_CASE("roman numerals: what is no title numeral, and what layer 1 reads") {
         {L"Street Fighter X Tekken.", nullptr},                    // R57: this title takes V only
         {L"Final Fantasy I think is the best one.", nullptr},      // R58: a single I never at a title
         {L"Grand Theft Auto X", nullptr},
-        {L"Final Fantasy VI", nullptr},
+        {L"Diablo VI", nullptr},                                   // not listed: eSpeak NG spells a lone VI
+        {L"Metal Gear Solid VI", nullptr},                         // listed with V only
+        {L"blind and VI users", nullptr},
         {L"Megami Tensei V", nullptr},                             // part of a title
         {L"Kings Quest V", nullptr},
         {L"Saturn-V", nullptr},
@@ -370,7 +438,7 @@ TEST_CASE("roman numerals: the order of the four parts") {
 TEST_CASE("roman numerals: long texts stay linear and whole") {
     const std::wstring ones(100000, L'I');
     CHECK(rewrite_roman_numerals(ones) == ones);
-    std::wstring spaced, spaced_out;
+    std::wstring spaced;
     for (int k = 0; k < 50000; ++k) spaced += L"I ";
     CHECK(rewrite_roman_numerals(spaced) == spaced);
     std::wstring chapters, chapters_out;
@@ -379,8 +447,8 @@ TEST_CASE("roman numerals: long texts stay linear and whole") {
         chapters_out += L"Chapter 4 ";
     }
     CHECK(rewrite_roman_numerals(chapters) == chapters_out);
-    std::wstring gap = L"Chapter" + std::wstring(100000, L' ') + L"IV";
-    CHECK(rewrite_roman_numerals(gap) == L"Chapter" + std::wstring(100000, L' ') + L"4");
+    const std::wstring gap = L"Chapter" + std::wstring(100000, L' ') + L"IV";   // more than one space: no context
+    CHECK(rewrite_roman_numerals(gap) == gap);
     const std::wstring word = std::wstring(100000, L'a') + L" IV drip";
     CHECK(rewrite_roman_numerals(word) == std::wstring(100000, L'a') + L" I V drip");
 }
@@ -420,4 +488,51 @@ TEST_CASE("roman numerals through apply_text_rules: before the number rule, Engl
     CHECK(apply_text_rules(L"Super Bowl LVIII", rules, true) == L"Super Bowl LVIII");
     rules.numbers = true;
     CHECK(apply_text_rules(L"Super Bowl LVIII and 12", rules, true) == L"Super Bowl LVIII and twelve");
+}
+
+// The rule runs right after the user's replacements and before the bias (1.6b): the bias spells acronyms as single
+// capital letters ("ID" -> "I D", medical "iv" -> "I V", computers "vi" -> "V I"), which the rule must never see. The
+// dictionaries are the shipped ones in data/bias, loaded as the engine loads them from {app}\bias (BiasCache: a field's
+// dictionary merged over Common's).
+TEST_CASE("roman numerals through apply_text_rules with the shipped bias dictionaries") {
+    const std::wstring install = (std::filesystem::path(TEST_REPO_ROOT) / L"data").wstring();
+    REQUIRE(std::filesystem::is_regular_file(std::filesystem::path(install) / L"bias" / L"common.json"));
+    BiasCache cache;
+    std::string problem;
+    const TextRules rules;   // the defaults: every rule on, as for this product's user
+    const auto said = [&](const wchar_t* text, const wchar_t* bias) {
+        const BiasDictionary* d = cache.current(install, bias, problem);
+        REQUIRE_MESSAGE(problem.empty(), problem);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->name == bias);
+        return apply_text_rules(text, rules, true, nullptr, d);
+    };
+    // Common: the bias's spelled letters stay letters.
+    CHECK(said(L"ID", L"common") == L"I D");   // the shipped file is the one loaded
+    CHECK(said(L"Category ID", L"common") == L"Category I D");
+    CHECK(said(L"Scene ID 42", L"common") == L"Scene I D forty two");
+    CHECK(said(L"Level VIP rewards", L"common") == L"Level V I P rewards");
+    CHECK(said(L"Level IQ", L"common") == L"Level I Q");
+    CHECK(said(L"Enter the Type ID and the Section ID.", L"common") == L"Enter the Type I D and the Section I D.");
+    CHECK(said(L"Chapter IV", L"common") == L"Chapter four");
+    // Medical: "iv" is spelled by the bias, but the rule has read the numeral first.
+    CHECK(said(L"an iv", L"medical") == L"an I V");
+    CHECK(said(L"Phase IV trial", L"medical") == L"Phase four trial");
+    CHECK(said(L"King Henry IV", L"medical") == L"King Henry the fourth");
+    CHECK(said(L"Schedule IV drugs", L"medical") == L"Schedule four drugs");
+    // Computers: "vi" is the editor for the bias.
+    CHECK(said(L"vi", L"computers") == L"V I");
+    CHECK(said(L"Chapter VI", L"computers") == L"Chapter six");
+    CHECK(said(L"Henry VI", L"computers") == L"Henry the sixth");
+    CHECK(said(L"Final Fantasy VI", L"computers") == L"Final Fantasy six");
+}
+
+TEST_CASE("roman numerals through apply_text_rules: the rules before it") {
+    TextRules rules;
+    // The repeated-letters rule runs first and keeps three of a letter: "IIII" reaches the rule as "III".
+    CHECK(apply_text_rules(L"Chapter IIII", rules, true) == L"Chapter three");
+    // A replacement of the user's that spells a word: a single capital letter after the numeral keeps it a letter.
+    rules.replacements = {{L"ID", L"I D", true}};
+    CHECK(apply_text_rules(L"Chapter ID", rules, true) == L"Chapter I D");
+    CHECK(apply_text_rules(L"Chapter I", rules, true) == L"Chapter one");
 }

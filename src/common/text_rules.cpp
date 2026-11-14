@@ -1,6 +1,7 @@
 // Speech text rules (spec 3.4a): links, symbol runs, repeated letters, replacements, the swear filter, long words and
-// numbers, with the normalization bias (bias.cpp) between the replacements and the swear filter. Each rule is described
-// in text_rules.h; everything here is a single left-to-right scan that copies the text it does not rewrite.
+// numbers, with Roman numerals (roman_numerals.cpp) and then the normalization bias (bias.cpp) between the replacements
+// and the swear filter. Each rule is described in text_rules.h; everything here is a single left-to-right scan that
+// copies the text it does not rewrite.
 #include "text_rules.h"
 #include <windows.h>
 #include <algorithm>
@@ -658,6 +659,9 @@ std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bo
         run->letters = 0;
     }
     said = apply_replacements(said, rules.replacements);
+    // Before the bias, which spells acronyms as single capital letters ("ID" -> "I D") that the rule must never read as
+    // numerals; its digits go on to the number rule.
+    if (english_voice && rules.roman_numerals) said = rewrite_roman_numerals(said);
     if (bias && english_voice && !bias->empty()) said = apply_bias(said, *bias);   // English words, as the number rule
     if (rules.censor_enabled) {
         const std::vector<std::wstring>& words = rules.censor_words.empty() ? default_censor_words() : rules.censor_words;
@@ -665,7 +669,6 @@ std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bo
     }
     if (rules.long_words) said = skip_long_words(said, rules.long_word_limit, run);
     else if (run) run->word = 0;
-    if (english_voice && rules.roman_numerals) said = rewrite_roman_numerals(said);   // its digits go on to the number rule
     if (english_voice && rules.numbers) said = rewrite_numbers(said);
     return said;
 }

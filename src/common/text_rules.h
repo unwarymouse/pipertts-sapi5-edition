@@ -137,12 +137,13 @@ std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run
 std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules);  // longest `from` first, case-insensitive
 // The same pass with every (non-empty) word as a whole-word rule whose replacement is `replacement`.
 std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement);  // whole word, case-insensitive
-// links -> symbols -> repeated letters -> replacements -> bias -> censor -> long words -> Roman numerals -> numbers (each
+// links -> symbols -> repeated letters -> replacements -> Roman numerals -> bias -> censor -> long words -> numbers (each
 // shortening rule only when its flag is on: rules.symbols, rules.repeated_letters, rules.long_words with
-// rules.long_word_limit; the bias, apply_bias, only when english_voice and `bias` is given and not empty: the caller
-// loads the dictionary that rules.bias names, whose words are English; censor only when rules.censor_enabled; Roman
-// numerals, rewrite_roman_numerals (roman_numerals.h, 1.6), only when english_voice && rules.roman_numerals, right
-// before the number rule, which then reads the digits it writes; numbers only when english_voice && rules.numbers).
+// rules.long_word_limit; Roman numerals, rewrite_roman_numerals (roman_numerals.h, 1.6), only when english_voice &&
+// rules.roman_numerals, before the bias, which spells acronyms as single capital letters ("ID" -> "I D") that the
+// rule must never read as numerals, and the number rule reads the digits it writes; the bias, apply_bias,
+// only when english_voice and `bias` is given and not empty: the caller loads the dictionary that rules.bias names,
+// whose words are English; censor only when rules.censor_enabled; numbers only when english_voice && rules.numbers).
 // The shortening rules keep 3.
 // The censor uses default_censor_words() when rules.censor_words is empty, and "bleep" when rules.censor_replacement is.
 // `run` goes to the three shortening rules, each of which reads and leaves its own part; a rule that is off leaves its

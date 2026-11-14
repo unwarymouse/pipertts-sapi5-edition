@@ -1,5 +1,5 @@
 // The speech text rule for Roman numerals (spec 3.4c, layer 2); see roman_numerals.h. One left-to-right scan that
-// copies the text it does not rewrite; every context is read from the text as it came in.
+// copies the text it does not rewrite; every context is read from the piece as it came in.
 #include "roman_numerals.h"
 #include <windows.h>
 #include <algorithm>
@@ -12,9 +12,9 @@ namespace piper_sapi {
 
 namespace {
 
-// A title or a regnal name, and whether a single V and a single X after it count (titles_single_letter,
-// regnal_single_letter).
-struct RomanSingleLetter { std::wstring_view name; bool v; bool x; };
+// A title or a regnal name, and whether a single V, a single X and "VI" after it count (titles; regnal_single_letter,
+// which never lists VI).
+struct RomanListed { std::wstring_view name; bool v; bool x; bool vi; };
 
 #include "roman_lists.inc"
 
@@ -104,12 +104,21 @@ bool closes_numeral(std::wstring_view t, Token& tok) {
 }
 
 // A word next to the token: its text lower case (ASCII; U+2019 as '), its first character as written. `readable` is
-// false for a word longer than any listed one, which matches nothing.
+// false for a word longer than any listed one, which matches nothing. A word before the token that a hyphen joins to
+// the word before it ("Hans-Adam") is its last part in `lower` and `first`, as every list but the regnal names reads
+// it; `compound` is then the whole of it, lower case, and `compound_first` its first character (empty and 0 otherwise).
 struct Word {
     std::wstring lower;
     wchar_t first = 0;
     bool readable = true;
+    std::wstring compound;
+    wchar_t compound_first = 0;
 };
+
+bool is_capital(wchar_t c) { return c >= L'A' && c <= L'Z'; }
+
+// One capital letter standing as a word: a letter a rule or the user spelled ("Category I D").
+bool is_spelled_letter(const Word& w) { return w.readable && w.lower.size() == 1 && is_capital(w.first); }
 
 std::wstring lower_word(std::wstring_view w) {
     std::wstring l(w);
@@ -120,16 +129,16 @@ std::wstring lower_word(std::wstring_view w) {
     return l;
 }
 
-// The words before text[at], nearest first: each separated from the next by spaces only, as many as `words` holds.
-// The look ends at anything else, and after a word too long to be listed.
+// The words before text[at], nearest first, as many as `words` holds: each separated from the next by exactly one
+// space or no-break space. Two of them, or anything else, end the look: NVDA joins separate screen elements with two
+// spaces ("Title  I Am Legend", where "Title" is a column header), and a tab or a line break parts things as well. The
+// look also ends after a word too long to be listed.
 size_t words_before(std::wstring_view t, size_t at, Word (&words)[kMaxWordsBefore]) {
     size_t count = 0;
     size_t pos = at;
     while (count < kMaxWordsBefore) {
-        size_t gap = pos;
-        while (gap > 0 && is_word_gap(t[gap - 1])) --gap;
-        if (gap == pos || gap == 0) break;           // no space before, or nothing before the spaces
-        const size_t end = gap;
+        if (pos < 2 || !is_word_gap(t[pos - 1]) || is_word_gap(t[pos - 2])) break;   // exactly one gap, then more
+        const size_t end = pos - 1;
         size_t stop = end;
         if (t[stop - 1] == L'.') --stop;             // one full stop may end a word
         size_t begin = stop;
@@ -140,18 +149,38 @@ size_t words_before(std::wstring_view t, size_t at, Word (&words)[kMaxWordsBefor
         }
         while (begin < stop && is_apostrophe(t[begin])) ++begin;   // an opening quote is no part of the word
         if (begin == stop) break;                     // no word
-        words[count++] = Word{lower_word(t.substr(begin, end - begin)), t[begin], true};
-        pos = begin;   // the next word must be joined to this one by spaces alone: the loop's first test
+        Word w{lower_word(t.substr(begin, end - begin)), t[begin], true};
+        // Parts that hyphens join to it, each a run of word characters: the whole is the compound. One too long to be
+        // listed ends the look after this word, as a hyphen did before compounds were read.
+        size_t whole = begin;
+        while (whole >= 2 && t[whole - 1] == L'-' && is_word_char(t[whole - 2])) {
+            size_t part = whole - 1;
+            while (part > 0 && is_word_char(t[part - 1]) && end - part <= kMaxWordLength) --part;
+            if (end - part > kMaxWordLength) {
+                whole = begin;
+                break;
+            }
+            while (part < whole - 1 && is_apostrophe(t[part])) ++part;
+            if (part == whole - 1) break;             // only apostrophes before the hyphen
+            whole = part;
+        }
+        if (whole < begin) {
+            w.compound = lower_word(t.substr(whole, end - whole));
+            w.compound_first = t[whole];
+        }
+        words[count++] = std::move(w);
+        pos = whole;   // the next word must be joined to this one by one gap alone (a hyphen left there ends the look)
     }
     return count;
 }
 
-// The word after text[from]: spaces, then a run of letters, digits and apostrophes. `first` is 0 when there is none;
-// a word too long to be listed keeps its first character but matches nothing. Punctuation after it does not matter.
+// The word after text[from]: exactly one space or no-break space, then a run of letters, digits and apostrophes.
+// `first` is 0 when there is none (no gap, two gaps or more, or no word after the gap); a word too long to be listed
+// keeps its first character but matches nothing. Punctuation after it does not matter.
 Word word_after(std::wstring_view t, size_t from) {
-    size_t begin = from;
-    while (begin < t.size() && is_word_gap(t[begin])) ++begin;
-    if (begin == from) return {};
+    if (from >= t.size() || !is_word_gap(t[from])) return {};
+    const size_t begin = from + 1;
+    if (begin < t.size() && is_word_gap(t[begin])) return {};
     size_t end = begin;
     while (end < t.size() && is_word_char(t[end]) && end - begin <= kMaxWordLength) ++end;
     if (end == begin) return {};
@@ -164,12 +193,13 @@ template <size_t N> bool listed(const std::wstring_view (&list)[N], std::wstring
 }
 
 // The phrase of `count` words starting `from` words back (words[from] is its last word), lower case, single spaces;
-// empty when a word of it is too long or missing.
+// empty when a word of it is too long or missing, or when a word after its first is a compound: only the first word's
+// last part may begin a phrase ("pre-Chapter IV"), as before compounds were read.
 std::wstring phrase(const Word* words, size_t n, size_t from, size_t count) {
     if (from + count > n) return {};
     std::wstring p;
     for (size_t k = from + count; k-- > from;) {
-        if (!words[k].readable) return {};
+        if (!words[k].readable || (k + 1 < from + count && !words[k].compound.empty())) return {};
         if (!p.empty()) p += L' ';
         p += words[k].lower;
     }
@@ -186,18 +216,22 @@ size_t longest_match(const std::wstring_view (&list)[N], size_t max_words, const
     return 0;
 }
 
-template <size_t N> const RomanSingleLetter* single_letter_entry(const RomanSingleLetter (&list)[N],
-                                                                 std::wstring_view w) {
+template <size_t N> const RomanListed* listed_entry(const RomanListed (&list)[N], std::wstring_view w) {
     const auto it = std::lower_bound(std::begin(list), std::end(list), w,
-                                     [](const RomanSingleLetter& e, std::wstring_view v) { return e.name < v; });
+                                     [](const RomanListed& e, std::wstring_view v) { return e.name < v; });
     return it != std::end(list) && it->name == w ? &*it : nullptr;
 }
 
-const RomanSingleLetter* title_match(const Word* words, size_t n) {
+// Whether a title or ruler entry lists the numeral `s` (a single V, a single X, or VI).
+bool lists_numeral(const RomanListed* e, std::wstring_view s) {
+    return e && ((s == L"V" && e->v) || (s == L"X" && e->x) || (s == L"VI" && e->vi));
+}
+
+const RomanListed* title_match(const Word* words, size_t n) {
     for (size_t k = std::min(kTitlesMaxWords, n); k > 0; --k) {
         const std::wstring p = phrase(words, n, 0, k);
         if (p.empty()) continue;
-        if (const RomanSingleLetter* title = single_letter_entry(kTitles, p)) return title;
+        if (const RomanListed* title = listed_entry(kTitles, p)) return title;
     }
     return nullptr;
 }
@@ -221,6 +255,8 @@ bool first_word_of_text(std::wstring_view t, size_t at) {
 
 bool intravenous(std::wstring_view t, const Token& tok, const Word* words, size_t n) {
     const std::wstring before = n > 0 && words[0].readable ? words[0].lower : std::wstring();
+    // A word before that makes IV a number ("Class IV medications", "type IV therapy"): nothing below applies.
+    if (n > 0 && listed(kIvNotBefore, before)) return false;
     const Word after = word_after(t, tok.after);
     // (a) "the IV", unless the word after means the number: a listed one, or one with a capital ("the IV Corps",
     // "the IV Olympiad").
@@ -243,26 +279,48 @@ std::wstring rewrite_token(std::wstring_view t, const Token& tok) {
     if (s.size() == 1 && s[0] != L'I' && s[0] != L'V' && s[0] != L'X') return {};   // a single C, D, L or M: never
     const int value = roman_value(s);
     if (value == 0) return {};
-    const bool single_i_or_x = s == L"I" || s == L"X";
-
-    // 1. heading words
-    if (const size_t k = longest_match(kHeadingWords, kHeadingWordsMaxWords, words, n, 0); k > 0) {
-        const wchar_t first = words[k - 1].first;
-        if (!single_i_or_x || (first >= L'A' && first <= L'Z')) return std::to_wstring(value);
+    const bool single = s.size() == 1;   // I, V or X
+    if (single) {
+        // A spelled word, not a numeral: a single capital letter before it, or one after it other than A and I
+        // (a user's replacement may have spelled "ID" as "I D"; "Part I A New Hope" goes on to the parts below).
+        const Word after = word_after(t, tok.after);
+        if (n > 0 && is_spelled_letter(words[0])) return {};
+        if (is_spelled_letter(after) && after.first != L'A' && after.first != L'I') return {};
+        // The pronoun: a single I followed by a word that usually follows "I" ("The Best Book I Read This Year",
+        // "King Charles I think"). Only the heading and ruler parts take a single I, so it is checked once, here.
+        if (s == L"I" && !tok.possessive && listed(kAfterPronounI, after.lower)) return {};
     }
-    // 2. rulers
-    const size_t the = n > 0 && words[0].readable && words[0].lower == L"the" ? 1 : 0;
-    const size_t k = longest_match(kRegnalNames, kRegnalNamesMaxWords, words, n, the);
+
+    // 1. heading words: values up to 89 (no C, D or M: "Psalm CXIX", "Book CD" stay), a single letter only after a
+    // phrase whose first letter in the text is a capital ("Volume V"; "volume V and temperature T" stays).
+    if (const size_t k = longest_match(kHeadingWords, kHeadingWordsMaxWords, words, n, 0); k > 0) {
+        if (value <= 89 && (!single || is_capital(words[k - 1].first))) return std::to_wstring(value);
+    }
+    // 2. rulers: the name may be one word written with a hyphen ("Hans-Adam"), the compound of the nearest word.
+    const size_t the = n > 0 && words[0].readable && words[0].compound.empty() && words[0].lower == L"the" ? 1 : 0;
+    size_t k = 0;
+    wchar_t first = 0;
+    std::wstring name;
+    bool whole_name = true;   // the name is the whole of its first word: a royal title before it counts
+    if (the < n && words[the].readable && !words[the].compound.empty() && listed(kRegnalNames, words[the].compound)) {
+        k = 1;
+        first = words[the].compound_first;
+        name = words[the].compound;
+    } else if ((k = longest_match(kRegnalNames, kRegnalNamesMaxWords, words, n, the)) > 0) {
+        first = words[the + k - 1].first;
+        name = phrase(words, n, the, k);
+        whole_name = words[the + k - 1].compound.empty();   // "Jean-Paul II" is read at "Paul", as before
+    }
     // The name's first word begins with a capital letter: "innocent IV" and "urban II" are no popes.
-    if (const wchar_t first = k > 0 ? words[the + k - 1].first : 0; first >= L'A' && first <= L'Z') {
+    if (k > 0 && is_capital(first)) {
         const std::wstring_view ordinal_prefix = the ? L"" : L"the ";
-        const bool royal = the + k < n && words[the + k].readable && listed(kRoyalTitles, words[the + k].lower);
+        const bool royal = whole_name && the + k < n && words[the + k].readable &&
+                           listed(kRoyalTitles, words[the + k].lower);
         if (s == L"V" || s == L"X") {
             // A single V or X: the rulers listed with that letter ("Henry V"; "Michael X" is a letter), or a royal
             // title before the name or a possessive after the numeral; never an initial ("James V. Forrestal").
-            const RomanSingleLetter* ruler = single_letter_entry(kRegnalSingleLetter, phrase(words, n, the, k));
-            const bool listed_letter = ruler && (s == L"V" ? ruler->v : ruler->x);
-            if ((listed_letter || royal || tok.possessive) && !initial_follows(t, tok.end))
+            if ((lists_numeral(listed_entry(kRegnalSingleLetter, name), s) || royal || tok.possessive) &&
+                !initial_follows(t, tok.end))
                 return std::wstring(ordinal_prefix) + ordinal_words(value);
         } else if (value == 1) {
             if (royal || tok.possessive) return std::wstring(ordinal_prefix) + ordinal_words(value);
@@ -272,10 +330,10 @@ std::wstring rewrite_token(std::wstring_view t, const Token& tok) {
     }
     // 3. intravenous
     if (s == L"IV" && intravenous(t, tok, words, n)) return L"I V";
-    // 4. titles
-    if (s == L"V" || s == L"X") {
-        const RomanSingleLetter* title = title_match(words, n);
-        if (title && (s == L"V" ? title->v : title->x)) return s == L"V" ? L"5" : L"10";
+    // 4. titles: a single V, a single X or VI, where the title lists it ("Civilization VI"; "Diablo VI" stays, and
+    // eSpeak NG spells it).
+    if (s == L"V" || s == L"X" || s == L"VI") {
+        if (lists_numeral(title_match(words, n), s)) return std::to_wstring(value);
     }
     return {};
 }

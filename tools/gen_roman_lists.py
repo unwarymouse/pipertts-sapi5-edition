@@ -11,8 +11,9 @@ with CRLF (core.autocrlf), so --check compares with the file's CRLFs read as LFs
 
 Errors (exit 1, one line, no traceback): a missing or unreadable lists.json, one that is not JSON, a missing or extra
 key, an entry that is not lower-case ASCII letters with single inner spaces (an apostrophe and one final full stop
-allowed), a duplicate, a title or ruler whose numerals are not a non-empty subset of V and X, a ruler of
-regnal_single_letter that regnal does not hold.
+allowed), a hyphen anywhere but inside a one-word regnal name ("hans-adam": only the ruler part reads a name written
+with a hyphen), a duplicate, a title whose numerals are not a non-empty subset of V, X and VI, a ruler whose numerals
+are not a non-empty subset of V and X, a ruler of regnal_single_letter that regnal does not hold.
 """
 import json
 import re
@@ -28,19 +29,24 @@ WORD_LISTS = {
     "heading": "kHeadingWords",
     "regnal": "kRegnalNames",
     "royal_titles": "kRoyalTitles",
+    "after_pronoun_i": "kAfterPronounI",
     "iv_before": "kIvBefore",
     "iv_before_weak": "kIvBeforeWeak",
     "iv_after_clear": "kIvAfterClear",
     "iv_after_generic": "kIvAfterGeneric",
     "iv_not_after": "kIvNotAfter",
+    "iv_not_before": "kIvNotBefore",
 }
-# key in lists.json -> (the field that names the entry, the C++ array, its comment): lists of {<field>, numerals},
-# each saying which of the single letters V and X the entry takes
-SINGLE_LETTER_LISTS = {
-    "titles_single_letter": ("title", "kTitles", "the title"),
-    "regnal_single_letter": ("name", "kRegnalSingleLetter", "the regnal name"),
+# key in lists.json -> (the field that names the entry, the C++ array, its comment, the numerals it may list): lists
+# of {<field>, numerals}, each saying which of those numerals the entry takes
+NUMERAL_LISTS = {
+    "titles": ("title", "kTitles", "the title", ("V", "X", "VI")),
+    "regnal_single_letter": ("name", "kRegnalSingleLetter", "the regnal name", ("V", "X")),
 }
 ENTRY = re.compile(r"^[a-z][a-z']*\.?( [a-z][a-z']*\.?)*$")
+HYPHENATED_NAME = re.compile(r"^[a-z][a-z']*(-[a-z][a-z']*)+$")   # one word, regnal only
+# The hyphenated names the ruler part may match: those of regnal (kRegnalNames) and so of regnal_single_letter.
+HYPHEN_KEYS = ("regnal", "regnal_single_letter")
 
 
 def fail(message: str):
@@ -51,7 +57,12 @@ def checked_words(key: str, values) -> list[str]:
     if not isinstance(values, list) or not values:
         fail(f"{key}: not a non-empty list")
     for v in values:
-        if not isinstance(v, str) or not ENTRY.match(v):
+        if not isinstance(v, str):
+            fail(f"{key}: {v!r} is not lower-case ASCII words with single spaces")
+        if "-" in v:
+            if key not in HYPHEN_KEYS or not HYPHENATED_NAME.match(v):
+                fail(f"{key}: {v!r} holds a hyphen, which only a one-word regnal name may hold")
+        elif not ENTRY.match(v):
             fail(f"{key}: {v!r} is not lower-case ASCII words with single spaces")
     if len(set(values)) != len(values):
         fail(f"{key}: duplicate entries")
@@ -62,7 +73,7 @@ def max_words(values) -> int:
     return max(v.count(" ") + 1 for v in values)
 
 
-def checked_single_letters(key: str, field: str, entries) -> dict[str, list[str]]:
+def checked_numerals(key: str, field: str, allowed: tuple, entries) -> dict[str, list[str]]:
     """{entry: numerals} of a list of {<field>, numerals}."""
     if not isinstance(entries, list) or not entries:
         fail(f"{key}: not a non-empty list")
@@ -74,8 +85,8 @@ def checked_single_letters(key: str, field: str, entries) -> dict[str, list[str]
             fail(f"{key}: {e[field]!r} is not lower-case ASCII words with single spaces")
         numerals = e["numerals"]
         if (not isinstance(numerals, list) or not numerals or not all(isinstance(n, str) for n in numerals)
-                or not set(numerals) <= {"V", "X"} or len(set(numerals)) != len(numerals)):
-            fail(f"{key}: {e[field]!r} has numerals {numerals!r}, not a subset of V and X")
+                or not set(numerals) <= set(allowed) or len(set(numerals)) != len(numerals)):
+            fail(f"{key}: {e[field]!r} has numerals {numerals!r}, not a subset of {', '.join(allowed)}")
         result[e[field]] = numerals
     checked_words(key, [e[field] for e in entries])   # the names themselves: words, no duplicates
     return result
@@ -88,7 +99,7 @@ def load() -> dict:
         fail(f"cannot read {SOURCE.relative_to(ROOT).as_posix()}: {e.strerror or e}")
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         fail(f"{SOURCE.relative_to(ROOT).as_posix()} is not JSON: {e}")
-    keys = set(WORD_LISTS) | set(SINGLE_LETTER_LISTS)
+    keys = set(WORD_LISTS) | set(NUMERAL_LISTS)
     if not isinstance(data, dict) or set(data) != keys:
         fail(f"{SOURCE.name} must hold exactly the keys {sorted(keys)}")
     return data
@@ -111,19 +122,18 @@ def generate() -> bytes:
         lines.extend(f'    L"{w}",' for w in words)
         lines.append("};")
         lines.append("")
-    for key, (field, name, what) in SINGLE_LETTER_LISTS.items():
-        entries = checked_single_letters(key, field, data[key])
+    for key, (field, name, what, allowed) in NUMERAL_LISTS.items():
+        entries = checked_numerals(key, field, allowed, data[key])
         if key == "regnal_single_letter":
             unknown = sorted(set(entries) - set(lists["regnal"]))
             if unknown:
                 fail(f"{key}: {unknown!r} not in regnal")
         names = sorted(entries)
         lines.append(f"constexpr size_t {name}MaxWords = {max_words(names)};")
-        lines.append(f"constexpr RomanSingleLetter {name}[] = {{   // {what}, then whether it takes V and whether X")
+        lines.append(f"constexpr RomanListed {name}[] = {{   // {what}, then whether it takes V, X and VI")
         for n in names:
-            v = "true" if "V" in entries[n] else "false"
-            x = "true" if "X" in entries[n] else "false"
-            lines.append(f'    {{L"{n}", {v}, {x}}},')
+            v, x, vi = ("true" if numeral in entries[n] else "false" for numeral in ("V", "X", "VI"))
+            lines.append(f'    {{L"{n}", {v}, {x}, {vi}}},')
         lines.append("};")
         lines.append("")
     return ("\n".join(lines[:-1]) + "\n").encode("ascii")
