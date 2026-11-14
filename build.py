@@ -3,8 +3,9 @@
 
     python build.py fetch                  pinned inputs: onnxruntime zip, piper1-gpl v1.8.0, doctest, json.hpp, Inno Setup (portable),
                                            the included voice (voices/, from Hugging Face)
-    python build.py libpiper [--from DIR]  apply patches/libpiper to piper1-gpl, build libpiper x64 into third_party/libpiper
-                                           (or copy an existing install tree of a patched libpiper)
+    python build.py libpiper [--from DIR]  apply patches/libpiper to piper1-gpl, build libpiper x64 into third_party/libpiper,
+                                           compile its English dictionary with patches/espeak-ng
+                                           (or copy an existing install tree of a patched libpiper with that dictionary)
     python build.py build [--debug]        configure + build build/x64 and build/x86 (Ninja + MSVC from Visual Studio)
     python build.py test [--sapi]          unit tests (x64 + x86), the host test, the libpiper test and the settings self-test
                                            (dark, then light);
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -74,6 +76,13 @@ VOICE_FILES = (   # (name on Hugging Face, name in voices/, sha256); git holds t
 SOURCE_ZIP = DIST / f"PiperTTS-Source-{VERSION}.zip"
 LIBPIPER_FILES = ("bin/piper.dll", "bin/onnxruntime.dll", "bin/onnxruntime_providers_shared.dll",
                   "lib/piper.lib", "include/piper.h", "espeak-ng-data/phontab")
+# eSpeak NG as libpiper's CMakeLists.txt pins it, cloned and built by the libpiper build. Its English dictionary is
+# compiled again from its sources with patches/espeak-ng applied (spec 3.4c), by the build's own espeak-ng.exe.
+ESPEAK_COMMIT = "212928b394a96e8fd2096616bfd54e17845c48f6"
+ESPEAK_PATCHES = ROOT / "patches" / "espeak-ng"
+ESPEAK_SRC = BUILD / "libpiper" / "espeak_ng" / "src" / "espeak_ng_external"
+ESPEAK_EXE = BUILD / "libpiper" / "espeak_ng" / "src" / "espeak_ng_external-build" / "src" / "espeak-ng.exe"
+DICT_MANIFEST = "espeak-ng-patches.json"   # beside espeak-ng-data (not in it: the stage copies that folder whole)
 
 
 def run(cmd, env=None, cwd=None):
@@ -154,16 +163,127 @@ def find_file(root: Path, name: str) -> Path:
 
 
 def libpiper_state() -> str:
-    """"ok", "missing" (a file of LIBPIPER_FILES is not there) or "unpatched" (built without patches/libpiper: its
-    piper.h has no piper_synthesize_cancel, which the host and the libpiper test need)."""
+    """"ok", "missing" (a file of LIBPIPER_FILES is not there), "unpatched" (built without patches/libpiper: its
+    piper.h has no piper_synthesize_cancel, which the host and the libpiper test need) or "dictionary" (its English
+    dictionary was not compiled with patches/espeak-ng as they are now: see dictionary_problem)."""
     if not all((LIBPIPER / f).exists() for f in LIBPIPER_FILES):
         return "missing"
     header = (LIBPIPER / "include" / "piper.h").read_text(encoding="utf-8", errors="replace")
-    return "ok" if "piper_synthesize_cancel" in header else "unpatched"
+    if "piper_synthesize_cancel" not in header:
+        return "unpatched"
+    return "dictionary" if dictionary_problem(LIBPIPER) else "ok"
 
 
 def libpiper_ok() -> bool:
     return libpiper_state() == "ok"
+
+
+def require_libpiper():
+    """Exits with what to do unless third_party/libpiper is a complete, patched tree with the patched dictionary."""
+    state = libpiper_state()
+    if state == "missing":
+        sys.exit("third_party/libpiper missing: run `python build.py libpiper` (or `libpiper --from <install dir>`)")
+    if state == "unpatched":
+        sys.exit("third_party/libpiper was built without patches/libpiper (its piper.h has no piper_synthesize_cancel): "
+                 "run `python build.py libpiper`")
+    if state == "dictionary":
+        sys.exit(f"third_party/libpiper's English dictionary was not compiled with patches/espeak-ng "
+                 f"({dictionary_problem(LIBPIPER)}): run `python build.py libpiper`")
+
+
+def espeak_patch_hashes() -> dict[str, str]:
+    return {p.name: sha256(p) for p in sorted(ESPEAK_PATCHES.glob("*.patch"))}
+
+
+def dictionary_problem(root: Path) -> str | None:
+    """None when the install tree `root` holds a manifest (DICT_MANIFEST) written for exactly the patches now in
+    patches/espeak-ng and its espeak-ng-data/en_dict is the file that manifest names; else what is wrong."""
+    manifest = root / DICT_MANIFEST
+    if not manifest.is_file():
+        return f"{DICT_MANIFEST} is missing"
+    try:
+        m = json.loads(manifest.read_text(encoding="utf-8"))
+        patches, en_dict_sha = m["patches"], m["en_dict_sha256"]
+    except (ValueError, KeyError, TypeError) as e:
+        return f"{DICT_MANIFEST} cannot be read ({e!r})"
+    if patches != espeak_patch_hashes():
+        return f"{DICT_MANIFEST} names other patches than patches/espeak-ng holds"
+    en_dict = root / "espeak-ng-data" / "en_dict"
+    if not en_dict.is_file() or sha256(en_dict) != en_dict_sha:
+        return f"espeak-ng-data/en_dict is not the file {DICT_MANIFEST} names"
+    return None
+
+
+def _differing_files(a: Path, b: Path) -> list[str]:
+    """The relative paths of the files that differ between two folders, or are in one of them only."""
+    fa = {p.relative_to(a).as_posix() for p in a.rglob("*") if p.is_file()}
+    fb = {p.relative_to(b).as_posix() for p in b.rglob("*") if p.is_file()}
+    return sorted((fa ^ fb) | {f for f in fa & fb if (a / f).read_bytes() != (b / f).read_bytes()})
+
+
+def compile_english_dictionary(upstream_data: Path, dest_data: Path) -> dict:
+    """Puts into dest_data/en_dict the English dictionary compiled from eSpeak NG's pinned dictsource/en_* with
+    patches/espeak-ng applied, and returns the manifest that records it. upstream_data is the espeak-ng-data that the
+    libpiper build installed, unchanged. The sources are read from the clone's commit (git show), never from its
+    working tree, which is never written: the copies are patched in a work folder under build/. The unpatched sources
+    are compiled first and must give upstream_data's en_dict byte for byte, the proof that this procedure reproduces
+    upstream's file, so that the shipped one differs from it by the patch alone."""
+    if not ESPEAK_EXE.is_file():
+        sys.exit(f"{ESPEAK_EXE} missing: the libpiper build did not build eSpeak NG's program")
+    head = subprocess.check_output(["git", "-C", str(ESPEAK_SRC), "rev-parse", "HEAD"], text=True).strip()
+    if head != ESPEAK_COMMIT:
+        sys.exit(f"{ESPEAK_SRC} is at {head}, expected eSpeak NG {ESPEAK_COMMIT} (the commit libpiper pins)")
+    patches = sorted(ESPEAK_PATCHES.glob("*.patch"))
+    if not patches:
+        sys.exit("patches/espeak-ng holds no *.patch")
+    work = BUILD / "espeak-ng-dict"
+    if work.exists():
+        shutil.rmtree(work)
+    (work / "dictsource").mkdir(parents=True)
+    shutil.copytree(upstream_data, work / "espeak-ng-data")
+    listing = subprocess.check_output(["git", "-C", str(ESPEAK_SRC), "ls-tree", "--name-only", ESPEAK_COMMIT,
+                                       "dictsource/"], text=True).split()
+    sources = [p for p in listing if p.startswith("dictsource/en_")]
+    for path in sources:
+        blob = subprocess.check_output(["git", "-C", str(ESPEAK_SRC), "show", f"{ESPEAK_COMMIT}:{path}"])
+        (work / path).write_bytes(blob)
+    print(f"  English dictionary sources from eSpeak NG {ESPEAK_COMMIT[:8]}: {', '.join(Path(p).name for p in sources)}")
+
+    def compile_en():
+        run([ESPEAK_EXE, f"--path={work}", "--compile=en"], cwd=work / "dictsource")
+
+    compile_en()
+    changed = _differing_files(work / "espeak-ng-data", upstream_data)
+    if changed:
+        sys.exit(f"compiling eSpeak NG's unpatched English sources did not reproduce the installed data ({', '.join(changed)} "
+                 f"differ, in {work}): the dictionary cannot be patched by this procedure")
+    print(f"  unpatched: en_dict is upstream's byte for byte ({sha256(upstream_data / 'en_dict')})")
+    # GIT_CEILING_DIRECTORIES: git must not find this repository above build/ and read the patch's paths against it.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(BUILD))
+    git = ["git", "apply", "--whitespace=nowarn"]
+    for patch in patches:
+        before = {p: (work / p).read_bytes() for p in sources}
+        subprocess.check_call(git + ["--check", str(patch)], cwd=str(work), env=env)
+        subprocess.check_call(git + [str(patch)], cwd=str(work), env=env)
+        if all((work / p).read_bytes() == b for p, b in before.items()):
+            sys.exit(f"{patch.name} changed none of the English dictionary sources")
+        print(f"  {patch.name}: applied")
+    compile_en()
+    changed = _differing_files(work / "espeak-ng-data", upstream_data)
+    if changed != ["en_dict"]:
+        sys.exit(f"the patched English sources changed {', '.join(changed) or 'nothing'} in the data, not en_dict alone "
+                 f"(in {work})")
+    shutil.copy2(work / "espeak-ng-data" / "en_dict", dest_data / "en_dict")
+    en_dict = dest_data / "en_dict"
+    print(f"  patched: en_dict {en_dict.stat().st_size:,} bytes, sha256 {sha256(en_dict)}")
+    return {"about": "espeak-ng-data/en_dict is compiled by `python build.py libpiper` from eSpeak NG's dictsource/en_* "
+                     "with these patches applied; build, test and stage refuse a tree whose files differ from it",
+            "espeak_ng_commit": ESPEAK_COMMIT,
+            "patches": espeak_patch_hashes(),
+            "en_dict_sha256": sha256(en_dict),
+            "en_dict_size": en_dict.stat().st_size,
+            "upstream_en_dict_sha256": sha256(upstream_data / "en_dict"),
+            "upstream_en_dict_size": (upstream_data / "en_dict").stat().st_size}
 
 
 def cmd_fetch(args):
@@ -238,9 +358,11 @@ def verify_libpiper_checkout():
                  "`git -C third_party/piper1-gpl checkout -- .` and then `python build.py libpiper`")
 
 
-def copy_libpiper_install(src: Path):
+def copy_libpiper_install(src: Path, compile_dictionary: bool = False):
     """third_party/libpiper/{bin,lib,include,espeak-ng-data} from a libpiper `cmake --install` tree. The new tree is
-    put together beside the old one and checked first: a bad source leaves the working third_party/libpiper alone."""
+    put together beside the old one and checked first: a bad source leaves the working third_party/libpiper alone.
+    compile_dictionary (the build's own install tree): its en_dict is upstream's, and is replaced by the one compiled
+    with patches/espeak-ng. Otherwise (--from) the tree must bring that dictionary and its manifest itself."""
     new = THIRD / "libpiper.new"
     old = THIRD / "libpiper.old"
     if src.resolve() == new.resolve() or new.resolve() in src.resolve().parents:
@@ -271,6 +393,21 @@ def copy_libpiper_install(src: Path):
     if not header_ok or b"piper_synthesize_cancel" not in (new / "lib" / "piper.lib").read_bytes():
         shutil.rmtree(new)
         sys.exit(f"{src} holds an unpatched libpiper (its piper.h or piper.lib lacks piper_synthesize_cancel): "
+                 "build it with `python build.py libpiper`")
+    # The English dictionary (spec 3.4c): compiled here for the build's own tree; a --from tree brings its manifest.
+    if compile_dictionary:
+        try:
+            manifest = compile_english_dictionary(data, new / "espeak-ng-data")
+        except BaseException:
+            shutil.rmtree(new, ignore_errors=True)
+            raise
+        (new / DICT_MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    elif (data.parent / DICT_MANIFEST).is_file():
+        shutil.copy2(data.parent / DICT_MANIFEST, new / DICT_MANIFEST)
+    problem = dictionary_problem(new)
+    if problem:
+        shutil.rmtree(new)
+        sys.exit(f"{src} holds no English dictionary compiled with patches/espeak-ng ({problem}): "
                  "build it with `python build.py libpiper`")
     # Renamed aside first, not deleted in place: a locked file (a running test or host) makes the rename fail before
     # anything is lost, where rmtree would stop halfway through the working tree.
@@ -306,16 +443,13 @@ def cmd_libpiper(args):
          f"-DCMAKE_INSTALL_PREFIX={inst.as_posix()}", f"-DONNXRUNTIME_DIR={ort_dir.as_posix()}"], env)
     run(["cmake", "--build", b], env)
     run(["cmake", "--install", b], env)
-    copy_libpiper_install(inst)
+    # build/libpiper-install keeps upstream's en_dict (only third_party/libpiper gets the patched one): the step
+    # compares its unpatched compile with that file again on every run.
+    copy_libpiper_install(inst, compile_dictionary=True)
 
 
 def cmd_build(args):
-    state = libpiper_state()
-    if state == "missing":
-        sys.exit("third_party/libpiper missing: run `python build.py libpiper` (or `libpiper --from <install dir>`)")
-    if state == "unpatched":
-        sys.exit("third_party/libpiper was built without patches/libpiper (its piper.h has no piper_synthesize_cancel): "
-                 "run `python build.py libpiper`")
+    require_libpiper()
     for need in ("doctest.h", "json.hpp"):
         if not (VENDOR / need).exists():
             sys.exit(f"vendor/{need} missing: run `python build.py fetch`")
@@ -329,6 +463,7 @@ def cmd_build(args):
 
 
 def cmd_test(args):
+    require_libpiper()   # the libpiper test and the host read its espeak-ng-data
     for arch in ARCHES:
         run([BUILD / arch / "tests" / "unit_tests.exe"], cwd=ROOT)
     host_test = BUILD / "x64" / "tests" / "host_test.exe"
@@ -755,6 +890,7 @@ def _retire_on_error(func, path, exc_info):
 
 
 def cmd_stage(args):
+    require_libpiper()   # the stage ships its espeak-ng-data
     require_voice()
     bias = sorted((ROOT / "data" / "bias").glob("*.json"))   # the normalization bias dictionaries (data/bias/README.md)
     if not bias:

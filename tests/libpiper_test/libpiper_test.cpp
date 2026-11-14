@@ -71,6 +71,50 @@ static Result synthesize(piper_synthesizer* synth, const char* text) {
     return r;
 }
 
+// The phonemes of a whole text, every chunk's array as libpiper returns it (each phoneme repeated once per id, groups
+// separated by a 0): two texts that are spoken alike give equal arrays.
+static std::u32string phonemes_of(piper_synthesizer* synth, const char* text) {
+    std::u32string all;
+    piper_synthesize_options opts = piper_default_synthesize_options(synth);
+    opts.noise_scale = 0.0f;
+    opts.noise_w_scale = 0.0f;
+    int rc = piper_synthesize_start(synth, text, &opts);
+    while (rc == PIPER_OK) {
+        piper_audio_chunk chunk{};
+        rc = piper_synthesize_next(synth, &chunk);
+        if ((rc == PIPER_OK || rc == PIPER_DONE) && chunk.phonemes)
+            all.append(chunk.phonemes, chunk.num_phonemes);
+    }
+    return all;
+}
+
+// One code point per group, without the sentence marks ^ and $, the stress marks and the length mark: "roman" inside a
+// phrase carries secondary stress and alone primary stress, so only this form can be searched for a word.
+static std::u32string reduced(const std::u32string& raw) {
+    std::u32string out;
+    char32_t prev = 0;
+    for (const char32_t c : raw) {
+        if (c != 0 && c != prev && c != U'^' && c != U'$' && c != 0x02C8 && c != 0x02CC && c != 0x02D0)
+            out.push_back(c);
+        prev = c;
+    }
+    return out;
+}
+
+static std::string utf8(const std::u32string& s) {   // for the log only
+    std::string out;
+    for (const char32_t c : s) {
+        if (c < 0x80) out += static_cast<char>(c);
+        else if (c < 0x800) { out += static_cast<char>(0xC0 | (c >> 6)); out += static_cast<char>(0x80 | (c & 0x3F)); }
+        else {
+            out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
+}
+
 enum class Config { plain, old_struct, options };
 
 static piper_synthesizer* create(const std::string& model, const std::string& espeak, int threads,
@@ -229,6 +273,32 @@ int wmain(int argc, wchar_t** argv) {
     piper_synthesize_reset_cancel(synth);
     const Result last = synthesize(synth, kShort);
     CHECK(last.rc == PIPER_DONE && last.samples == first.samples, "and the short sentence still gives the same audio length");
+
+    // Spec 3.4c, layer 1: the English dictionary is compiled without its word "roman" and its abbreviation VI, so a
+    // numeral eSpeak NG recognizes is the bare number.
+    std::printf("6. Roman numerals: the dictionary has no word for them\n");
+    piper_synthesize_reset_cancel(synth);
+    std::u32string roman = reduced(phonemes_of(synth, "roman."));
+    const auto edge = [](char32_t c) { return c == U' ' || c == U'.' || c == U',' || c == U'!' || c == U'?'; };
+    while (!roman.empty() && edge(roman.back())) roman.pop_back();
+    while (!roman.empty() && edge(roman.front())) roman.erase(roman.begin());
+    std::printf("  \"roman\": %s\n", utf8(roman).c_str());
+    const auto has_roman = [&](const char* text) {
+        const std::u32string r = reduced(phonemes_of(synth, text));
+        std::printf("  \"%s\": %s\n", text, utf8(r).c_str());
+        return !roman.empty() && r.find(roman) != std::u32string::npos;
+    };
+    CHECK(roman.size() >= 4 && has_roman("a roman road."), "the phonemes of \"roman\" are found in \"a roman road.\"");
+    const auto same = [&](const char* a, const char* b) {
+        const std::u32string pa = phonemes_of(synth, a), pb = phonemes_of(synth, b);
+        if (pa != pb) std::printf("  \"%s\": %s\n  \"%s\": %s\n", a, utf8(reduced(pa)).c_str(), b, utf8(reduced(pb)).c_str());
+        return !pa.empty() && pa == pb;
+    };
+    CHECK(same("Diablo IV.", "Diablo 4."), "\"Diablo IV.\" has the phonemes of \"Diablo 4.\"");
+    CHECK(same("World War II.", "World War 2."), "\"World War II.\" has the phonemes of \"World War 2.\"");
+    CHECK(same("Civilization VI.", "Civilization 6."), "\"Civilization VI.\" has the phonemes of \"Civilization 6.\"");
+    CHECK(roman.size() >= 4 && !has_roman("Rocky III, Chapter IV and Part II."),
+          "the phonemes of \"roman\" are not in \"Rocky III, Chapter IV and Part II.\"");
 
     piper_free(synth);
     std::printf(g_failures ? "LIBPIPER TEST FAIL (%d)\n" : "LIBPIPER TEST PASS\n", g_failures);
