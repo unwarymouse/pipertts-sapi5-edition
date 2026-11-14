@@ -575,6 +575,7 @@ TEST_CASE("symbol repeats: a run of the same symbol is said once") {
         {L"a === b", L"a = b"},
         {L"x==y", L"x=y"},
         {L"### Title", L"# Title"},
+        {L"##", L"#"},
         {L"a && b || c", L"a & b | c"},
         {L"// x", L"/ x"},
         {L"100%% sure", L"100% sure"},
@@ -602,6 +603,11 @@ TEST_CASE("symbol repeats: a run of the same symbol is said once") {
         {L"++i", L"+i"},                                        // after nothing, or after a space: collapsed
         {L"a ++ b", L"a + b"},
         {L"(++i)", L"(+i)"},
+        {L"arr[i]++", L""},                                     // after a closing bracket it is said whole too (1.6d)
+        {L"(*p)++", L""},
+        {L"x)++", L""},
+        {L"x ++", L"x +"},
+        {L"a}++", L"a}+"},                                      // a curly bracket closes a block, not an operand
         {L"Wait... what?!", L""},                              // the marks that shape a sentence are never collapsed
         {L"well--maybe", L""},
         {L"really??", L""},
@@ -613,15 +619,27 @@ TEST_CASE("symbol repeats: a run of the same symbol is said once") {
         {L",, ;; ::", L""},
         {L"\u2026\u2026 \u2013\u2013 \u2014\u2014", L""},       // ellipsis, en and em dashes
         {L"\u2018\u2018\u2019\u2019 \u201c\u201c\u201d\u201d \u00ab\u00ab\u00bb\u00bb", L""},
+        // The fullwidth and ideographic marks and the inverted ones (1.6d).
+        {L"\uff01\uff01 \uff1f\uff1f \u3002\u3002 \uff0c\uff0c \u3001\u3001 \uff1b\uff1b \uff1a\uff1a", L""},
+        {L"\u00a1\u00a1Hola!! \u00bf\u00bfqu\u00e9??", L""},
+        // Where the count is the information (1.6d): rating stars and currency signs stay.
+        {L"Rated \u2605\u2605\u2605\u2605\u2606", L""},
+        {L"\u2606\u2606 \u2b50\u2b50\u2b50 \U0001F31F\U0001F31F \u2729\u2729 \u2730\u2730", L""},
+        {L"\u2728\u2728 \u2731\u2731", L"\u2728 \u2731"},     // the dingbats on either side of the stars collapse
+        {L"$$$ and $$$$", L""},
+        {L"\u20ac\u20ac\u20ac \u00a3\u00a3 \u00a5\u00a5 \u00a2\u00a2", L""},
+        {L"\u00a4\u00a4 \u20a0\u20a0 \u20b9\u20b9 \u20bf\u20bf", L""},
+        {L"\u00a7\u00a7 2", L"\u00a7 2"},                           // the section sign is no currency sign: said once
         {L"a * b", L""},
         {L"* * *", L""},                                        // spaces between them: no run (spec: not in it)
         {L"*=*", L""},
         {L"**==**", L"*=*"},
         {L"$$5", L""},                                          // a sign glued to a number is no symbol: it stays
         {L"##1", L""},
-        {L"$$$5", L"$$5"},                                      // the run before the sign is said once, the sign stays
+        {L"$$$5", L""},                                         // a currency sign is never said once (1.6d)
+        {L"###5", L"##5"},                                      // the run before the sign is said once, the sign stays
         {L"+++5", L"++5"},
-        {L"price $$ 5", L"price $ 5"},                          // no digit right after: a symbol like any other
+        {L"price ## 5", L"price # 5"},                          // no digit right after: a symbol like any other
         {L"", L""},
     });
     CHECK(collapse_symbol_repeats(std::wstring(100000, L'*')) == L"*");   // linear: a long run is one pass
@@ -652,8 +670,12 @@ TEST_CASE("symbol repeats: a run cut by the splitter is said once; the other rul
     CHECK(collapse_symbol_repeats(L"+i", &run) == L"i");
     CHECK(collapse_symbol_repeats(L"wow!!", &run) == L"wow!!");    // a mark that is never collapsed is never carried
     CHECK(collapse_symbol_repeats(L"!x", &run) == L"!x");
-    CHECK(collapse_symbol_repeats(L"x$$", &run) == L"x$");
-    CHECK(collapse_symbol_repeats(L"$5", &run) == L"$5");          // a sign glued to a number goes on with no run
+    CHECK(collapse_symbol_repeats(L"x##", &run) == L"x#");
+    CHECK(collapse_symbol_repeats(L"#5", &run) == L"#5");          // a sign glued to a number goes on with no run
+    CHECK(collapse_symbol_repeats(L"x$$", &run) == L"x$$");        // a currency sign is never carried (1.6d)
+    CHECK(collapse_symbol_repeats(L"$y", &run) == L"$y");
+    CHECK(collapse_symbol_repeats(L"x)+", &run) == L"x)+");        // a + run after a bracket carries nothing (1.6d)
+    CHECK(collapse_symbol_repeats(L"+ is", &run) == L"+ is");
     const std::wstring heavy = L"*" + std::wstring(20, L'\u0301');  // one character longer than the state holds
     CHECK(collapse_symbol_repeats(heavy + heavy, &run) == heavy);
     CHECK(collapse_symbol_repeats(heavy, &run) == heavy);           // not carried: said again after the cut
@@ -669,7 +691,10 @@ TEST_CASE("symbol repeats through apply_text_rules: the order, every voice, the 
     CHECK(apply_text_rules(L"******", rules, true) == L"*");            // before the symbol-run rule: one, not three
     CHECK(apply_text_rules(L"Wow!!!!!! ***", rules, true) == L"Wow!!! *");
     CHECK(apply_text_rules(L"C++ and i++", rules, true) == L"C++ and i++");
-    CHECK(apply_text_rules(L"$$$5", rules, true) == L"$$5");
+    CHECK(apply_text_rules(L"###5", rules, true) == L"##5");
+    CHECK(apply_text_rules(L"$$$ and ★★★★☆", rules, true) == L"$$$ and ★★★");   // the runs rule as before (1.6d)
+    CHECK(apply_text_rules(L"すごい！！", rules, false) == L"すごい！！");
+    CHECK(apply_text_rules(L"arr[i]++ and x ++", rules, true) == L"arr[i]++ and x +");
     rules.numbers = false;
     CHECK(apply_text_rules(L"**Chapter IV**", rules, true) == L"*Chapter 4*");   // the Roman numeral rule sees through the mark
     rules.numbers = true;

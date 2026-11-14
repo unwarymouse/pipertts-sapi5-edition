@@ -1143,13 +1143,15 @@ void check_symbol_repeats_box(HINSTANCE instance, const DialogContext& ctx, Self
                          read_bytes(ctx.lexicon_path).find("\"symbol_repeats\": true") != std::string::npos && !IsWindowEnabled(apply);
     DestroyWindow(dlg);
     const std::wstring alt = key ? std::wstring(1, key) : std::wstring(L"none");
-    t.check(inside && row && fit && name == L"Say a repeated symbol once (** is one asterisk)" && own_key && tab && shows_off && toggled &&
+    // The label says its example in words: "**" in it would be said once by the rule it names (1.6d).
+    const bool named = name == L"Say a repeated symbol once (two asterisks as one)";
+    t.check(inside && row && fit && named && own_key && tab && shows_off && toggled &&
                 enables_apply && written,
             L"the repeated-symbol box: inside the Speech text page on the symbol-run box's row, to its right, both labels on one line (" +
                 std::to_wstring(rooms[0]) + L" and " + std::to_wstring(rooms[1]) + L" px to spare), named for screen readers (" + name +
                 L"), its own access key (Alt+" + alt + L"), after the symbol-run box in the Tab order, shows \"symbol_repeats\": false "
                 L"with Apply disabled, Space ticks it and enables Apply, Apply writes true" +
-                failed_parts({{inside, L"inside"}, {row, L"row"}, {fit, L"labels fit"}, {name == L"Say a repeated symbol once (** is one asterisk)", L"name"},
+                failed_parts({{inside, L"inside"}, {row, L"row"}, {fit, L"labels fit"}, {named, L"name"},
                               {own_key, L"access key"}, {tab, L"Tab order"}, {shows_off, L"shows off"}, {toggled, L"Space"},
                               {enables_apply, L"enables Apply"}, {written, L"written"}}));
 

@@ -111,11 +111,14 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_sit
 std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3, RunState* run = nullptr);
 // Spec 3.4d symbol repeats (1.6): a run of two or more of the same symbol character becomes one, the first as written:
 // "**bold**" -> "*bold*", "a == b" -> "a = b", "### Title" -> "# Title". Characters, symbols and a sign glued to a
-// number (which is no symbol and ends a run: "$$5" stays, "$$$5" -> "$$5") are trim_symbol_runs'; two characters are
+// number (which is no symbol and ends a run: "##1" stays, "###1" -> "##1") are trim_symbol_runs'; two characters are
 // the same when all their code units are, so an emoji sequence is compared whole. Never collapsed: the marks that
-// shape a sentence, . , ; : ! ? - ' " ( ) [ ] { } and U+2026 U+2013 U+2014 U+2018 U+2019 U+201C U+201D U+00AB U+00BB
-// (by a character's first code point), and a run of '+' whose first '+' directly follows a letter or digit ("C++",
-// "i++"; "++i" and "a ++ b" collapse). `run`, when given: its `symbol` is the character the text goes on with (all
+// shape a sentence, . , ; : ! ? - ' " ( ) [ ] { } and U+2026 U+2013 U+2014 U+2018 U+2019 U+201C U+201D U+00AB U+00BB,
+// the fullwidth and ideographic U+FF01 U+FF1F U+3002 U+FF0C U+3001 U+FF1B U+FF1A and the inverted U+00A1 U+00BF (by a
+// character's first code point); the symbols whose count is the information, the rating stars U+2605 U+2606 U+2729 to
+// U+2730 U+2B50 U+1F31F and the currency signs $ U+00A2 to U+00A5 and U+20A0 to U+20CF ("$$$" stays); and a run of '+'
+// whose first '+' directly follows a letter, a digit, ')' or ']' ("C++", "i++", "arr[i]++"; "++i" and "a ++ b"
+// collapse). `run`, when given: its `symbol` is the character the text goes on with (all
 // zero: none) and comes back as the one the text ends in (none when it ends in anything else, in a '+' run said whole,
 // or in a character longer than the field). One pass, linear in the length of the text.
 std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run = nullptr);

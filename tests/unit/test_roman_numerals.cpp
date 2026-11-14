@@ -566,7 +566,7 @@ TEST_CASE("roman numerals: emphasis marks around words and numerals are looked t
         {L"__Henry VIII__ ruled", L"__Henry the eighth__ ruled"},
         {L"**Grand Theft Auto V**", L"**Grand Theft Auto 5**"},
         {L"an **IV** drip", L"an **I V** drip"},
-        {L"**Category ID**", nullptr},
+        {L"**Category I D**", nullptr},                           // a spelled letter after it, inside the marks
         {L"*World War I*", L"*World War 1*"},
         {L"_Henry VIII_ ruled", L"_Henry the eighth_ ruled"},
         {L"an *IV* drip", L"an *I V* drip"},
@@ -587,6 +587,14 @@ TEST_CASE("roman numerals: emphasis marks around words and numerals are looked t
         {L"**Level I** D", nullptr},                               // a spelled letter after the marks still counts
         {L"*Book I* read", nullptr},                               // as does the pronoun's word after
         {L"*King Charles I* think", L"*King Charles the first* think"},   // no pronoun guard for a ruler (1.6c)
+        // A mark inside an identifier is no boundary (1.6d): a letter or digit across the mark run.
+        {L"an IV_drip line", nullptr},
+        {L"Final Fantasy X_Y", nullptr},
+        {L"Chapter IV__2", nullptr},
+        {L"a*IV drip", nullptr},
+        {L"9**IV drip", nullptr},
+        {L"an _IV_ drip", L"an _I V_ drip"},
+        {L"Final Fantasy X_ (the remake)", L"Final Fantasy 10_ (the remake)"},
     };
     check_table(cases);
 }
@@ -598,7 +606,9 @@ TEST_CASE("roman numerals through apply_text_rules: emphasis marks after the sym
     CHECK(apply_text_rules(L"_Henry VIII_ ruled", rules, true) == L"_Henry the eighth_ ruled");
     CHECK(apply_text_rules(L"**Grand Theft Auto V**", rules, true) == L"*Grand Theft Auto 5*");
     CHECK(apply_text_rules(L"an *IV* drip", rules, true) == L"an *I V* drip");
-    CHECK(apply_text_rules(L"**Category ID**", rules, true) == L"*Category ID*");
+    CHECK(apply_text_rules(L"**Category I D**", rules, true) == L"*Category I D*");
+    CHECK(apply_text_rules(L"an IV_drip line", rules, true) == L"an IV_drip line");
+    CHECK(apply_text_rules(L"an __IV__ drip", rules, true) == L"an _I V_ drip");
     rules.numbers = true;    // the defaults: the number rule reads them
     CHECK(apply_text_rules(L"**World War I** began", rules, true) == L"*World War one* began");
     const std::wstring install = (std::filesystem::path(TEST_REPO_ROOT) / L"data").wstring();

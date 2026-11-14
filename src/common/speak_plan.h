@@ -93,8 +93,9 @@ SourceRange source_range(const SpeakStep& piece, size_t char_offset, size_t leng
 // with `bias` (the normalization bias dictionary the engine loaded for rules.bias, or none) for every piece.
 // A piece that starts exactly where the piece before it ended (the same run, its first character right after the
 // other's last: a hard cut of the splitter, as in a run of 50 or more symbols or 200 letters) goes on with the RunState
-// that piece left: its symbol run, its letter run and its word, so a run cut into pieces keeps three symbols or letters
-// in all, and a word cut in two that is too long by the end of its first piece is skipped in both pieces. Any other
+// that piece left: its repeated symbol, its symbol run, its letter run and its word, so a repeat cut into pieces is
+// said once in all, a run cut into pieces keeps three symbols or letters in all, and a word cut in two that is too
+// long by the end of its first piece is skipped in both pieces. Any other
 // piece, and every Speak, starts with a fresh RunState.
 std::vector<std::wstring> spoken_texts(const std::vector<SpeakStep>& steps, const TextRules& rules, bool english_voice,
                                        const BiasDictionary* bias = nullptr);

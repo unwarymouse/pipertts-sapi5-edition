@@ -109,7 +109,7 @@ BEGIN
     COMBOBOX IDC_BIAS, 78, 128, 100, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     AUTOCHECKBOX "Speak &numbers the Piper TTS way: 0 to 99 as words, three digits split (934 = nine thirty four), four or more digit by digit. English voices only.", IDC_NUMBERS, 6, 144, 388, 20, BS_MULTILINE
     AUTOCHECKBOX "Shorten runs of &symbols to three characters", IDC_SYMBOLS, 6, 167, 168, 10
-    AUTOCHECKBOX "Say a re&peated symbol once (** is one asterisk)", IDC_SYMBOL_REPEATS, 180, 167, 214, 10
+    AUTOCHECKBOX "Say a re&peated symbol once (two asterisks as one)", IDC_SYMBOL_REPEATS, 180, 167, 214, 10
     AUTOCHECKBOX "Shorten runs of the same letter to &three", IDC_LETTERS, 6, 180, 388, 10
     AUTOCHECKBOX "Skip lon&g words", IDC_LONG_WORDS, 6, 193, 72, 10
     LTEXT "longer t&han:", IDC_LONG_WORD_LABEL, 82, 193, 46, 9

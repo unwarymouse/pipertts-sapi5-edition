@@ -41,7 +41,7 @@ bool is_apostrophe(wchar_t c) { return c == L'\'' || c == kRightQuote; }
 bool is_word_gap(wchar_t c) { return c == L' ' || c == 0x00A0; }
 bool is_word_char(wchar_t c) { return is_letter_or_digit(c) || is_apostrophe(c); }
 // Markdown's emphasis marks ("**World War I**", "_Henry VIII_", "~~gone~~", "`code`"): looked through around a word
-// or a numeral, and a boundary on either side of a numeral.
+// or a numeral, and a boundary on either side of a numeral outside an identifier (marks_end_word, marks_start_word).
 bool is_emphasis_mark(wchar_t c) { return c == L'*' || c == L'_' || c == L'~' || c == L'`'; }
 // Past the emphasis marks that start at t[i].
 size_t after_marks(std::wstring_view t, size_t i) {
@@ -52,6 +52,17 @@ size_t after_marks(std::wstring_view t, size_t i) {
 size_t before_marks(std::wstring_view t, size_t i) {
     while (i > 0 && is_emphasis_mark(t[i - 1])) --i;
     return i;
+}
+// A mark run is a boundary of a numeral only outside an identifier: no letter or digit right after the marks that start
+// at t[i] (the end: "an IV_drip line", "Final Fantasy X_Y" stay) or right before those that end before t[i] (the
+// start: "a*IV drip" stays). "_Henry VIII_ ruled" and "an *IV* drip" have whitespace there.
+bool marks_end_word(std::wstring_view t, size_t i) {
+    const size_t past = after_marks(t, i);
+    return past == t.size() || !is_letter_or_digit(t[past]);
+}
+bool marks_start_word(std::wstring_view t, size_t i) {
+    const size_t first = before_marks(t, i);
+    return first == 0 || !is_letter_or_digit(t[first - 1]);
 }
 
 // What may stand right before a numeral: whitespace, an opening bracket or quote, an emphasis mark. closes_numeral
@@ -107,7 +118,7 @@ bool closes_numeral(std::wstring_view t, Token& tok) {
     const wchar_t c = t[end];
     if (is_emphasis_mark(c)) {   // "**World War I**": the word after, if any, comes after the marks
         tok.after = after_marks(t, end);
-        return true;
+        return marks_end_word(t, end);
     }
     if (is_text_space(c) || (c != 0 && std::wcschr(L".,;:!?)]}>\"", c) != nullptr) || c == 0x201D || c == 0x00BB)
         return true;
@@ -389,7 +400,9 @@ std::wstring rewrite_roman_numerals(std::wstring_view text) {
             ++i;
             continue;
         }
-        if ((i == 0 || opens_numeral(text[i - 1])) && closes_numeral(text, tok)) {
+        const bool opens =
+            i == 0 || (opens_numeral(text[i - 1]) && (!is_emphasis_mark(text[i - 1]) || marks_start_word(text, i)));
+        if (opens && closes_numeral(text, tok)) {
             const std::wstring said = rewrite_token(text, tok);
             if (!said.empty()) {
                 out.append(text.substr(copied, i - copied));

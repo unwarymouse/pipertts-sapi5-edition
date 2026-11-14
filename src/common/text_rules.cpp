@@ -453,13 +453,29 @@ char32_t fold_case(char32_t cp) {
 }
 
 // The marks that shape a sentence and that eSpeak NG does not name, with their typographic forms (spec 3.4d): pauses
-// and tone ("Wait...", "well--maybe", "really??"), never said once however many there are.
-constexpr std::wstring_view kSentenceMarks = L".,;:!?-'\"()[]{}\u2026\u2013\u2014\u2018\u2019\u201c\u201d\u00ab\u00bb";
+// and tone ("Wait...", "well--maybe", "really??"), never said once however many there are. Then the fullwidth and
+// ideographic marks of Chinese and Japanese text (U+FF01 U+FF1F U+3002 U+FF0C U+3001 U+FF1B U+FF1A) and the inverted
+// Spanish ones (U+00A1 U+00BF): the rule runs for every voice.
+constexpr std::wstring_view kSentenceMarks = L".,;:!?-'\"()[]{}\u2026\u2013\u2014\u2018\u2019\u201c\u201d\u00ab\u00bb"
+                                             L"\uff01\uff1f\u3002\uff0c\u3001\uff1b\uff1a\u00a1\u00bf";
 
-// A character that collapse_symbol_repeats says once when it repeats: a symbol that is no sentence mark (a sign glued
-// to a number is no symbol).
+// The symbols whose count is the information, never said once (spec 3.4d): rating stars (four black stars and a white
+// one are four of five) and currency signs ("$$$" is a price tier).
+constexpr CodeRange kCountedSymbols[] = {
+    {U'$', U'$'},          // dollar
+    {0x00A2, 0x00A5},      // cent, pound, currency sign, yen
+    {0x20A0, 0x20CF},      // the currency block (euro, rupee, ...)
+    {0x2605, 0x2606},      // black and white star
+    {0x2729, 0x2730},      // the dingbat stars
+    {0x2B50, 0x2B50},      // white medium star (the emoji)
+    {0x1F31F, 0x1F31F},    // glowing star
+};
+
+// A character that collapse_symbol_repeats says once when it repeats: a symbol that is no sentence mark and whose count
+// says nothing (a sign glued to a number is no symbol).
 bool says_once(const Character& c) {
-    return c.kind == CharClass::Symbol && (c.first > 0xFFFF || kSentenceMarks.find(static_cast<wchar_t>(c.first)) == std::wstring_view::npos);
+    if (c.kind != CharClass::Symbol || in_ranges(c.first, kCountedSymbols)) return false;
+    return c.first > 0xFFFF || kSentenceMarks.find(static_cast<wchar_t>(c.first)) == std::wstring_view::npos;
 }
 
 // Where the word (a run of letters and digits, as skip_long_words counts them) that starts at t[i] ends when it holds a
@@ -591,11 +607,13 @@ std::wstring trim_symbol_runs(std::wstring_view text, size_t keep, RunState* run
 std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run) {
     std::wstring out;
     out.reserve(text.size());
+    // A copy, not a reference: `last` may still view it when run->symbol is refilled at the end.
     const std::array<wchar_t, 16> carried = run ? run->symbol : std::array<wchar_t, 16>{};
     // The symbol character of the run so far (one the text goes on with); empty: none.
-    std::wstring_view last(carried.data(), static_cast<size_t>(std::find(carried.begin(), carried.end(), L'\0') - carried.begin()));
-    bool whole = false;        // the run so far is a '+' run right after a letter or digit ("C++"): said whole
-    bool after_word = false;   // the character before is a letter or digit
+    std::wstring_view last(carried.data(),
+                           static_cast<size_t>(std::find(carried.begin(), carried.end(), L'\0') - carried.begin()));
+    bool whole = false;        // the run so far is a '+' run right after an operand ("C++", "arr[i]++"): said whole
+    bool after_word = false;   // the character before is a letter or digit, or a ')' or ']' that closes an operand
     for (size_t i = 0; i < text.size();) {
         const Character c = character_at(text, i);
         const std::wstring_view ch = text.substr(i, c.end - i);
@@ -610,7 +628,8 @@ std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run) {
             whole = c.first == U'+' && after_word;
             out.append(ch);
         }
-        after_word = c.kind == CharClass::Letter || c.kind == CharClass::Unspaced || c.kind == CharClass::Digit;
+        after_word = c.kind == CharClass::Letter || c.kind == CharClass::Unspaced || c.kind == CharClass::Digit ||
+                     c.first == U')' || c.first == U']';
         i = c.end;
     }
     if (run) {
