@@ -934,6 +934,10 @@ User settings (not touched by the installer): `HKCU\Software\Piper TTS\SAPI` as 
   `piper_synthesize_cancel`, which an unpatched build lacks, so `--from <dir>` must name the install tree of a
   patched build. The libpiper build clones espeak-ng at the commit libpiper pins: its one step that needs the
   network. `build.py bench` runs the synthesis benchmark (not part of `build.py test`).
+- From 1.6 (3.4c): after the libpiper build, `build.py libpiper` compiles eSpeak NG's English dictionary sources
+  with the build's own `espeak-ng.exe`, first unpatched (they must give upstream's `en_dict` byte for byte) and
+  then with `patches/espeak-ng/*.patch` applied, puts that `en_dict` into `third_party/libpiper/espeak-ng-data`
+  with a manifest beside the folder (not staged), and `build` refuses a tree whose dictionary does not match it.
 - Vendored single-header libraries: nlohmann/json (MIT, same as libpiper uses), doctest (MIT) for unit
   tests. No other third-party source.
 - Version in one place (`VERSION` file) → resources, settings window title, installer, token Version.
@@ -949,6 +953,10 @@ User settings (not touched by the installer): `HKCU\Software\Piper TTS\SAPI` as 
 | Installer | build the setup; `/VERYSILENT` install; both registry views have the token; `System.Speech` in 64-bit and 32-bit PowerShell list "Piper TTS"; each speaks to a WAV; `/VERYSILENT` uninstall removes token, CLSIDs and files | `tools\test_installer.ps1` (elevated) |
 | libpiper (1.5, x64) | the patched API on the bundled voice: thread counts, a cancel from a second thread, reuse after a cancel (3.4b) | `libpiper_test.exe`, in `build.py test` |
 | Benchmark (1.5, not a test) | synthesis time by threads, session options, confined cores and priority (3.4b) | `build.py bench` |
+
+From 1.6 (3.4c), `build.py test` first runs `tools/gen_roman_lists.py --check` (the compiled word lists match
+`data/roman/lists.json`), the unit tests cover the Roman numeral rule and its traps, and the libpiper test
+compares phonemes of numerals with those of digits and looks for the word "roman" in them.
 
 Manual acceptance (the user): run the installer, open Control Panel → Speech → Text to Speech, pick
 Piper TTS, press Preview Voice, press Settings..., switch voice or speed, Preview again; select Piper

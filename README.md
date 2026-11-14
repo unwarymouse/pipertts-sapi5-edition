@@ -9,6 +9,21 @@ connection, and Piper TTS is free software under the GNU GPL v3.
 
 ## What's new
 
+**1.6.0**
+
+- Roman numerals are read as numbers. "Diablo IV" is "Diablo four" (1.5.0 said "Diablo roman four"), "World
+  War II" is "World War two", "Chapter IV" is "chapter four" and "Super Bowl LVIII" is "Super Bowl fifty
+  eight". The voice never says "roman" before a numeral any more.
+- Rulers and popes get "the" and an ordinal: "Henry VIII" is "Henry the eighth", "Pope Leo XIV" is "Pope Leo
+  the fourteenth".
+- A single V or X after a known title is its number: "Grand Theft Auto V" is "Grand Theft Auto five", "Final
+  Fantasy X" is "Final Fantasy ten".
+- The medical IV is spelled: "an IV drip" is "an I V drip".
+- Letters that are not numerals stay letters: "Mega Man X", "Malcolm X", "Vitamin D", and the word I in "I
+  told Charles I was leaving".
+- English voices only. Nothing to set: there is no new control in the settings window. A hidden switch turns
+  the new rule off (see "Roman numerals" under Speech text tab).
+
 **1.5.0**
 
 - Speech starts sooner. The voice host now uses up to four processor cores for each sentence instead of one,
@@ -66,7 +81,7 @@ You need 64-bit Windows 10 or Windows 11 and about 100 MB of disk space, plus 20
 you add later (most voices are about 63 MB). Nothing else has to be installed first, and the first voice
 needs no internet connection.
 
-1. Download `PiperTTS-Setup-1.5.0.exe`.
+1. Download `PiperTTS-Setup-1.6.0.exe`.
 2. Run it. When Windows asks whether the app may make changes to your device, answer Yes: the voice is
    installed for everyone who uses the computer.
 3. Click Next on each page. On the licence page, choose "I accept the agreement" first. The suggested
@@ -90,6 +105,12 @@ Smart App Control settings; read Windows' own warning there first) or to wait fo
 **Running the installer again** repairs or updates Piper TTS and keeps your settings and voices. It never
 closes a program that is using the voice (a screen reader, for example); if one is, Setup may ask you to
 restart Windows to finish replacing the files.
+
+**Updating to 1.6.0 while a screen reader speaks with Piper TTS.** As with 1.5.0 (next paragraph), Setup may
+ask you to restart Windows. The voice host reads the new pronunciation dictionary when it starts, so the word
+"roman" is gone from the next thing the screen reader says after Setup: "Diablo IV" is then "Diablo four". The
+other Roman numeral rules (rulers, heading words, titles, the medical IV) belong to the part the screen reader
+holds, and arrive after the restart; until then "Henry VIII" is "Henry eight".
 
 **Updating to 1.5.0 while a screen reader speaks with Piper TTS.** The screen reader keeps the part of the
 voice it loaded until it closes, so Setup asks you to restart Windows. The faster synthesis and the
@@ -216,6 +237,29 @@ These rules change what Piper TTS says, never the text a program shows. They are
   is "two zero two six"; decimals digit by digit after "point". Untick it to let the voice read numbers
   its own way. Numbers joined to letters (MP3), times (10:30), ordinals (1st) and dates with slashes are
   always read the voice's own way.
+- **Roman numerals** (since 1.6.0; English voices only; on, with no box on the tab): a Roman numeral written in
+  capital letters is read as a number.
+  - After a heading word such as Chapter, Part, Act, Title, World War or Super Bowl it is the plain number:
+    "Chapter IV" is "chapter four", "World War II" "World War two", "Super Bowl LVIII" "Super Bowl fifty
+    eight".
+  - After a ruler's name it is "the" and an ordinal: "Henry VIII" is "Henry the eighth", "Louis XIV's court"
+    "Louis the fourteenth's court", "Pope Leo XIV" "Pope Leo the fourteenth".
+  - A single V or X after a title the voice knows is its number: "Grand Theft Auto V" is "Grand Theft Auto
+    five", "Final Fantasy X" "Final Fantasy ten".
+  - The medical IV is spelled: "an IV drip" is "an I V drip", and so are "IV fluids" and "IV access
+    obtained".
+  - Other numerals from 2 to 49 are read as their number ("Diablo IV" is "Diablo four", "Final Fantasy VII"
+    "Final Fantasy seven"), and the voice never says "roman".
+  - A letter that is not clearly a numeral stays a letter: "Mega Man X", "Malcolm X", "Vitamin D", and the
+    word I in "I told Charles I was leaving". A single C, D, L or M is never a numeral.
+
+  To turn this rule off, add `"roman_numerals": false` to `%LOCALAPPDATA%\Piper TTS\lexicon.json` (with a
+  comma between it and the next entry), with the settings window closed. The window has no control for it
+  and keeps the value it finds when it saves. If the file is not there yet, create it with only
+  `{ "roman_numerals": false }` in it: every other rule keeps its default. To turn the rule on again, change
+  `false` to `true` or delete that entry. The change applies from the next thing a program says. Even with
+  the rule off, numerals from 2 to 49 are read as their number and "roman" is never said, because that part
+  is in the voice's pronunciation dictionary.
 - **Shorten runs of symbols to three characters** (on at first; all voices): a run of more than three
   characters that are neither letters, digits nor spaces is spoken as its first three, so
   `Wow!!!!!!!! Really????????` becomes "Wow!!! Really???" and a line of `--------` or a row of emoji does
@@ -357,6 +401,12 @@ command prompt as `Debug` is above.
 or leaves out a long word.** These are the rules on the Speech text tab of Piper TTS Voice Settings;
 change or switch them off there.
 
+**A Roman numeral, or a letter that looks like one, is read wrongly.** "Henry the eighth", "chapter four" and
+"an I V drip" come from the Roman numeral rule (see Speech text tab), which has no box: it is turned off in
+`lexicon.json`, as described there. Some cases are known to go wrong; see Limitations. A replacement on the
+Speech text tab fixes a single phrase, since replacements are applied first: for example instead of `John V`
+say `John the fifth`.
+
 **The settings window is dark (or light) when you expected the other.** It follows the Windows app mode
 (Settings → Personalization → Colors → "Choose your default app mode"), and a High Contrast theme always
 wins. To force one look, start it from a command prompt with `--theme light` or `--theme dark`:
@@ -383,7 +433,15 @@ restore the file and allow it, and report the false alarm to the antivirus maker
 - Response time was measured on one 16-core computer only; smaller processors were imitated by confining
   the voice to 2 and 4 of its cores. Nothing was measured on a computer without a second thread per core,
   on one with performance and efficiency cores, or with a high-quality voice.
-- The number rules work for English voices only.
+- The number rules work for English voices only, and so does the Roman numeral rule. Other languages' voices
+  may still say their own word for "roman" before a numeral.
+- Roman numerals that are read wrongly: a generation after a family name ("John Smith III" is "John Smith
+  three", not "the third"); a numeral before its noun ("the IV Corps" is "the four Corps"); years
+  ("MCMXCIX" is spelled); a single I after a title ("Final Fantasy I"); a capitalized heading word before the
+  word I ("Act I think is best" becomes "Act one think");
+  "the IV" meaning the fourth part ("the IV stands for four" spells it); a ruler with a single letter the
+  voice does not know ("Olav V" is known, "John V" stays a letter); a single-letter ruler at the end of a
+  sentence ("Henry V. The king" keeps the letter); "Chapter L" (a single L, C, D or M is never a numeral).
 - 64-bit Windows 10 or 11 only, and the programs are not code-signed (see Install).
 
 ## Build from source
@@ -405,13 +463,21 @@ From the repository root, in this order (the elevated steps need a command promp
    SHA-256.
 2. `python build.py libpiper`: first applies `patches\libpiper` to piper1-gpl v1.8.0 (session and run options and a
    call that cancels a running synthesis), then builds libpiper from it and ONNX Runtime 1.22.0 into
-   `third_party\libpiper`. It also clones eSpeak NG, so it needs the network. `--from <dir>` copies an
-   existing libpiper install tree instead; it must be a patched build's (one whose `piper.h` has
-   `piper_synthesize_cancel`).
+   `third_party\libpiper`. It also clones eSpeak NG, so it needs the network. Then it compiles eSpeak NG's
+   English dictionary again with `patches\espeak-ng` applied (the dictionary no longer says "roman" before a
+   Roman numeral), with the build's own `espeak-ng.exe`: first the unpatched sources, which must give
+   upstream's `en_dict` byte for byte, then the patched ones. `--from <dir>` copies an existing libpiper
+   install tree instead; it must be a patched build's (one whose `piper.h` has `piper_synthesize_cancel`),
+   with the patched dictionary and the record beside it that this step writes. `build` refuses a
+   `third_party\libpiper` whose dictionary was not made this way.
 3. `python build.py build`: `build\x64` and `build\x86` with Ninja and MSVC.
-4. `python build.py test`: unit tests (x64 and x86), the host test, the libpiper test (the patched API on the
-   included voice: thread counts, a cancel from a second thread, reuse after a cancel) and the settings
-   window's self-test, in the dark and the light theme.
+4. `python build.py test`: first `tools/gen_roman_lists.py --check` (the Roman numeral word lists compiled
+   into the engine, `src/common/roman_lists.inc`, must match `data/roman/lists.json`; without `--check` the
+   tool writes the file again), then unit tests (x64 and x86), the host test, the libpiper test (the patched
+   API on the included voice: thread counts, a cancel from a second thread, reuse after a cancel; and the
+   patched dictionary: "Diablo IV", "World War II" and "Civilization VI" give the phonemes of the same words
+   with digits, and the phonemes of "roman" are missing from a phrase full of numerals)
+   and the settings window's self-test, in the dark and the light theme.
    `python build.py bench` (not part of `test` or `all`): the synthesis benchmark, written to
    `build\bench\bench-<stamp>.csv`. It has six parts: 1 thread counts, 2 session options one at a time, 3 small
    CPUs (the process confined to 2 and 4 cores), 4 priority under load, 5 the memory arena and its shrinkage, 6
@@ -446,9 +512,10 @@ Repository layout:
 | `src/host/` | `PiperSapiHost.exe`, the synthesis host (libpiper and ONNX Runtime behind a named pipe) |
 | `src/settings/` | `PiperVoiceSettings.exe`, the settings window and the voice downloader |
 | `tests/` | unit tests (doctest), the host test, the libpiper test (`libpiper_test/`), the benchmark (`bench/`), the SAPI smoke test, test data |
-| `patches/` | `libpiper/`: the patch `build.py libpiper` applies to piper1-gpl v1.8.0 (session options and the cancel call) |
+| `patches/` | `libpiper/`: the patch `build.py libpiper` applies to piper1-gpl v1.8.0 (session options and the cancel call); `espeak-ng/`: the patch it applies to eSpeak NG's English dictionary sources before it compiles the dictionary (no "roman", no spelled "VI") |
+| `data/` | `bias/`: the Normalization bias dictionaries, installed as they are; `roman/lists.json`: the Roman numeral rule's word lists, compiled into the engine by `tools/gen_roman_lists.py` |
 | `installer/` | Inno Setup script, the installer's information page, the icon |
-| `tools/` | the installer test, the icon generator, the bias checker, the host log analyser (`analyze_host_log.py`), `nvda_switch.ps1` (restarts NVDA off Piper TTS for a release, and back); `fetch` unpacks Inno Setup here |
+| `tools/` | the installer test, the icon generator, the bias checker, the host log analyser (`analyze_host_log.py`), `gen_roman_lists.py` (writes `src/common/roman_lists.inc` from `data/roman/lists.json`; `--check` compares), `nvda_switch.ps1` (restarts NVDA off Piper TTS for a release, and back); `fetch` unpacks Inno Setup here |
 | `LICENSES/` | licence texts installed with the product |
 | `vendor/` | single-header libraries: doctest and nlohmann/json (versions and hashes in `vendor/README.md`) |
 | `voices/` | the included voice's config and model card (the model itself is downloaded, see above) |
@@ -468,7 +535,8 @@ It is built on:
 
 - **Piper** (libpiper from OHF-Voice/piper1-gpl, v1.8.0, built with this project's small patch in
   `patches/libpiper`), GPL v3: https://github.com/OHF-Voice/piper1-gpl
-- **eSpeak NG** (pronunciation; built into libpiper), GPL v3: https://github.com/espeak-ng/espeak-ng
+- **eSpeak NG** (pronunciation; built into libpiper; its English dictionary compiled with this project's
+  small patch in `patches/espeak-ng`), GPL v3: https://github.com/espeak-ng/espeak-ng
 - **ONNX Runtime** by Microsoft, MIT licence: https://github.com/microsoft/onnxruntime
 - **nlohmann/json**, MIT licence: https://github.com/nlohmann/json
 - **doctest** (tests only, not installed), MIT licence: https://github.com/doctest/doctest
