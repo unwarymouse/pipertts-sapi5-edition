@@ -471,8 +471,9 @@ Between the sentence splitter and the host, the engine rewrites what each piece 
 touching the original text that events refer to (word and sentence events keep their original-text
 offsets; the spoken text may be longer or shorter). Order: web links → symbol runs (1.1) → repeated
 letters (1.2) → lexicon replacements → normalization bias (1.3: terms, units, patterns) → swear filter →
-long words (1.2) → numbers. Rules live in a per-user JSON file, `%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by
-the settings window and re-read by the engine when its modification time changes:
+long words (1.2) → Roman numerals (1.6, §3.4c) → numbers. Rules live in a per-user JSON file,
+`%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by the settings window and re-read by the engine when its
+modification time changes:
 
 ```json
 { "version": 1,
@@ -792,6 +793,75 @@ with a Python tool and an engine that writes chunks as they arrive, while word e
 piece today; a candidate for a later release once upstream has released it. Moving the pin from v1.8.0 to an
 unreleased upstream commit. A second worker or a second synthesizer (espeak-ng allows one synthesizer in a
 process). Trimming leading silence in the engine (NVDA has trimmed it itself since 2025.1).
+
+### 3.4c Roman numerals (1.6, user report 2026-11-13)
+
+**The report.** "Diablo IV" was read "diablo roman four"; it should be "Diablo four". The user then asked for the
+other cases the assessment had listed as well: single letters after a title ("Grand Theft Auto V"), numerals
+above 49 ("Super Bowl LVIII"), rulers ("Henry VIII") and the intravenous "IV".
+
+**Cause.** eSpeak NG's English translator tries every word that is not in its dictionary, is written all in upper
+or all in lower case and has two or more letters as a Roman numeral of value 2 to 49 (`numbers.c`,
+`TranslateRoman`; `min_roman` 2, `max_roman` 49), and speaks the dictionary word `_roman` ("roman") before the
+number. Its `en_list` also lists `VI` as an abbreviation, so "Civilization VI" is spelled. The speech text rules of
+3.4a knew no Roman numerals; a few bias terms did it by hand ("Basel II", "stage iv").
+
+**Layer 1, the dictionary: the word "roman" is never spoken.** The English dictionary that ships
+(`espeak-ng-data/en_dict`) is compiled from eSpeak NG's `dictsource` at the commit libpiper pins, with
+`patches/espeak-ng/*.patch` applied. The patch deletes two lines of `en_list`: `_roman` and `VI $abbrev`. Every
+numeral eSpeak NG recognizes is then read as the bare number: "Diablo IV" has the phonemes of "Diablo 4", "World
+War II" those of "World War 2", "Civilization VI" those of "Civilization 6", "(ii)" is "two". No other data file
+changes and the library is not rebuilt for it: the dictionary is a data file, and compiling the unpatched sources
+with the build's own `espeak-ng.exe` gives upstream's `en_dict` byte for byte (checked 2026-11-13), so the shipped
+file differs from upstream's by exactly the patch. `max_roman` stays 49: above it lower-case words such as "mix",
+"mm", "cm" and "di" would turn into numbers. `python build.py libpiper` applies the patch and compiles the
+dictionary; `build` refuses an install tree whose dictionary was not made that way.
+
+**Layer 2, the rule `rewrite_roman_numerals`** (text_rules; English voices only, like the number rule; it runs
+after the long-word rule and before the number rule; `TextRules::roman_numerals`, on by default, `"roman_numerals"`
+in `lexicon.json`). There is no control for it in the settings window: the Speech text tab has no room left at
+175 % scaling (Known gaps), and the switch only serves until a misreading is fixed in a release; the window keeps
+the value it finds in the file. The rule looks at a numeral written in CAPITAL letters in strict modern form (the
+letters I, V, X, L, C, D, M; value 1 to 3999; "IIII", "VX" and "IC" are no numerals) that stands as a whole word
+(a possessive `'s` may follow it), at the words directly before it in the same piece (single spaces between them
+and nothing else) and, for "IV", at the word after it. A single C, D, L or M is never a numeral. The first of
+these that applies:
+
+1. **Heading words.** The words before the numeral end in a heading word or phrase (compared without case:
+   chapter, part, world war, super bowl, ...): the numeral becomes its number in digits. "Chapter IV" → "Chapter
+   4", "World War I" → "World War 1", "Super Bowl LVIII" → "Super Bowl 58", "Title IX" → "Title 9". A single I only
+   when the heading word begins with a capital letter ("Part I", but not "in part I agree").
+2. **Rulers.** The word or words before the numeral are a regnal name (henry, louis, john paul, ...): the numeral
+   becomes "the" and its ordinal in words, for values 2 to 99. "Henry VIII" → "Henry the eighth", "Louis XIV's
+   court" → "Louis the fourteenth's court", "Pius X" → "Pius the tenth". A single I only when a royal title (king,
+   queen, pope, ...) stands right before the name or a possessive follows the numeral ("Queen Elizabeth I",
+   "Charles I's"): "I told Charles I was leaving" has the pronoun.
+3. **Intravenous.** "IV" (and "iv") becomes "I V" when the word before it is one of a short list (an, the, her,
+   via, ...), or the word after it is a clearly medical noun (drip, fluids, ...), or the word after it is a
+   generic one (line, bag, ...) and the word before it does not begin with a capital letter ("an IV line", but
+   "the Diablo IV line of products" stays a number).
+4. **Titles.** A single V or X after one of the listed titles (compared without case; each title says which of
+   the two it takes): its number in digits. "Grand Theft Auto V" → "Grand Theft Auto 5", "final fantasy X" →
+   "final fantasy 10".
+
+Anything else stays as written: layer 1 reads it ("Diablo IV", "Final Fantasy VII", "(iii)"), or it is a letter
+("Mega Man X", "Malcolm X", "Vitamin D", "Susan V", and the pronoun). The digits are read by the number rule, or
+by eSpeak NG when that rule is off, so a Roman numeral sounds like the same number written in digits. Ordinals
+are written in words because eSpeak NG reads "8th" but not "8th's".
+
+**The lists** (heading words, titles with their letters, regnal names, royal titles, the words around "IV") are
+compiled into the engine, as the swear words are, from `docs/research/roman/lists.json`; the note beside it has
+the sources, what was kept out and why, and the sentences the unit tests use.
+
+**Not in 1.6.** Ordinals for generations ("John Smith III" is "three"); numerals before their noun ("the IV
+Corps"); Roman years ("MCMXCIX" is spelled); a single I after a title ("Final Fantasy I"); lower-case numerals
+beyond what layer 1 reads; other languages, whose eSpeak NG dictionaries keep their own word for "roman".
+
+**Tests.** Unit tests for every rule and every trap (the pronoun, letters, titles in lower case, possessives,
+punctuation after the numeral, the order of the rules, the switch off, a voice that is not English) and the
+research note's sentences as a table. The libpiper test compares phonemes: "Diablo IV" with "Diablo 4", "World
+War II" with "World War 2", "Civilization VI" with "Civilization 6", and finds the phonemes of the word "roman"
+in none of them.
 
 ### 3.5 Registry layout written by the installer
 
