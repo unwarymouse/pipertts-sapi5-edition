@@ -76,6 +76,14 @@ TEST_CASE("roman numerals: heading words become digits") {
         {L"<Chapter IV>", L"<Chapter 4>"},
         {L"[Chapter IV]", L"[Chapter 4]"},
         {L"Chapter IV begins", L"Chapter 4 begins"},     // a no-break space after the numeral
+        {L"Column  Chapter IV", L"Column  Chapter 4"},             // a phrase may begin after two spaces
+        // The pronoun guard only after a one-word heading (1.6c): after a heading phrase of two or more words a
+        // single I is the numeral whatever follows.
+        {L"World War I took four years.", L"World War 1 took four years."},
+        {L"World War I saw the first tanks.", L"World War 1 saw the first tanks."},
+        {L"Super Bowl I made history.", L"Super Bowl 1 made history."},
+        {L"WORLD WAR I NEVER ENDED", L"WORLD WAR 1 NEVER ENDED"},
+        {L"In this Episode I sing.", L"In this Episode 1 sing."},  // an accepted miss: a verb the list does not hold
     };
     check_table(cases);
 }
@@ -119,16 +127,21 @@ TEST_CASE("roman numerals: what is no heading numeral") {
         {L"Chapter  IV", nullptr},
         {L"Chapter   IV", nullptr},
         {L"Title  I Am Legend", nullptr},                          // NVDA's two spaces between a header and a cell
-        {L"Column  Chapter IV", L"Column  Chapter 4"},             // a phrase may begin after them
         {L"World  War II", nullptr},
-        {L"Chapter  IV", nullptr},
+        // A space plus a no-break space: two gaps, as two spaces are. Pins that the no-break space counts in the
+        // "exactly one gap" test too, not only as a gap of its own.
+        {L"Chapter \u00A0IV", nullptr},
         {L"Chapter\nIV", nullptr},
         {L"Chapter\r\nIV", nullptr},
-        {L"The Best Book I Read This Year", nullptr},              // the pronoun: a listed word after a single I
+        // The pronoun: a listed word after a single I, after a heading phrase of one word (1.6c).
+        {L"The Best Book I Read This Year", nullptr},
         {L"In this Part I argue that the rule is wrong.", nullptr},
+        {L"In this Chapter I show how it works.", nullptr},        // a base-form verb (the list, 1.6c)
         {L"Book I ordered arrived today.", nullptr},
         {L"Act I think is best.", nullptr},
         {L"THE LEVEL I NEVER BEAT", nullptr},                      // the word after is compared in lower case
+        {L"Episode I made me cry.", nullptr},                      // an accepted miss: the numeral is meant here
+        {L"Part I also covers the basics.", nullptr},              // the same accepted miss
         {L"Section M", nullptr},
         {L"Chapter IIII", nullptr},                                // not strict modern form
         {L"Chapter VX", nullptr},
@@ -170,6 +183,15 @@ TEST_CASE("roman numerals: rulers become \"the\" and an ordinal") {
         {L"King Charles I was beheaded.", L"King Charles the first was beheaded."},           // R71
         {L"Charles I's head fell.", L"Charles the first's head fell."},                       // R72
         {L"Pope Francis I spoke.", L"Pope Francis the first spoke."},                         // R73 with another verb
+        // No pronoun guard for a ruler (1.6c): a royal title before the name, or a possessive after the numeral,
+        // makes a single I the ordinal whatever follows.
+        {L"Pope Francis I met them.", L"Pope Francis the first met them."},                   // R73
+        {L"Queen Elizabeth I never married.", L"Queen Elizabeth the first never married."},
+        {L"Pope Leo I met Attila.", L"Pope Leo the first met Attila."},
+        {L"King Charles I made peace.", L"King Charles the first made peace."},
+        {L"King Charles I think was the best.", L"King Charles the first think was the best."},
+        {L"Queen Mary I never met.", L"Queen Mary the first never met."},
+        {L"Charles I's took", L"Charles the first's took"},
         {L"Hans-Adam II rules Liechtenstein.", L"Hans-Adam the second rules Liechtenstein."},   // a name with a hyphen
         {L"Prince Hans-Adam II", L"Prince Hans-Adam the second"},
         {L"King Hans-Adam V", L"King Hans-Adam the fifth"},        // the royal title before the hyphenated name
@@ -241,9 +263,7 @@ TEST_CASE("roman numerals: what is no ruler numeral") {
         {L"Rambo II.", nullptr},                                   // R77
         {L"Louis I think will win.", nullptr},                     // R78
         {L"Mary I never knew.", nullptr},                          // R79
-        {L"Pope Francis I met them.", nullptr},                    // R73: "met" follows the pronoun (1.6b)
-        {L"King Charles I think was the best.", nullptr},          // the pronoun after a royal title
-        {L"Queen Mary I never met.", nullptr},
+        {L"Louis I met them.", nullptr},                           // no title, no possessive: no ordinal at all
         {L"King Henry V D", nullptr},                              // a spelled word after
         {L"King  Mary V", nullptr},                                // two spaces: no royal title before the name
         {L"Prince Hans-Adam V", nullptr},                          // "prince" is no royal title
@@ -565,7 +585,8 @@ TEST_CASE("roman numerals: emphasis marks around words and numerals are looked t
         {L"Chapter*IV", nullptr},                                  // the mark is a boundary, but no space: no word before
         {L"MIX_LEVEL", nullptr},
         {L"**Level I** D", nullptr},                               // a spelled letter after the marks still counts
-        {L"*King Charles I* think", nullptr},                      // as does the pronoun's word after
+        {L"*Book I* read", nullptr},                               // as does the pronoun's word after
+        {L"*King Charles I* think", L"*King Charles the first* think"},   // no pronoun guard for a ruler (1.6c)
     };
     check_table(cases);
 }

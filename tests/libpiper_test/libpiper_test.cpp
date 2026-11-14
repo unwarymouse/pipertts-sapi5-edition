@@ -307,17 +307,21 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(same("Diablo IV.", "Diablo 4."), "\"Diablo IV.\" has the phonemes of \"Diablo 4.\"");
     CHECK(same("World War II.", "World War 2."), "\"World War II.\" has the phonemes of \"World War 2.\"");
     // eSpeak NG says a spelled abbreviation as one word ("viʲaɪ", not "viʲ aɪ"), so the two are compared without the
-    // word gaps and stress marks; the second check keeps the comparison from passing on a numeral.
-    const auto same_sounds = [&](const char* a, const char* b) {
+    // word gaps and stress marks; the second check keeps the comparison from passing on a numeral. The two phoneme
+    // lines are printed only when the check fails (`expected` is what the check wants), so a green log shows no
+    // pair that reads like a mismatch.
+    const auto same_sounds = [&](const char* a, const char* b, bool expected) {
         std::u32string ra = reduced(phonemes_of(synth, a)), rb = reduced(phonemes_of(synth, b));
         std::erase(ra, U' ');
         std::erase(rb, U' ');
-        if (ra != rb) std::printf("  \"%s\": %s\n  \"%s\": %s\n", a, utf8(ra).c_str(), b, utf8(rb).c_str());
-        return !ra.empty() && ra == rb;
+        const bool same_result = !ra.empty() && ra == rb;
+        if (same_result != expected)
+            std::printf("  \"%s\": %s\n  \"%s\": %s\n", a, utf8(ra).c_str(), b, utf8(rb).c_str());
+        return same_result;
     };
-    CHECK(same_sounds("blind and VI users.", "blind and V I users."),
+    CHECK(same_sounds("blind and VI users.", "blind and V I users.", true),
           "\"blind and VI users.\" has the sounds of \"blind and V I users.\" (VI is spelled)");
-    CHECK(!same_sounds("blind and VI users.", "blind and 6 users."),
+    CHECK(!same_sounds("blind and VI users.", "blind and 6 users.", false),
           "\"blind and VI users.\" does not have the sounds of \"blind and 6 users.\"");
     // A synthesis that failed gives no phonemes, which would hold no "roman" either: the result must not be empty.
     const std::u32string numerals = reduced_of("Rocky III, Chapter IV and Part II.");

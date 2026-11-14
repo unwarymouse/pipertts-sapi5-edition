@@ -24,18 +24,19 @@ namespace piper_sapi {
 // to the words before it is read by its last part, except as a regnal name ("Hans-Adam"). A listed phrase matches
 // when the last words, lower case, are it; U+2019 counts as an apostrophe. Every context is read from the text as it
 // came in. A single I, V or X stays when the word before it is a single capital letter, or the word after it is one
-// other than A and I ("Category I D", "Scene X Y": spelled words), and a single I stays when the word after it is in
-// after_pronoun_i ("The Best Book I Read This Year", "King Charles I think"). Then the first part that applies wins:
+// other than A and I ("Category I D", "Scene X Y": spelled words). Then the first part that applies wins:
 //  1. heading: the words before end in a heading word or phrase, and the value is at most 89 (no C, D or M: "Psalm
 //     CXIX" stays): the number in digits ("Super Bowl LVIII" -> "Super Bowl 58"); a single I, V or X only when the
-//     phrase starts with a capital letter in the text ("Part I", "Volume V"; not "in part I agree", "volume V").
+//     phrase starts with a capital letter in the text ("Part I", "Volume V"; not "in part I agree", "volume V"); a
+//     single I not after a phrase of one word when the word after it is in after_pronoun_i, the pronoun ("The Best
+//     Book I Read This Year"; but "World War I took", after two words, is the numeral).
 //  2. ruler: the words before end in a regnal name (one or two words, the longest) whose first letter in the text is
 //     a capital ("innocent IV" stays), maybe followed by "the": "the " (unless "the" is there) and the ordinal in
 //     words for 2 to 99 ("Henry VIII" -> "Henry the eighth"). A single V or X only when regnal_single_letter lists
 //     that letter for the name ("Henry V"; "Michael X" stays), a royal title stands before the name ("Queen Mary V")
-//     or a possessive follows ("Michael X's"); a single I only by the title or the possessive ("Queen Elizabeth I",
-//     "Charles I's"); a single V or X followed by a full stop, whitespace and a capital letter is an initial and stays
-//     in every case ("James V. Forrestal").
+//     or a possessive follows ("Michael X's"); a single I only by the title or the possessive, whatever word
+//     follows ("Queen Elizabeth I never married", "Charles I's"); a single V or X followed by a full stop,
+//     whitespace and a capital letter is an initial and stays in every case ("James V. Forrestal").
 //  3. intravenous: never when the word before is in iv_not_before ("Class IV medications"); otherwise the token "IV"
 //     or "iv" becomes "I V" when (a) the word before is in iv_before and the word after,
 //     if there is one, is not in iv_not_after and does not begin with a capital letter ("the IV Corps", "the IV

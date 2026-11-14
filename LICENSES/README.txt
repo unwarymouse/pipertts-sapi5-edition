@@ -26,7 +26,7 @@ the exact sources of the components below:
   212928b394a96e8fd2096616bfd54e17845c48f6 (2025-03-22), https://github.com/espeak-ng/espeak-ng; its program
   and library are not changed, but its English dictionary (espeak-ng-data/en_dict) is compiled from eSpeak
   NG's dictionary sources (dictsource/en_*) at that commit with the changes in patches/espeak-ng of this
-  source applied (the dictionary no longer says "roman" before a Roman numeral and no longer spells "VI",
+  source applied (the dictionary no longer says "roman" before a Roman numeral,
   November 2026), which build.py applies before it compiles the dictionary with eSpeak NG's own program
 - ONNX Runtime 1.22.0 (onnxruntime.dll, onnxruntime_providers_shared.dll), the official Windows x64 release:
   https://github.com/microsoft/onnxruntime/releases/tag/v1.22.0

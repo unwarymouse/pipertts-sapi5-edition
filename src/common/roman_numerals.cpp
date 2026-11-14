@@ -300,21 +300,28 @@ std::wstring rewrite_token(std::wstring_view t, const Token& tok) {
     const int value = roman_value(s);
     if (value == 0) return {};
     const bool single = s.size() == 1;   // I, V or X
+    // The pronoun: a single I followed by a word that usually follows "I" ("The Best Book I Read This Year"). Only
+    // after a heading phrase of one word (part 1): a phrase of two or more ("World War I took") or a ruler with a
+    // royal title or a possessive ("Queen Elizabeth I never married") makes the numeral near certain, and the list
+    // holds words that follow a numeral as often as the pronoun.
+    bool pronoun = false;
     if (single) {
         // A spelled word, not a numeral: a single capital letter before it, or one after it other than A and I
         // (a user's replacement may have spelled "ID" as "I D"; "Part I A New Hope" goes on to the parts below).
+        // The half for the letter before only guards future list entries: no listed heading, title or regnal phrase
+        // ends in a one-letter word today, so no row can fail without it.
         const Word after = word_after(t, tok.after);
         if (n > 0 && is_spelled_letter(words[0])) return {};
         if (is_spelled_letter(after) && after.first != L'A' && after.first != L'I') return {};
-        // The pronoun: a single I followed by a word that usually follows "I" ("The Best Book I Read This Year",
-        // "King Charles I think"). Only the heading and ruler parts take a single I, so it is checked once, here.
-        if (s == L"I" && !tok.possessive && listed(kAfterPronounI, after.lower)) return {};
+        pronoun = s == L"I" && !tok.possessive && listed(kAfterPronounI, after.lower);
     }
 
     // 1. heading words: values up to 89 (no C, D or M: "Psalm CXIX", "Book CD" stay), a single letter only after a
-    // phrase whose first letter in the text is a capital ("Volume V"; "volume V and temperature T" stays).
+    // phrase whose first letter in the text is a capital ("Volume V"; "volume V and temperature T" stays), and no
+    // pronoun after a phrase of one word.
     if (const size_t k = longest_match(kHeadingWords, kHeadingWordsMaxWords, words, n, 0); k > 0) {
-        if (value <= 89 && (!single || is_capital(words[k - 1].first))) return std::to_wstring(value);
+        if (value <= 89 && (!single || is_capital(words[k - 1].first)) && !(pronoun && k == 1))
+            return std::to_wstring(value);
     }
     // 2. rulers: the name may be one word written with a hyphen ("Hans-Adam"), the compound of the nearest word.
     const size_t the = n > 0 && words[0].readable && words[0].compound.empty() && words[0].lower == L"the" ? 1 : 0;
