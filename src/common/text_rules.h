@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,6 +25,7 @@ struct TextRules {
     LinkMode links = LinkMode::Site;
     bool numbers = true;
     bool roman_numerals = true;                 // rewrite_roman_numerals (1.6); no control in the settings window
+    bool symbol_repeats = true;                 // collapse_symbol_repeats (1.6)
     bool symbols = true;                        // trim_symbol_runs (1.1)
     bool repeated_letters = true;               // trim_letter_runs (1.2)
     bool long_words = true;                     // skip_long_words (1.2)
@@ -35,6 +37,10 @@ struct TextRules {
 // What a piece cut hard from the same text continues (spoken_texts passes it from piece to piece). Each shortening rule
 // reads its own part when the text starts and leaves there what the text ends in; the other parts it leaves alone.
 struct RunState {
+    // The symbol character of the repeat the text goes on with / ends in (collapse_symbol_repeats): its UTF-16 units,
+    // the rest zero; all zero = none. A fixed array, so the state stays a plain value that copies without allocating;
+    // a character longer than this (a symbol with many marks: no emoji sequence in use comes near) is not carried.
+    std::array<wchar_t, 16> symbol{};
     size_t symbols = 0;     // length of the symbol run the text goes on with / ends in
     char32_t letter = 0;    // the letter (case-folded) of the letter run the text goes on with / ends in, 0 = none
     size_t letters = 0;     // its length
@@ -103,6 +109,16 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_sit
 // run the text goes on with (0: none; a piece cut hard from the same run, spoken_texts) and comes back as the length of
 // the run the text ends in (0 when it ends in a letter, digit, whitespace or such a sign).
 std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3, RunState* run = nullptr);
+// Spec 3.4d symbol repeats (1.6): a run of two or more of the same symbol character becomes one, the first as written:
+// "**bold**" -> "*bold*", "a == b" -> "a = b", "### Title" -> "# Title". Characters, symbols and a sign glued to a
+// number (which is no symbol and ends a run: "$$5" stays, "$$$5" -> "$$5") are trim_symbol_runs'; two characters are
+// the same when all their code units are, so an emoji sequence is compared whole. Never collapsed: the marks that
+// shape a sentence, . , ; : ! ? - ' " ( ) [ ] { } and U+2026 U+2013 U+2014 U+2018 U+2019 U+201C U+201D U+00AB U+00BB
+// (by a character's first code point), and a run of '+' whose first '+' directly follows a letter or digit ("C++",
+// "i++"; "++i" and "a ++ b" collapse). `run`, when given: its `symbol` is the character the text goes on with (all
+// zero: none) and comes back as the one the text ends in (none when it ends in anything else, in a '+' run said whole,
+// or in a character longer than the field). One pass, linear in the length of the text.
+std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run = nullptr);
 // Spec 3.4a repeated letters: a run of more than `keep` of the same letter keeps its first `keep` characters as written
 // and loses the rest: "wwww" -> "www", "soooooo" -> "sooo", "AAAAAaaaa" -> "AAA". Characters are those of
 // trim_symbol_runs (a letter with its marks is one; each goes or stays whole), and a letter is what that rule calls a
@@ -137,16 +153,17 @@ std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run
 std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules);  // longest `from` first, case-insensitive
 // The same pass with every (non-empty) word as a whole-word rule whose replacement is `replacement`.
 std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement);  // whole word, case-insensitive
-// links -> symbols -> repeated letters -> replacements -> Roman numerals -> bias -> censor -> long words -> numbers (each
-// shortening rule only when its flag is on: rules.symbols, rules.repeated_letters, rules.long_words with
+// links -> symbol repeats -> symbols -> repeated letters -> replacements -> Roman numerals -> bias -> censor -> long words
+// -> numbers (each shortening rule only when its flag is on: rules.symbol_repeats (every voice), rules.symbols,
+// rules.repeated_letters, rules.long_words with
 // rules.long_word_limit; Roman numerals, rewrite_roman_numerals (roman_numerals.h, 1.6), only when english_voice &&
 // rules.roman_numerals, before the bias, which spells acronyms as single capital letters ("ID" -> "I D") that the
 // rule must never read as numerals, and the number rule reads the digits it writes; the bias, apply_bias,
 // only when english_voice and `bias` is given and not empty: the caller loads the dictionary that rules.bias names,
 // whose words are English; censor only when rules.censor_enabled; numbers only when english_voice && rules.numbers).
-// The shortening rules keep 3.
+// The symbol-run and letter rules keep 3.
 // The censor uses default_censor_words() when rules.censor_words is empty, and "bleep" when rules.censor_replacement is.
-// `run` goes to the three shortening rules, each of which reads and leaves its own part; a rule that is off leaves its
+// `run` goes to the four shortening rules, each of which reads and leaves its own part; a rule that is off leaves its
 // part at 0 (none).
 std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run = nullptr,
                               const BiasDictionary* bias = nullptr);

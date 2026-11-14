@@ -1083,6 +1083,84 @@ void check_symbols_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog
                                 alt + L"), shows \"symbols\": false from the lexicon file, a click enables Apply, Apply writes true" + failed);
 }
 
+// The Speech text page's repeated-symbol box (spec 3.4d, 1.6), in windows opened on no stored settings (as
+// check_symbols_box). On a lexicon file that says "symbol_repeats": false: the box lies inside the page on the
+// symbol-run box's row and to its right, both labels on one line; it is named for screen readers, its access key is
+// Alt+P and no other control of the page or of the window around the tabs has it; Tab goes from the symbol-run box to it
+// and on to the letter box; it shows unticked with Apply disabled; Space toggles it (a key press as the button takes
+// it), which enables Apply, and Apply writes "symbol_repeats": true. A window on a 1.5 file, without the key, shows it
+// ticked with Apply disabled.
+std::string read_bytes(const std::wstring& path);
+void check_symbol_repeats_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
+    delete_user_settings(ctx.settings_key.c_str());
+    TextRules off;
+    off.symbol_repeats = false;
+    std::string error;
+    const bool saved = save_lexicon(ctx.lexicon_path, off, error);
+    DialogContext window_ctx = ctx;
+    window_ctx.check_voice = false;
+    const auto open = [&] {
+        return CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&window_ctx));
+    };
+    const auto page_of = [](HWND dialog) {
+        const auto* d = dialog ? reinterpret_cast<const MainDialog*>(GetWindowLongPtrW(dialog, DWLP_USER)) : nullptr;
+        return d ? d->text.hwnd() : nullptr;
+    };
+    HWND dlg = open();
+    HWND page = page_of(dlg);
+    const HWND box = page ? GetDlgItem(page, IDC_SYMBOL_REPEATS) : nullptr;
+    const HWND symbols = page ? GetDlgItem(page, IDC_SYMBOLS) : nullptr;
+    if (!saved || !box || !symbols) {
+        t.check(false, L"the repeated-symbol box: a window on a lexicon file with \"symbol_repeats\": false shows it (" + to_utf16(error) + L")");
+        if (dlg) DestroyWindow(dlg);
+        return;
+    }
+    RECT area{};
+    GetClientRect(page, &area);
+    const RECT rect = rect_in(page, box), left = rect_in(page, symbols);
+    const bool inside = rect.left >= area.left && rect.top >= area.top && rect.right <= area.right && rect.bottom <= area.bottom;
+    const bool row = rect.top == left.top && rect.bottom == left.bottom && rect.left >= left.right;
+    constexpr int kCheckLead = 13 + 4;   // a check box's box and the gap before its text (draw_check_box)
+    const int rooms[] = {room_left(symbols, kCheckLead), room_left(box, kCheckLead)};
+    const bool fit = rooms[0] >= 0 && rooms[1] >= 0;
+    const std::wstring name = msaa_name(box, CHILDID_SELF);
+    const wchar_t key = access_key(box);
+    const bool own_key = key == L'P' && controls_with_key(dlg, page, key) == 1;
+    const bool tab = GetNextDlgTabItem(page, symbols, FALSE) == box && GetNextDlgTabItem(page, box, FALSE) == GetDlgItem(page, IDC_LETTERS);
+    const HWND apply = GetDlgItem(dlg, IDC_APPLY);
+    const bool shows_off = IsDlgButtonChecked(page, IDC_SYMBOL_REPEATS) == BST_UNCHECKED && !IsWindowEnabled(apply);
+    SendMessageW(box, WM_KEYDOWN, VK_SPACE, 0x00390001);           // Space as the button takes it: down, then up
+    SendMessageW(box, WM_KEYUP, VK_SPACE, static_cast<LPARAM>(0xC0390001));
+    const bool toggled = IsDlgButtonChecked(page, IDC_SYMBOL_REPEATS) == BST_CHECKED;
+    if (!toggled) {   // still check what a click does, so one failure does not hide the next
+        CheckDlgButton(page, IDC_SYMBOL_REPEATS, BST_CHECKED);
+        click(page, IDC_SYMBOL_REPEATS);
+    }
+    const bool enables_apply = IsWindowEnabled(apply) != FALSE;
+    click(dlg, IDC_APPLY);
+    TextRules back;
+    const bool written = load_lexicon(ctx.lexicon_path, back, error) && back.symbol_repeats &&
+                         read_bytes(ctx.lexicon_path).find("\"symbol_repeats\": true") != std::string::npos && !IsWindowEnabled(apply);
+    DestroyWindow(dlg);
+    const std::wstring alt = key ? std::wstring(1, key) : std::wstring(L"none");
+    t.check(inside && row && fit && name == L"Say a repeated symbol once (** is one asterisk)" && own_key && tab && shows_off && toggled &&
+                enables_apply && written,
+            L"the repeated-symbol box: inside the Speech text page on the symbol-run box's row, to its right, both labels on one line (" +
+                std::to_wstring(rooms[0]) + L" and " + std::to_wstring(rooms[1]) + L" px to spare), named for screen readers (" + name +
+                L"), its own access key (Alt+" + alt + L"), after the symbol-run box in the Tab order, shows \"symbol_repeats\": false "
+                L"with Apply disabled, Space ticks it and enables Apply, Apply writes true" +
+                failed_parts({{inside, L"inside"}, {row, L"row"}, {fit, L"labels fit"}, {name == L"Say a repeated symbol once (** is one asterisk)", L"name"},
+                              {own_key, L"access key"}, {tab, L"Tab order"}, {shows_off, L"shows off"}, {toggled, L"Space"},
+                              {enables_apply, L"enables Apply"}, {written, L"written"}}));
+
+    const bool old_file = write_bytes(ctx.lexicon_path, "{ \"version\": 1, \"links\": \"site\", \"numbers\": true, \"symbols\": true, \"bias\": \"common\" }\n");
+    dlg = open();
+    page = page_of(dlg);
+    const bool ticked = old_file && page && IsDlgButtonChecked(page, IDC_SYMBOL_REPEATS) == BST_CHECKED && !IsWindowEnabled(GetDlgItem(dlg, IDC_APPLY));
+    if (dlg) DestroyWindow(dlg);
+    t.check(ticked, L"the repeated-symbol box: a 1.5 lexicon file, without \"symbol_repeats\", shows it ticked; Apply disabled");
+}
+
 // The Speech text page's 1.2 rows (spec 3.4a), in windows opened on no stored settings (as check_symbols_box). On a
 // lexicon file that says "repeated_letters": false, "long_words": false, "long_word_limit": 35 both boxes show unticked
 // and the limit 35, disabled with its spin and labels. The rows lie inside the page; the two boxes and the limit are
@@ -1383,6 +1461,17 @@ int check_dark_painting(HWND dark, HWND voice_page, HWND text_page, SelfTestLog&
     const int faces = text_shot.count(spin, p.control), frames = text_shot.count(spin, p.border);
     t.check(faces > 0 && frames > 0, L"WM_PRINT of the hidden Speech text page: the long-word limit's spin button in the palette's control and border colours (" +
                                          std::to_wstring(faces) + L" and " + std::to_wstring(frames) + L" px)");
+    // The 1.6 box on the symbol-run box's row is painted as that box is: its label in the palette's text colour.
+    int lit[2] = {}, black_ink[2] = {};
+    for (const int k : {0, 1}) {
+        RECT box_label = text_shot.rect_of(GetDlgItem(text_page, k == 0 ? IDC_SYMBOLS : IDC_SYMBOL_REPEATS));
+        box_label.left += MulDiv(13 + 4, dpi, 96);
+        lit[k] = text_shot.count(box_label, p.text);
+        black_ink[k] = text_shot.count(box_label, RGB(0, 0, 0));
+    }
+    t.check(lit[0] > 0 && lit[1] > 0 && black_ink[0] == 0 && black_ink[1] == 0,
+            L"WM_PRINT of the hidden Speech text page: the repeated-symbol box's label in the palette's text colour as the symbol-run box's (" +
+                std::to_wstring(lit[1]) + L" and " + std::to_wstring(lit[0]) + L" px), none of either black");
     return caption_offset(shot, GetDlgItem(voice_page, IDC_ADV_GROUP), true);
 }
 
@@ -1643,7 +1732,8 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
             L"Ctrl+Tab shows the Speech text page (with Alt held on the keyboard meanwhile)");
     const std::vector<HWND> text_order = enabled_controls(dlg, text_page, {
         IDC_TABS, IDC_REPL_LIST, IDC_REPL_ADD, IDC_REPL_EDIT, IDC_REPL_REMOVE, IDC_CENSOR_ENABLE, IDC_CENSOR_WORD,
-        IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_BIAS, IDC_NUMBERS, IDC_SYMBOLS, IDC_LETTERS, IDC_LONG_WORDS, IDC_LONG_WORD_LIMIT,
+        IDC_CENSOR_EDITLIST, IDC_LINKS, IDC_BIAS, IDC_NUMBERS, IDC_SYMBOLS, IDC_SYMBOL_REPEATS, IDC_LETTERS, IDC_LONG_WORDS,
+        IDC_LONG_WORD_LIMIT,
         IDC_TEST_TEXT, IDC_SPEAK, IDC_STOP, IDC_DEFAULT_VOICE, IDOK, IDCANCEL, IDC_APPLY});
     const std::vector<HWND> text_cycle = tab_cycle(dlg);
     t.check(text_cycle == text_order, L"Tab visits the tab strip, the Speech text page, then the rest:" + control_ids(text_cycle));
@@ -1694,6 +1784,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     check_missing_voice(instance, ctx, t);
     check_voice_tab(instance, ctx, t);
     check_symbols_box(instance, ctx, t);
+    check_symbol_repeats_box(instance, ctx, t);
     check_filter_boxes(instance, ctx, t);
     check_bias_box(instance, ctx, t);
     check_roman_switch_kept(instance, ctx, t);

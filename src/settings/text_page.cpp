@@ -232,6 +232,7 @@ void TextPage::load(std::vector<std::wstring>& problems) {
     ComboBox_SetCurSel(item(IDC_BIAS), bias == bias_names().end() ? 1 : static_cast<int>(bias - bias_names().begin()));   // else Common
     CheckDlgButton(hwnd_, IDC_NUMBERS, rules.numbers ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd_, IDC_SYMBOLS, rules.symbols ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(hwnd_, IDC_SYMBOL_REPEATS, rules.symbol_repeats ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd_, IDC_LETTERS, rules.repeated_letters ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd_, IDC_LONG_WORDS, rules.long_words ? BST_CHECKED : BST_UNCHECKED);
     SetDlgItemInt(hwnd_, IDC_LONG_WORD_LIMIT, rules.long_word_limit, FALSE);
@@ -252,6 +253,7 @@ TextRules TextPage::read() const {
     r.numbers = IsDlgButtonChecked(hwnd_, IDC_NUMBERS) == BST_CHECKED;
     r.roman_numerals = saved_.roman_numerals;   // no control (spec 3.4c): what the file says goes back as it was
     r.symbols = IsDlgButtonChecked(hwnd_, IDC_SYMBOLS) == BST_CHECKED;
+    r.symbol_repeats = IsDlgButtonChecked(hwnd_, IDC_SYMBOL_REPEATS) == BST_CHECKED;
     r.repeated_letters = IsDlgButtonChecked(hwnd_, IDC_LETTERS) == BST_CHECKED;
     r.long_words = IsDlgButtonChecked(hwnd_, IDC_LONG_WORDS) == BST_CHECKED;
     BOOL ok = FALSE;
@@ -297,6 +299,7 @@ INT_PTR TextPage::on_command(int id, int code) {
         case IDC_CENSOR_ENABLE:
         case IDC_NUMBERS:
         case IDC_SYMBOLS:
+        case IDC_SYMBOL_REPEATS:
         case IDC_LETTERS:
             if (code == BN_CLICKED) events_.changed();
             break;

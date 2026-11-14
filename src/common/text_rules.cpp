@@ -1,10 +1,11 @@
-// Speech text rules (spec 3.4a): links, symbol runs, repeated letters, replacements, the swear filter, long words and
-// numbers, with Roman numerals (roman_numerals.cpp) and then the normalization bias (bias.cpp) between the replacements
-// and the swear filter. Each rule is described in text_rules.h; everything here is a single left-to-right scan that
-// copies the text it does not rewrite.
+// Speech text rules (spec 3.4a): links, symbol repeats (3.4d), symbol runs, repeated letters, replacements, the swear
+// filter, long words and numbers, with Roman numerals (roman_numerals.cpp) and then the normalization bias (bias.cpp)
+// between the replacements and the swear filter. Each rule is described in text_rules.h; everything here is a single
+// left-to-right scan that copies the text it does not rewrite.
 #include "text_rules.h"
 #include <windows.h>
 #include <algorithm>
+#include <array>
 #include <cwchar>
 #include <iterator>
 #include <span>
@@ -451,6 +452,16 @@ char32_t fold_case(char32_t cp) {
     return c;
 }
 
+// The marks that shape a sentence and that eSpeak NG does not name, with their typographic forms (spec 3.4d): pauses
+// and tone ("Wait...", "well--maybe", "really??"), never said once however many there are.
+constexpr std::wstring_view kSentenceMarks = L".,;:!?-'\"()[]{}\u2026\u2013\u2014\u2018\u2019\u201c\u201d\u00ab\u00bb";
+
+// A character that collapse_symbol_repeats says once when it repeats: a symbol that is no sentence mark (a sign glued
+// to a number is no symbol).
+bool says_once(const Character& c) {
+    return c.kind == CharClass::Symbol && (c.first > 0xFFFF || kSentenceMarks.find(static_cast<wchar_t>(c.first)) == std::wstring_view::npos);
+}
+
 // Where the word (a run of letters and digits, as skip_long_words counts them) that starts at t[i] ends when it holds a
 // digit; i when it holds none. The letter rule leaves such a word whole.
 size_t end_of_word_with_digit(std::wstring_view t, size_t i) {
@@ -577,6 +588,38 @@ std::wstring trim_symbol_runs(std::wstring_view text, size_t keep, RunState* run
     return out;
 }
 
+std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run) {
+    std::wstring out;
+    out.reserve(text.size());
+    const std::array<wchar_t, 16> carried = run ? run->symbol : std::array<wchar_t, 16>{};
+    // The symbol character of the run so far (one the text goes on with); empty: none.
+    std::wstring_view last(carried.data(), static_cast<size_t>(std::find(carried.begin(), carried.end(), L'\0') - carried.begin()));
+    bool whole = false;        // the run so far is a '+' run right after a letter or digit ("C++"): said whole
+    bool after_word = false;   // the character before is a letter or digit
+    for (size_t i = 0; i < text.size();) {
+        const Character c = character_at(text, i);
+        const std::wstring_view ch = text.substr(i, c.end - i);
+        if (!says_once(c)) {
+            last = {};
+            whole = false;
+            out.append(ch);
+        } else if (ch == last) {   // compares no more units than the character has: the pass stays linear
+            if (whole) out.append(ch);
+        } else {
+            last = ch;
+            whole = c.first == U'+' && after_word;
+            out.append(ch);
+        }
+        after_word = c.kind == CharClass::Letter || c.kind == CharClass::Unspaced || c.kind == CharClass::Digit;
+        i = c.end;
+    }
+    if (run) {
+        run->symbol.fill(L'\0');
+        if (!whole && last.size() <= run->symbol.size()) std::copy(last.begin(), last.end(), run->symbol.begin());
+    }
+    return out;
+}
+
 std::wstring trim_letter_runs(std::wstring_view text, size_t keep, RunState* run) {
     std::wstring out;
     out.reserve(text.size());
@@ -650,6 +693,9 @@ std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring
 std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run,
                               const BiasDictionary* bias) {
     std::wstring said = rewrite_links(text, rules.links, rules.long_words ? rules.long_word_limit : 0);
+    // Before the symbol runs, so "******" is one asterisk, not three; after the links, whose "//" are gone by then.
+    if (rules.symbol_repeats) said = collapse_symbol_repeats(said, run);
+    else if (run) run->symbol.fill(L'\0');
     if (rules.symbols) said = trim_symbol_runs(said, 3, run);
     else if (run) run->symbols = 0;
     if (rules.repeated_letters) {

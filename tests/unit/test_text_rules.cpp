@@ -289,7 +289,7 @@ TEST_CASE("a symbol run goes on in the next text: its length goes in and comes o
     run.symbols = 3;
     CHECK(apply_text_rules(L"!!!! go", rules, true, &run) == L" go");   // apply_text_rules passes it through
     CHECK(run.symbols == 0);
-    CHECK(apply_text_rules(L"go ====", rules, true, &run) == L"go ===");
+    CHECK(apply_text_rules(L"go !!!!", rules, true, &run) == L"go !!!");   // "====" would be one "=" since 1.6 (3.4d)
     CHECK(run.symbols == 4);
     rules.symbols = false;
     CHECK(apply_text_rules(L"!!!!", rules, true, &run) == L"!!!!");    // the rule off: no run is counted
@@ -328,7 +328,9 @@ TEST_CASE("symbol runs at the edges: surrogates, keep 0, marks, joiners, flags, 
     CHECK(trim_symbol_runs(L"!!\r!!!!\n") == L"!!\r!!!\n");
     TextRules full;
     full.links = LinkMode::Full;
-    CHECK(apply_text_rules(L"https://a.b/////", full, true) == L"https://a.b///");   // a link read in full is shortened like any text
+    CHECK(apply_text_rules(L"https://a.b/////", full, true) == L"https:/a.b/");      // a link read in full is shortened like any text
+    full.symbol_repeats = false;
+    CHECK(apply_text_rules(L"https://a.b/////", full, true) == L"https://a.b///");   // by the symbol-run rule alone without 3.4d
     CHECK(apply_text_rules(L"shit!!!!!!", TextRules{}, true) == L"bleep!!!");         // the swear filter runs after the rule
     CHECK(apply_text_rules(L"!!!!!!shit", TextRules{}, true) == L"!!!bleep");
     TextRules wow;
@@ -459,7 +461,7 @@ TEST_CASE("apply_text_rules: the 1.2 parts of the carried state, a rule that is 
     CHECK(apply_text_rules(L"call +1234567890123456789012345 now", TextRules{}, true) == L"call + now");
     TextRules full;
     full.links = LinkMode::Full;
-    CHECK(apply_text_rules(L"https://example.com/abcdefghijklmnopqrstuvwxyz ok", full, true) == L"https://example.com/ ok");
+    CHECK(apply_text_rules(L"https://example.com/abcdefghijklmnopqrstuvwxyz ok", full, true) == L"https:/example.com/ ok");   // "//" said once (3.4d)
 }
 
 // Scripts that write no spaces between words (spec 3.4a, decided after Task 14): each of their letters is a word of its
@@ -546,4 +548,140 @@ TEST_CASE("links: Site mode says link for a site name with a word longer than th
     off.long_words = true;
     off.long_word_limit = 30;
     CHECK(apply_text_rules(see, off, true) == L"see link to royalcaribbeaninternational dot com now");
+}
+
+// Spec 3.4d (1.6, Task 26): a run of two or more of the same symbol character is said once, "**" as one asterisk.
+namespace {
+struct RepeatCase { std::wstring in; std::wstring out; };   // out empty: the text stays as written
+
+void check_repeats(const std::vector<RepeatCase>& cases) {
+    for (const RepeatCase& c : cases) {
+        const std::wstring want = c.out.empty() ? c.in : c.out;
+        const std::wstring got = collapse_symbol_repeats(c.in);
+        CHECK_MESSAGE(got == want, "row " << (&c - cases.data()));
+    }
+}
+} // namespace
+
+TEST_CASE("symbol repeats: a run of the same symbol is said once") {
+    const std::wstring grin = L"\U0001F600", joy = L"\U0001F602";
+    const std::wstring family = L"\U0001F468\u200d\U0001F469\u200d\U0001F467\u200d\U0001F466";   // one emoji, seven code points
+    const std::wstring keycap = L"#\ufe0f\u20e3";
+    check_repeats({
+        {L"this is **bold** text", L"this is *bold* text"},
+        {L"***", L"*"},
+        {L"**", L"*"},
+        {L"a == b", L"a = b"},
+        {L"a === b", L"a = b"},
+        {L"x==y", L"x=y"},
+        {L"### Title", L"# Title"},
+        {L"a && b || c", L"a & b | c"},
+        {L"// x", L"/ x"},
+        {L"100%% sure", L"100% sure"},
+        {L"~~gone~~", L"~gone~"},
+        {L"__init__", L"_init_"},
+        {L"```code```", L"`code`"},
+        {L"@@user", L"@user"},
+        {L"a >> b", L"a > b"},
+        {L"2 ** 10", L"2 * 10"},                                 // code is not told from prose (spec: not in it)
+        {grin + grin + grin, grin},                             // three of the same emoji: one
+        {grin + joy, L""},                                      // two different emoji stay
+        {family + family, family},                              // an emoji sequence is compared whole
+        {L"\U0001F44D\U0001F3FD\U0001F44D\U0001F3FF", L""},     // thumbs up with two skin tones: two characters
+        {keycap + keycap, keycap},
+        {L"*\u0301*\u0301", L"*\u0301"},                        // every code point the same
+        {L"*\u0301*", L""},                                     // one with a mark, one without: not the same
+        {L"*\u0301**", L"*\u0301*"},
+        {L"C++ and i++", L""},                                  // a + run after a letter or digit is said whole
+        {L"Notepad++", L""},
+        {L"A++ grade", L""},
+        {L"x1++", L""},
+        {L"\u4e2d++", L""},                                     // a letter of any script
+        {L"\u00e9++", L""},
+        {L"a+++b", L""},
+        {L"++i", L"+i"},                                        // after nothing, or after a space: collapsed
+        {L"a ++ b", L"a + b"},
+        {L"(++i)", L"(+i)"},
+        {L"Wait... what?!", L""},                              // the marks that shape a sentence are never collapsed
+        {L"well--maybe", L""},
+        {L"really??", L""},
+        {L"\"\"", L""},
+        {L"''", L""},
+        {L"((x))", L""},
+        {L"[[x]] {{y}}", L""},
+        {L"!!!!!!", L""},                                       // the symbol-run rule cuts it to three
+        {L",, ;; ::", L""},
+        {L"\u2026\u2026 \u2013\u2013 \u2014\u2014", L""},       // ellipsis, en and em dashes
+        {L"\u2018\u2018\u2019\u2019 \u201c\u201c\u201d\u201d \u00ab\u00ab\u00bb\u00bb", L""},
+        {L"a * b", L""},
+        {L"* * *", L""},                                        // spaces between them: no run (spec: not in it)
+        {L"*=*", L""},
+        {L"**==**", L"*=*"},
+        {L"$$5", L""},                                          // a sign glued to a number is no symbol: it stays
+        {L"##1", L""},
+        {L"$$$5", L"$$5"},                                      // the run before the sign is said once, the sign stays
+        {L"+++5", L"++5"},
+        {L"price $$ 5", L"price $ 5"},                          // no digit right after: a symbol like any other
+        {L"", L""},
+    });
+    CHECK(collapse_symbol_repeats(std::wstring(100000, L'*')) == L"*");   // linear: a long run is one pass
+    std::wstring pairs;
+    for (int k = 0; k < 50000; ++k) pairs += L"*a";
+    CHECK(collapse_symbol_repeats(pairs) == pairs);
+}
+
+// The run state carries the symbol character a text ends in to the next piece cut hard from the same text.
+TEST_CASE("symbol repeats: a run cut by the splitter is said once; the other rules' parts are left alone") {
+    RunState run;
+    run.symbols = 7; run.letter = U'q'; run.letters = 2; run.word = 9;
+    CHECK(collapse_symbol_repeats(L"ab**", &run) == L"ab*");
+    CHECK(collapse_symbol_repeats(L"**cd", &run) == L"cd");       // goes on with the asterisk: said once in all
+    CHECK(run.symbol[0] == 0);                                      // it ends in a letter: nothing carried
+    CHECK(run.symbols == 7); CHECK(run.letter == U'q'); CHECK(run.letters == 2); CHECK(run.word == 9);
+    CHECK(collapse_symbol_repeats(L"x==", &run) == L"x=");
+    CHECK(collapse_symbol_repeats(L"", &run).empty());              // an empty text goes on with the run
+    CHECK(collapse_symbol_repeats(L"=", &run).empty());
+    CHECK(collapse_symbol_repeats(L"=y", &run) == L"y");
+    CHECK(collapse_symbol_repeats(L"a*", &run) == L"a*");
+    CHECK(collapse_symbol_repeats(L"=b", &run) == L"=b");          // another symbol: no run
+    CHECK(collapse_symbol_repeats(L"x\U0001F600", &run) == L"x\U0001F600");
+    CHECK(collapse_symbol_repeats(L"\U0001F600\U0001F600y", &run) == L"y");   // a character of two units, carried whole
+    CHECK(collapse_symbol_repeats(L"C+", &run) == L"C+");          // a + run after a letter carries nothing: C++ stays whole
+    CHECK(collapse_symbol_repeats(L"+ is", &run) == L"+ is");
+    CHECK(collapse_symbol_repeats(L"go +", &run) == L"go +");      // after a space it is a run like any other
+    CHECK(collapse_symbol_repeats(L"+i", &run) == L"i");
+    CHECK(collapse_symbol_repeats(L"wow!!", &run) == L"wow!!");    // a mark that is never collapsed is never carried
+    CHECK(collapse_symbol_repeats(L"!x", &run) == L"!x");
+    CHECK(collapse_symbol_repeats(L"x$$", &run) == L"x$");
+    CHECK(collapse_symbol_repeats(L"$5", &run) == L"$5");          // a sign glued to a number goes on with no run
+    const std::wstring heavy = L"*" + std::wstring(20, L'\u0301');  // one character longer than the state holds
+    CHECK(collapse_symbol_repeats(heavy + heavy, &run) == heavy);
+    CHECK(collapse_symbol_repeats(heavy, &run) == heavy);           // not carried: said again after the cut
+}
+
+TEST_CASE("symbol repeats through apply_text_rules: the order, every voice, the switch") {
+    TextRules rules;
+    CHECK(rules.symbol_repeats);   // on by default
+    CHECK(apply_text_rules(L"see https://example.com/a//b **now**", rules, true) == L"see link to example dot com *now*");   // the link first
+    CHECK(apply_text_rules(L"this is **bold** text", rules, false) == L"this is *bold* text");   // a voice that is not English
+    CHECK(apply_text_rules(L"a == b", rules, false) == L"a = b");
+    CHECK(apply_text_rules(L"!!!!!!", rules, true) == L"!!!");          // the symbol-run rule after it
+    CHECK(apply_text_rules(L"******", rules, true) == L"*");            // before the symbol-run rule: one, not three
+    CHECK(apply_text_rules(L"Wow!!!!!! ***", rules, true) == L"Wow!!! *");
+    CHECK(apply_text_rules(L"C++ and i++", rules, true) == L"C++ and i++");
+    CHECK(apply_text_rules(L"$$$5", rules, true) == L"$$5");
+    rules.numbers = false;
+    CHECK(apply_text_rules(L"**Chapter IV**", rules, true) == L"*Chapter 4*");   // the Roman numeral rule sees through the mark
+    rules.numbers = true;
+    CHECK(apply_text_rules(L"**Chapter IV**", rules, true) == L"*Chapter four*");
+    RunState run;
+    CHECK(apply_text_rules(L"ab**", rules, true, &run) == L"ab*");
+    CHECK(apply_text_rules(L"**cd", rules, true, &run) == L"cd");
+    CHECK(apply_text_rules(L"go ==", rules, true, &run) == L"go =");
+    rules.symbol_repeats = false;
+    CHECK(apply_text_rules(L"this is **bold** text", rules, true, &run) == L"this is **bold** text");   // the switch off
+    CHECK(run.symbol[0] == 0);                                          // and its part of the state cleared
+    CHECK(apply_text_rules(L"go ==", rules, true, &run) == L"go ==");
+    CHECK(run.symbol[0] == 0);
+    CHECK(apply_text_rules(L"******", rules, true) == L"***");          // the symbol-run rule alone
 }

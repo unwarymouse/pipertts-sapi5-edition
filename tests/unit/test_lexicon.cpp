@@ -34,6 +34,7 @@ TextRules custom_rules() {
     r.censor_words = {L"darn", L"heck"};
     r.links = LinkMode::Skip;
     r.numbers = false;
+    r.symbol_repeats = false;
     r.symbols = false;
     r.repeated_letters = false;
     r.long_words = false;
@@ -153,7 +154,7 @@ TEST_CASE("the 1.6 roman_numerals switch follows numbers, round-trips, and is on
     off.roman_numerals = false;
     REQUIRE_MESSAGE(save_lexicon(path, off, err), err);
     const std::string text = read_all(path);
-    CHECK(text.find("\"numbers\": true,\n  \"roman_numerals\": false,\n  \"symbols\"") != std::string::npos);   // right after "numbers"
+    CHECK(text.find("\"numbers\": true,\n  \"roman_numerals\": false,\n  \"symbol_repeats\"") != std::string::npos);   // right after "numbers"
     TextRules back;
     REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
     CHECK_FALSE(back.roman_numerals);
@@ -169,6 +170,34 @@ TEST_CASE("the 1.6 roman_numerals switch follows numbers, round-trips, and is on
         write_all(path, file);
         REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
         CHECK_MESSAGE(back.roman_numerals == expected, file);   // wrong types keep the default
+    }
+    DeleteFileW(path.c_str());
+}
+
+TEST_CASE("the 1.6 symbol_repeats switch comes before symbols, round-trips, and is on when the file does not say") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    CHECK(TextRules{}.symbol_repeats);
+    TextRules off;
+    off.symbol_repeats = false;
+    REQUIRE_MESSAGE(save_lexicon(path, off, err), err);
+    const std::string text = read_all(path);
+    CHECK(text.find("\"roman_numerals\": true,\n  \"symbol_repeats\": false,\n  \"symbols\": true,") != std::string::npos);   // the rules' order
+    TextRules back;
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK_FALSE(back.symbol_repeats);
+    CHECK(back == off);
+    CHECK_FALSE(back == TextRules{});   // the switch takes part in ==, which the settings window uses to see a change
+    REQUIRE_MESSAGE(save_lexicon(path, TextRules{}, err), err);
+    CHECK(read_all(path).find("\"symbol_repeats\": true") != std::string::npos);
+    const std::pair<const char*, bool> files[] = {
+        {"{ \"version\": 1, \"links\": \"link\", \"roman_numerals\": false }", true},   // a 1.5 or early 1.6 file: no "symbol_repeats"
+        {"{ \"symbol_repeats\": false }", false}, {"{ \"symbol_repeats\": true }", true},
+        {"{ \"symbol_repeats\": \"no\" }", true}, {"{ \"symbol_repeats\": 0 }", true}, {"{ \"symbol_repeats\": null }", true}};
+    for (const auto& [file, expected] : files) {
+        write_all(path, file);
+        REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+        CHECK_MESSAGE(back.symbol_repeats == expected, file);   // wrong types keep the default
     }
     DeleteFileW(path.c_str());
 }

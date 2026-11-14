@@ -256,7 +256,9 @@ TEST_CASE("spoken_texts: a symbol run cut into pieces keeps three symbols in all
     const auto steps = build_steps({text_item(equals.c_str(), 0)}, 200);
     REQUIRE(steps.size() == 2);
     CHECK(steps[1].src_offset == steps[0].src_offset + steps[0].src_length);   // a hard cut: the second goes on from the first
-    const auto said = spoken_texts(steps, TextRules{}, true);
+    TextRules runs_only;   // the symbol-run rule alone: since 1.6 (3.4d) a repeated symbol is said once before it
+    runs_only.symbol_repeats = false;
+    const auto said = spoken_texts(steps, runs_only, true);
     REQUIRE(said.size() == 2);
     CHECK(said[0] == L"===");
     CHECK(said[1].empty());   // all of it the same run: silent
@@ -265,7 +267,7 @@ TEST_CASE("spoken_texts: a symbol run cut into pieces keeps three symbols in all
     laughing += L" ok";
     const auto emoji = build_steps({text_item(laughing.c_str(), 0)}, 200);
     REQUIRE(emoji.size() == 6);   // "lol", four pieces of 25 emoji, "ok"
-    const auto emoji_said = spoken_texts(emoji, TextRules{}, true);
+    const auto emoji_said = spoken_texts(emoji, runs_only, true);
     REQUIRE(emoji_said.size() == 6);
     CHECK(emoji_said[0] == L"lol");
     CHECK(emoji_said[1] == L"\U0001F602\U0001F602\U0001F602");
@@ -277,11 +279,15 @@ TEST_CASE("spoken_texts: a symbol run cut into pieces keeps three symbols in all
     const std::wstring two = std::wstring(40, L'=') + L" " + std::wstring(40, L'=');
     const auto spaced = build_steps({text_item(two.c_str(), 0)}, 200);
     REQUIRE(spaced.size() == 2);
-    const auto spaced_said = spoken_texts(spaced, TextRules{}, true);
+    const auto spaced_said = spoken_texts(spaced, runs_only, true);
     CHECK(spaced_said[0] == L"===");
     CHECK(spaced_said[1] == L"===");
+    // The defaults (3.4d first): the same runs are said once in all, the carried repeat crossing every hard cut.
+    CHECK(spoken_texts(steps, TextRules{}, true) == std::vector<std::wstring>{L"=", L""});
+    CHECK(spoken_texts(emoji, TextRules{}, true) == std::vector<std::wstring>{L"lol", L"\U0001F602", L"", L"", L"", L"ok"});
+    CHECK(spoken_texts(spaced, TextRules{}, true) == std::vector<std::wstring>{L"=", L"="});
     // The rule off, or a silence between: nothing goes on.
-    TextRules off;
+    TextRules off = runs_only;
     off.symbols = false;
     CHECK(spoken_texts(steps, off, true)[1] == std::wstring(30, L'='));
     const auto broken = build_steps({text_item(L"!!!!", 0), silence_item(100), text_item(L"!!!!", 4)}, 200);

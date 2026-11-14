@@ -536,3 +536,56 @@ TEST_CASE("roman numerals through apply_text_rules: the rules before it") {
     CHECK(apply_text_rules(L"Chapter ID", rules, true) == L"Chapter I D");
     CHECK(apply_text_rules(L"Chapter I", rules, true) == L"Chapter one");
 }
+
+// Markdown emphasis marks (* _ ~ and the backtick) around a word or a numeral are looked through (1.6, Task 26): they are
+// no part of a word compared with the lists, they are a boundary before and after a numeral, and they stay. At function
+// level the marks come doubled, as written; through apply_text_rules the symbol-repeat rule has left one of each run.
+TEST_CASE("roman numerals: emphasis marks around words and numerals are looked through") {
+    const Case cases[] = {
+        {L"**World War I** began", L"**World War 1** began"},
+        {L"__Henry VIII__ ruled", L"__Henry the eighth__ ruled"},
+        {L"**Grand Theft Auto V**", L"**Grand Theft Auto 5**"},
+        {L"an **IV** drip", L"an **I V** drip"},
+        {L"**Category ID**", nullptr},
+        {L"*World War I*", L"*World War 1*"},
+        {L"_Henry VIII_ ruled", L"_Henry the eighth_ ruled"},
+        {L"an *IV* drip", L"an *I V* drip"},
+        {L"`Chapter IV`", L"`Chapter 4`"},
+        {L"~~Henry VIII~~", L"~~Henry the eighth~~"},
+        {L"Chapter **IV**", L"Chapter **4**"},                     // marks around the numeral alone
+        {L"*Chapter* IV", L"*Chapter* 4"},                         // marks after a word before it
+        {L"World **War** I", L"World **War** 1"},                  // marks around a word inside the phrase
+        {L"_Henry_ *VIII*", L"_Henry_ *the eighth*"},
+        {L"**Louis XIV's** court", L"**Louis the fourteenth's** court"},   // a possessive, then the marks
+        {L"Diablo IV *drip*", L"Diablo I V *drip*"},               // marks before the word after
+        {L"Diablo **IV's** drip", L"Diablo **I V's** drip"},       // a possessive, then marks, then the word after
+        {L"**IV access** obtained", L"**I V access** obtained"},   // marks only before it: the first word of the text
+        {L"the *IV* Corps", nullptr},                              // the word after still counts: a capital
+        {L"*Chapter*  IV", nullptr},                               // two spaces still end the context
+        {L"Chapter*IV", nullptr},                                  // the mark is a boundary, but no space: no word before
+        {L"MIX_LEVEL", nullptr},
+        {L"**Level I** D", nullptr},                               // a spelled letter after the marks still counts
+        {L"*King Charles I* think", nullptr},                      // as does the pronoun's word after
+    };
+    check_table(cases);
+}
+
+TEST_CASE("roman numerals through apply_text_rules: emphasis marks after the symbol-repeat rule") {
+    TextRules rules;
+    rules.numbers = false;   // the digits as the Roman numeral rule writes them
+    CHECK(apply_text_rules(L"**World War I** began", rules, true) == L"*World War 1* began");
+    CHECK(apply_text_rules(L"_Henry VIII_ ruled", rules, true) == L"_Henry the eighth_ ruled");
+    CHECK(apply_text_rules(L"**Grand Theft Auto V**", rules, true) == L"*Grand Theft Auto 5*");
+    CHECK(apply_text_rules(L"an *IV* drip", rules, true) == L"an *I V* drip");
+    CHECK(apply_text_rules(L"**Category ID**", rules, true) == L"*Category ID*");
+    rules.numbers = true;    // the defaults: the number rule reads them
+    CHECK(apply_text_rules(L"**World War I** began", rules, true) == L"*World War one* began");
+    const std::wstring install = (std::filesystem::path(TEST_REPO_ROOT) / L"data").wstring();
+    BiasCache cache;
+    std::string problem;
+    const BiasDictionary* common = cache.current(install, L"common", problem);
+    REQUIRE_MESSAGE(problem.empty(), problem);
+    REQUIRE(common != nullptr);
+    CHECK(apply_text_rules(L"**Category ID**", rules, true, nullptr, common) == L"*Category I D*");   // spelled by the bias
+    CHECK(apply_text_rules(L"**Chapter IV**", rules, true, nullptr, common) == L"*Chapter four*");
+}

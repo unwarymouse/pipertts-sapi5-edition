@@ -122,6 +122,7 @@ TextRules rules_from(const json& j) {
     }
     read_bool(member(j, "numbers"), r.numbers);
     read_bool(member(j, "roman_numerals"), r.roman_numerals);   // absent before 1.6: on
+    read_bool(member(j, "symbol_repeats"), r.symbol_repeats);   // absent before 1.6: on
     read_bool(member(j, "symbols"), r.symbols);   // absent in 1.0 files: on
     read_bool(member(j, "repeated_letters"), r.repeated_letters);   // absent in 1.0 and 1.1 files: on, on and 20
     read_bool(member(j, "long_words"), r.long_words);
@@ -153,6 +154,7 @@ ordered_json json_from(const TextRules& rules) {
         if (l.mode == rules.links) j["links"] = l.name;
     j["numbers"] = rules.numbers;
     j["roman_numerals"] = rules.roman_numerals;
+    j["symbol_repeats"] = rules.symbol_repeats;   // before "symbols", as the rule runs before the symbol runs
     j["symbols"] = rules.symbols;
     j["repeated_letters"] = rules.repeated_letters;
     j["long_words"] = rules.long_words;

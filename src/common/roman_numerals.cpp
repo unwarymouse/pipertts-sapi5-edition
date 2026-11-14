@@ -40,12 +40,25 @@ bool is_apostrophe(wchar_t c) { return c == L'\'' || c == kRightQuote; }
 // What separates the words a phrase is made of: a space or a no-break space, nothing else.
 bool is_word_gap(wchar_t c) { return c == L' ' || c == 0x00A0; }
 bool is_word_char(wchar_t c) { return is_letter_or_digit(c) || is_apostrophe(c); }
+// Markdown's emphasis marks ("**World War I**", "_Henry VIII_", "~~gone~~", "`code`"): looked through around a word
+// or a numeral, and a boundary on either side of a numeral.
+bool is_emphasis_mark(wchar_t c) { return c == L'*' || c == L'_' || c == L'~' || c == L'`'; }
+// Past the emphasis marks that start at t[i].
+size_t after_marks(std::wstring_view t, size_t i) {
+    while (i < t.size() && is_emphasis_mark(t[i])) ++i;
+    return i;
+}
+// Before the emphasis marks that end just before t[i].
+size_t before_marks(std::wstring_view t, size_t i) {
+    while (i > 0 && is_emphasis_mark(t[i - 1])) --i;
+    return i;
+}
 
-// What may stand right before a numeral: whitespace, an opening bracket or quote. closes_numeral takes the closing
-// form of each ("{Chapter IV}", "<Chapter IV>").
+// What may stand right before a numeral: whitespace, an opening bracket or quote, an emphasis mark. closes_numeral
+// takes the closing form of each ("{Chapter IV}", "<Chapter IV>") and the marks.
 bool opens_numeral(wchar_t c) {
     return is_text_space(c) || (c != 0 && std::wcschr(L"([{<\"'", c) != nullptr) || c == 0x201C || c == 0x2018 ||
-           c == 0x00AB;
+           c == 0x00AB || is_emphasis_mark(c);
 }
 
 // The value of a numeral in strict modern form, M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3}); 0 for anything
@@ -92,11 +105,15 @@ bool closes_numeral(std::wstring_view t, Token& tok) {
     tok.after = end;
     if (end == t.size()) return true;
     const wchar_t c = t[end];
+    if (is_emphasis_mark(c)) {   // "**World War I**": the word after, if any, comes after the marks
+        tok.after = after_marks(t, end);
+        return true;
+    }
     if (is_text_space(c) || (c != 0 && std::wcschr(L".,;:!?)]}>\"", c) != nullptr) || c == 0x201D || c == 0x00BB)
         return true;
     if (!is_apostrophe(c)) return false;
     if (end + 1 < t.size() && t[end + 1] == L's' && (end + 2 == t.size() || !is_letter_or_digit(t[end + 2]))) {
-        tok.after = end + 2;
+        tok.after = after_marks(t, end + 2);   // "**Louis XIV's** court"
         tok.possessive = true;
         return true;
     }
@@ -132,15 +149,16 @@ std::wstring lower_word(std::wstring_view w) {
 // The words before text[at], nearest first, as many as `words` holds: each separated from the next by exactly one
 // space or no-break space. Two of them, or anything else, end the look: NVDA joins separate screen elements with two
 // spaces ("Title  I Am Legend", where "Title" is a column header), and a tab or a line break parts things as well. The
-// look also ends after a word too long to be listed.
+// look also ends after a word too long to be listed. Emphasis marks right before the numeral, or right before or after
+// a word, are looked through: no part of the word or of the gap.
 size_t words_before(std::wstring_view t, size_t at, Word (&words)[kMaxWordsBefore]) {
     size_t count = 0;
-    size_t pos = at;
+    size_t pos = before_marks(t, at);   // "an *IV* drip": the marks before the numeral are no part of the gap
     while (count < kMaxWordsBefore) {
         if (pos < 2 || !is_word_gap(t[pos - 1]) || is_word_gap(t[pos - 2])) break;   // exactly one gap, then more
-        const size_t end = pos - 1;
+        const size_t end = before_marks(t, pos - 1);   // "*Chapter* IV": the marks after a word are no part of it
         size_t stop = end;
-        if (t[stop - 1] == L'.') --stop;             // one full stop may end a word
+        if (stop > 0 && t[stop - 1] == L'.') --stop;   // one full stop may end a word
         size_t begin = stop;
         while (begin > 0 && is_word_char(t[begin - 1]) && stop - begin <= kMaxWordLength) --begin;
         if (stop - begin > kMaxWordLength) {         // too long to be listed: a word, but one that matches nothing
@@ -169,18 +187,20 @@ size_t words_before(std::wstring_view t, size_t at, Word (&words)[kMaxWordsBefor
             w.compound_first = t[whole];
         }
         words[count++] = std::move(w);
-        pos = whole;   // the next word must be joined to this one by one gap alone (a hyphen left there ends the look)
+        // The next word must be joined to this one by one gap alone (a hyphen left there ends the look); marks before
+        // this word ("World **War** I") are no part of the gap.
+        pos = before_marks(t, whole);
     }
     return count;
 }
 
 // The word after text[from]: exactly one space or no-break space, then a run of letters, digits and apostrophes.
 // `first` is 0 when there is none (no gap, two gaps or more, or no word after the gap); a word too long to be listed
-// keeps its first character but matches nothing. Punctuation after it does not matter.
+// keeps its first character but matches nothing. Punctuation after it does not matter, nor do emphasis marks before it.
 Word word_after(std::wstring_view t, size_t from) {
     if (from >= t.size() || !is_word_gap(t[from])) return {};
-    const size_t begin = from + 1;
-    if (begin < t.size() && is_word_gap(t[begin])) return {};
+    if (from + 1 < t.size() && is_word_gap(t[from + 1])) return {};
+    const size_t begin = after_marks(t, from + 1);   // "Diablo IV *drip*": the marks before a word are no part of it
     size_t end = begin;
     while (end < t.size() && is_word_char(t[end]) && end - begin <= kMaxWordLength) ++end;
     if (end == begin) return {};

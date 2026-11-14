@@ -14,7 +14,10 @@ namespace piper_sapi {
 // "IIII", "VX" and "IC" are none), a single C, D, L or M never. Before it: the start of the text, whitespace, or an opening
 // bracket or quote. After it: the end, whitespace, one of . , ; : ! ? ) ] } > " or a closing quote, or a possessive
 // ('s or U+2019 s, followed by no letter or digit), which stays. Anything else on either side (a hyphen, a letter, a
-// digit): no numeral. "The words before" are the words separated from the numeral and from each other by exactly one
+// digit): no numeral. Markdown's emphasis marks, one or more of * _ ~ and the backtick, are looked through: right before
+// a word, or right after a word or a numeral, they are no part of it when its words are compared with the lists, and
+// they count as a boundary before and after a numeral ("**World War I**", "an *IV* drip"); they stay in the text.
+// "The words before" are the words separated from the numeral and from each other by exactly one
 // space (U+0020 or U+00A0); "the word after" is separated from the numeral (or its possessive) the same way. Two
 // spaces, a tab or a line break end the context: NVDA joins separate screen elements with two spaces. A word is a run
 // of letters, digits and apostrophes (not leading ones) and may end in one full stop; a word before that hyphens join
