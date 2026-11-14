@@ -823,8 +823,8 @@ in `lexicon.json`). There is no control for it in the settings window: the Speec
 175 % scaling (Known gaps), and the switch only serves until a misreading is fixed in a release; the window keeps
 the value it finds in the file. The rule looks at a numeral written in CAPITAL letters in strict modern form (the
 letters I, V, X, L, C, D, M; value 1 to 3999; "IIII", "VX" and "IC" are no numerals) that stands as a whole word
-(a possessive `'s` may follow it), at the words directly before it in the same piece (single spaces between them
-and nothing else) and, for "IV", at the word after it. A single C, D, L or M is never a numeral. The first of
+(a possessive `'s` may follow it), at the words directly before it in the same piece (spaces between them and
+nothing else) and, for "IV", at the word after it. A single C, D, L or M is never a numeral. The first of
 these that applies:
 
 1. **Heading words.** The words before the numeral end in a heading word or phrase (compared without case:
@@ -832,17 +832,21 @@ these that applies:
    4", "World War I" → "World War 1", "Super Bowl LVIII" → "Super Bowl 58", "Title IX" → "Title 9". A single I or
    X only when the heading word begins with a capital letter ("Part I", "Title X"; but "in part I agree" has the
    pronoun and "reach level X to unlock it" a placeholder).
-2. **Rulers.** The word or words before the numeral are a regnal name (henry, louis, john paul, ...): the numeral
-   becomes "the" and its ordinal in words, for values 2 to 99. "Henry VIII" → "Henry the eighth", "Louis XIV's
-   court" → "Louis the fourteenth's court", "Pius X" → "Pius the tenth". A single I only when a royal title (king,
-   queen, pope, ...) stands right before the name or a possessive follows the numeral ("Queen Elizabeth I",
-   "Charles I's"): "I told Charles I was leaving" has the pronoun. A single V or X followed by a full stop and a
-   word that begins with a capital letter is an initial and stays ("James V. Forrestal").
+2. **Rulers.** The word or words before the numeral are a regnal name written with a capital letter (Henry,
+   Louis, John Paul, ...; "innocent IV" and "urban II" in lower case are not names): the numeral becomes "the" and
+   its ordinal in words, for values 2 to 99. "Henry VIII" → "Henry the eighth", "Louis XIV's court" → "Louis the
+   fourteenth's court". A single V or X only for the rulers listed with that letter ("Henry V", "Pius X",
+   "Frederik X"; "Michael X" and "Mary V" stay as written), and a single I never by the name alone. Any single
+   letter counts when a royal title (king, queen, pope, ...) stands right before the name or a possessive follows
+   the numeral ("Queen Elizabeth I", "King Olav V", "Charles I's"): "I told Charles I was leaving" has the
+   pronoun. A single V or X followed by a full stop and a word that begins with a capital letter is an initial and
+   stays ("James V. Forrestal").
 3. **Intravenous.** "IV" (and "iv") becomes "I V" when the word before it is one of a short list (an, the, her,
-   via, ...) and the word after it is not one that means the number ("the IV chord", "the IV Corps"); or the word
-   after it is a clearly medical noun (drip, fluids, ...); or the word after it is a generic one (line, access,
-   use, ...) and either no word stands before "IV" or that word is one of a list of prepositions and clinical
-   verbs ("placed IV line", "for IV use", "of IV drug use"). "Diablo IV access" and "diablo IV team" stay numbers.
+   via, ...) and the word after it neither begins with a capital letter nor is one that means the number ("the IV
+   Corps", "the IV chord"); or the word after it is a clearly medical noun (drip, fluids, ...); or the word after
+   it is a generic one (line, access, use, ...) and either "IV" is the first word of the piece or the word before
+   it is one of a list of prepositions and clinical verbs ("IV access obtained", "placed IV line", "for IV use").
+   "Diablo IV access", "diablo IV team" and "Diablo III, IV use the same engine" stay numbers.
 4. **Titles.** A single V or X after one of the listed titles (compared without case; each title says which of
    the two it takes): its number in digits. "Grand Theft Auto V" → "Grand Theft Auto 5", "final fantasy X" →
    "final fantasy 10".

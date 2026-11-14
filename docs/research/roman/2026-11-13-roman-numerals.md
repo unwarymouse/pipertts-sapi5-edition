@@ -367,3 +367,16 @@ and the rule changed in three places because of the doubts above:
   number ("the IV chord", "the IV Corps").
 - Test sentence 94 is no longer a known gap. Sentences that expected a generic noun to depend on a capital letter
   are read by the rule as it now stands.
+
+Second round, after the rule was built and reviewed (2026-11-13):
+
+- `regnal_single_letter`: a single V or X after a regnal name is an ordinal only for the 44 rulers listed with
+  that letter (Henry V, George V, Charles V and X, Pius V and X, Leo X, Frederik X, Rama X, ...), as the titles
+  list does for games. "Michael X" (the activist) and "Mary V" stay as written. A royal title before the name or a
+  possessive after the numeral still makes any single letter count.
+- A regnal name must begin with a capital letter in the text: "innocent IV" and "urban II" are an adjective and a
+  numeral, not a pope.
+- After "the IV" and "a IV", a word that begins with a capital letter means the number ("the IV Olympiad", "the IV
+  Dynasty"), besides the veto list. A clearly medical noun still wins ("The IV Drip").
+- A generic noun after "IV" counts without a word before it only when "IV" is the first word of the piece. After
+  a comma it does not: "Diablo III, IV use the same engine".

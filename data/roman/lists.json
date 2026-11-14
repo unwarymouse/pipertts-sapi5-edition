@@ -365,6 +365,284 @@
     "william",
     "xerxes"
   ],
+  "regnal_single_letter": [
+    {
+      "name": "alfonso",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "antiochus",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "artaxerxes",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "boniface",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "carl",
+      "numerals": [
+        "X"
+      ]
+    },
+    {
+      "name": "carlos",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "celestine",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "charles",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "christian",
+      "numerals": [
+        "X"
+      ]
+    },
+    {
+      "name": "clement",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "constantine",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "edward",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "felipe",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "ferdinand",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "frederick",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "frederik",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "george",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "gustaf",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "gustav",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "haakon",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "harald",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "henry",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "innocent",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "ivan",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "james",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "leo",
+      "numerals": [
+        "X"
+      ]
+    },
+    {
+      "name": "mehmed",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "mehmet",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "mohammed",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "murad",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "nicholas",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "olav",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "paul",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "pedro",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "philip",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "pius",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "ptolemy",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "rama",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "rameses",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "ramesses",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "ramses",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "name": "sixtus",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "tupou",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "name": "urban",
+      "numerals": [
+        "V"
+      ]
+    }
+  ],
   "royal_titles": [
     "caliph",
     "czar",
