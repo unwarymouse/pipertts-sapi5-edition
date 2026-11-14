@@ -279,8 +279,9 @@ int wmain(int argc, wchar_t** argv) {
     const Result last = synthesize(synth, kShort);
     CHECK(last.rc == PIPER_DONE && last.samples == first.samples, "and the short sentence still gives the same audio length");
 
-    // Spec 3.4c, layer 1: the English dictionary is compiled without its word "roman" and its abbreviation VI, so a
-    // numeral eSpeak NG recognizes is the bare number.
+    // Spec 3.4c, layer 1: the English dictionary is compiled without its word "roman", so a numeral eSpeak NG
+    // recognizes is the bare number. Its abbreviation VI stays: a lone "VI" is spelled, as in 1.5.0 ("visually
+    // impaired"); the speech text rule writes 6 where a listed title stands before it.
     std::printf("6. Roman numerals: the dictionary has no word for them\n");
     piper_synthesize_reset_cancel(synth);
     std::u32string roman = reduced(phonemes_of(synth, "roman."));
@@ -305,7 +306,19 @@ int wmain(int argc, wchar_t** argv) {
     };
     CHECK(same("Diablo IV.", "Diablo 4."), "\"Diablo IV.\" has the phonemes of \"Diablo 4.\"");
     CHECK(same("World War II.", "World War 2."), "\"World War II.\" has the phonemes of \"World War 2.\"");
-    CHECK(same("Civilization VI.", "Civilization 6."), "\"Civilization VI.\" has the phonemes of \"Civilization 6.\"");
+    // eSpeak NG says a spelled abbreviation as one word ("viʲaɪ", not "viʲ aɪ"), so the two are compared without the
+    // word gaps and stress marks; the second check keeps the comparison from passing on a numeral.
+    const auto same_sounds = [&](const char* a, const char* b) {
+        std::u32string ra = reduced(phonemes_of(synth, a)), rb = reduced(phonemes_of(synth, b));
+        std::erase(ra, U' ');
+        std::erase(rb, U' ');
+        if (ra != rb) std::printf("  \"%s\": %s\n  \"%s\": %s\n", a, utf8(ra).c_str(), b, utf8(rb).c_str());
+        return !ra.empty() && ra == rb;
+    };
+    CHECK(same_sounds("blind and VI users.", "blind and V I users."),
+          "\"blind and VI users.\" has the sounds of \"blind and V I users.\" (VI is spelled)");
+    CHECK(!same_sounds("blind and VI users.", "blind and 6 users."),
+          "\"blind and VI users.\" does not have the sounds of \"blind and 6 users.\"");
     // A synthesis that failed gives no phonemes, which would hold no "roman" either: the result must not be empty.
     const std::u32string numerals = reduced_of("Rocky III, Chapter IV and Part II.");
     CHECK(roman.size() >= 4 && !numerals.empty() && !contains_roman(numerals),

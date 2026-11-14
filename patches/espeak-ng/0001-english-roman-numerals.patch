@@ -1,5 +1,5 @@
 diff --git a/dictsource/en_list b/dictsource/en_list
-index b4f8148e..bfe49548 100644
+index b4f8148e..03ac5482 100644
 --- a/dictsource/en_list
 +++ b/dictsource/en_list
 @@ -478,7 +478,6 @@ _0M10   n0n'Ili@n
@@ -10,11 +10,3 @@ index b4f8148e..bfe49548 100644
  
  _#st	st
  _#nd	@nd
-@@ -687,7 +686,6 @@ utf	$abbrev
- uucp	$abbrev
- uuid	$abbrev
- uv	$abbrev
--VI      $abbrev
- webrtc	w'EbA@t2i:s'i:
- winmd	w'In,Emd'i:
- wuxga	$abbrev

@@ -212,6 +212,8 @@ def dictionary_problem(root: Path) -> str | None:
         return f"{DICT_MANIFEST} cannot be read ({e!r})"
     if patches != espeak_patch_hashes():
         return f"{DICT_MANIFEST} names other patches than patches/espeak-ng holds"
+    if en_dict_sha == UPSTREAM_EN_DICT_SHA256:   # a hand-made manifest for the unpatched file (T23-M3)
+        return f"{DICT_MANIFEST} names upstream's en_dict, not one compiled with patches/espeak-ng"
     en_dict = root / "espeak-ng-data" / "en_dict"
     if not en_dict.is_file() or sha256(en_dict) != en_dict_sha:
         return f"espeak-ng-data/en_dict is not the file {DICT_MANIFEST} names"
@@ -959,7 +961,23 @@ def cmd_source_zip(args):
     print(f"source zip: {SOURCE_ZIP} ({SOURCE_ZIP.stat().st_size:,} bytes)")
 
 
+def require_staged_dictionary():
+    """Exits with what to do unless dist/stage ships the English dictionary that third_party/libpiper's manifest names
+    (size and SHA-256): a stage made before the dictionary step, or by hand, would package another en_dict."""
+    require_libpiper()
+    m = json.loads((LIBPIPER / DICT_MANIFEST).read_text(encoding="utf-8"))
+    staged = STAGE / "espeak-ng-data" / "en_dict"
+    if not staged.is_file():
+        sys.exit(f"{staged.relative_to(ROOT).as_posix()} is missing: run `python build.py stage` before `installer`")
+    if staged.stat().st_size != m["en_dict_size"] or sha256(staged) != m["en_dict_sha256"]:
+        sys.exit(f"{staged.relative_to(ROOT).as_posix()} ({staged.stat().st_size:,} bytes, sha256 {sha256(staged)}) "
+                 f"is not the English dictionary third_party/libpiper/{DICT_MANIFEST} names "
+                 f"({m['en_dict_size']:,} bytes, {m['en_dict_sha256']}): "
+                 "run `python build.py stage` before `installer`")
+
+
 def cmd_installer(args):
+    require_staged_dictionary()   # before anything is written into dist
     cmd_source_zip(args)   # first: the setup installs it
     _compile_installer()
 
