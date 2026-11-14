@@ -838,7 +838,11 @@ header, stays as written). Emphasis marks around a word or numeral are looked th
 `~` and the backtick directly before a word, or directly after a word or a numeral, are no part of it when the
 rule compares the words with its lists, and they count as a boundary before and after a numeral, so "*World War
 I*" is read as "World War I" and "an *IV* drip" as "an IV drip" (the marks stay in the text; §3.4d leaves one mark
-of each run). A single C, D, L or M is never a numeral. One guard comes first, for a single I, V or X:
+of each run). Inside an identifier the marks are no boundary (fix round D): a mark run after the numeral ends it
+only when no letter or digit follows the marks, and one before it starts it only when no letter or digit stands
+before the marks, so "an IV_drip line", "Final Fantasy X_Y" and "a*IV drip" stay as written while "_Henry VIII_
+ruled" and "an *IV* drip" are read as before. A single C, D, L or M is never a numeral. One guard comes first,
+for a single I, V or X:
 
 - **A spelled word is not a numeral.** It stays as written when the word before it is a single capital letter, or
   the word after it is a single capital letter other than A and I ("Category I D", "Scene X Y"; "Part I A New
@@ -939,21 +943,31 @@ Left alone, repeated or not:
 
 - the marks that shape a sentence and that eSpeak NG does not name: `.` `,` `;` `:` `!` `?` `-`, the quotes `'` `"`
   and the brackets `( ) [ ] { }`, with their typographic forms (`…` `–` `—` `‘` `’` `“` `”` `«` `»`). "Wait...
-  what?!" and "well--maybe" keep their pauses; the symbol-run rule still cuts "!!!!!!" to three;
-- a run of `+` right after a letter or a digit: "C++", "i++" and "Notepad++" are names and operators that are
-  said whole.
+  what?!" and "well--maybe" keep their pauses; the symbol-run rule still cuts "!!!!!!" to three; and, as the rule
+  runs for every voice, the fullwidth and ideographic marks `！` `？` `。` `，` `、` `；` `：` and the inverted `¡`
+  `¿` (fix round D after the review);
+- the symbols whose count is the information (fix round D): the rating stars U+2605 `★`, U+2606 `☆`, U+2729 to
+  U+2730, U+2B50 `⭐` and U+1F31F `🌟`, and the currency signs `$`, `¢` `£` `¤` `¥` (U+00A2 to U+00A5) and
+  Unicode's currency block U+20A0 to U+20CF (`€` among them): "★★★★☆" and "$$$" stay as written, and the
+  symbol-run rule after it treats them as it always did;
+- a run of `+` right after a letter, a digit, `)` or `]`: "C++", "i++", "Notepad++", "arr[i]++" and "(*p)++" are
+  names and operators that are said whole (the brackets since fix round D).
 
 A run that a piece cut hard by the splitter goes on with is still said once (the run state carries the last
 symbol character, as it carries the other shortening rules' runs).
 
 **The check box.** On the Speech text tab, on the row of "Shorten runs of symbols to three characters" and to its
-right, so the window does not grow: "Say a re&peated symbol once (** is one asterisk)" (Alt+P is free on the tab
-and in the window). It follows the symbol-run box in the Tab order, enables Apply like its neighbours, and is
+right, so the window does not grow: "Say a re&peated symbol once (two asterisks as one)" (Alt+P is free on the
+tab and in the window). The example is in words since fix round D: the first label's own "**" was said once by
+the rule it named when a screen reader read the label through this voice. It follows the symbol-run box in the
+Tab order, enables Apply like its neighbours, and is
 saved in `lexicon.json` with them. A file without the key means on.
 
 **Not in it.** Repeats with spaces between them ("* * *"); knowing code from prose ("2 ** 10" is "2 * 10": the
-user who wants operators whole unticks the box); symbols that a screen reader has already turned into words
-before the text reaches the voice (NVDA does that at its higher punctuation levels).
+user who wants operators whole unticks the box; with it ticked "a == b" sounds like "a = b", "##" like "#" and
+"**kwargs" like "*kwargs"); a doubled slash in an address the link rule does not take ("file:///C:/x" is
+"file:/C:/x"); symbols that a screen reader has already turned into words before the text reaches the voice
+(NVDA does that at its higher punctuation levels).
 
 **Tests.** Unit tests for the examples, each exception, emoji, a sign glued to a number, a run carried over a
 cut, the switch off, the order in `apply_text_rules` (a link's "//" is gone before the rule runs) and the
