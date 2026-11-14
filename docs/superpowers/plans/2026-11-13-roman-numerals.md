@@ -93,7 +93,8 @@ The full text agents work under is `.superpowers/sdd/constraints-1.6.md`.
 
 **Interfaces:**
 - Consumes: `data/roman/lists.json` (keys `heading`, `titles_single_letter` [{`title`, `numerals`}], `regnal`,
-  `royal_titles`, `iv_before`, `iv_after_clear`, `iv_after_generic`; all lower case), the research note
+  `royal_titles`, `iv_before`, `iv_before_weak`, `iv_after_clear`, `iv_after_generic`, `iv_not_after`; all lower
+  case), the research note
   `docs/research/roman/2026-11-13-roman-numerals.md` (its "Sentences for testing"), `number_to_words`.
 - Produces: `std::wstring rewrite_roman_numerals(std::wstring_view text);` and
   `std::wstring ordinal_words(int n);` (1..99: "first", "twenty third", "ninety ninth"; anything else: empty) in
@@ -111,14 +112,18 @@ The behaviour is spec §3.4c, with these details:
   phrase from a list matches when the text before the numeral, lower-cased and with single spaces, ends with it at
   a word boundary. Contexts are judged on the text as it came in, never on what the rule has already written.
 - Order: heading, ruler, intravenous, title; the first that applies wins; otherwise the text stays as written.
-- Heading: digits. A single I only if the first letter of the matched heading phrase in the text is a capital.
+- Heading: digits. A single I or X only if the first letter of the matched heading phrase in the text is a
+  capital ("Part I", "Title X", "WORLD WAR I"; not "in part I agree", not "reach level X").
 - Ruler: the name is a `regnal` entry (one or two words, the longest that matches). Output: "the " and
   `ordinal_words`, for values 2 to 99; a single V and X count; a single I only when the word before the name is
   one of `royal_titles` or a possessive follows the numeral. When "the" already stands between the name and the
-  numeral ("Henry the VIII"), only the ordinal is written. A numeral above 99 after a name stays as written.
-- Intravenous: the token "IV" or "iv". "I V" when the word before it is in `iv_before`, or the word after it is in
-  `iv_after_clear`, or the word after it is in `iv_after_generic` and there is no word before it or that word does
-  not begin with a capital letter.
+  numeral ("Henry the VIII"), only the ordinal is written. A numeral above 99 after a name stays as written. A
+  single V or X that is followed by a full stop, whitespace and a capital letter is an initial and stays ("James
+  V. Forrestal"); the heading rule has no such exception ("Chapter V. The Journey" is chapter 5).
+- Intravenous: the token "IV" or "iv". "I V" when (a) the word before it is in `iv_before` and the word after it
+  is not in `iv_not_after`; or (b) the word after it is in `iv_after_clear`; or (c) the word after it is in
+  `iv_after_generic` and there is no word before it or the word before it is in `iv_before_weak`. Words are
+  compared in lower case. "The word after": separated by spaces only; a word that punctuation follows still counts.
 - Title: the text before ends with a `titles_single_letter` title and the numeral is a single V or X listed for
   it: "5" or "10".
 - Linear in the length of the text; no recursion; safe for any length and for text that is not English.

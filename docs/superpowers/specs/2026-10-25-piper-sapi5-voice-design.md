@@ -829,17 +829,20 @@ these that applies:
 
 1. **Heading words.** The words before the numeral end in a heading word or phrase (compared without case:
    chapter, part, world war, super bowl, ...): the numeral becomes its number in digits. "Chapter IV" → "Chapter
-   4", "World War I" → "World War 1", "Super Bowl LVIII" → "Super Bowl 58", "Title IX" → "Title 9". A single I only
-   when the heading word begins with a capital letter ("Part I", but not "in part I agree").
+   4", "World War I" → "World War 1", "Super Bowl LVIII" → "Super Bowl 58", "Title IX" → "Title 9". A single I or
+   X only when the heading word begins with a capital letter ("Part I", "Title X"; but "in part I agree" has the
+   pronoun and "reach level X to unlock it" a placeholder).
 2. **Rulers.** The word or words before the numeral are a regnal name (henry, louis, john paul, ...): the numeral
    becomes "the" and its ordinal in words, for values 2 to 99. "Henry VIII" → "Henry the eighth", "Louis XIV's
    court" → "Louis the fourteenth's court", "Pius X" → "Pius the tenth". A single I only when a royal title (king,
    queen, pope, ...) stands right before the name or a possessive follows the numeral ("Queen Elizabeth I",
-   "Charles I's"): "I told Charles I was leaving" has the pronoun.
+   "Charles I's"): "I told Charles I was leaving" has the pronoun. A single V or X followed by a full stop and a
+   word that begins with a capital letter is an initial and stays ("James V. Forrestal").
 3. **Intravenous.** "IV" (and "iv") becomes "I V" when the word before it is one of a short list (an, the, her,
-   via, ...), or the word after it is a clearly medical noun (drip, fluids, ...), or the word after it is a
-   generic one (line, bag, ...) and the word before it does not begin with a capital letter ("an IV line", but
-   "the Diablo IV line of products" stays a number).
+   via, ...) and the word after it is not one that means the number ("the IV chord", "the IV Corps"); or the word
+   after it is a clearly medical noun (drip, fluids, ...); or the word after it is a generic one (line, access,
+   use, ...) and either no word stands before "IV" or that word is one of a list of prepositions and clinical
+   verbs ("placed IV line", "for IV use", "of IV drug use"). "Diablo IV access" and "diablo IV team" stay numbers.
 4. **Titles.** A single V or X after one of the listed titles (compared without case; each title says which of
    the two it takes): its number in digits. "Grand Theft Auto V" → "Grand Theft Auto 5", "final fantasy X" →
    "final fantasy 10".
@@ -850,8 +853,9 @@ by eSpeak NG when that rule is off, so a Roman numeral sounds like the same numb
 are written in words because eSpeak NG reads "8th" but not "8th's".
 
 **The lists** (heading words, titles with their letters, regnal names, royal titles, the words around "IV") are
-compiled into the engine, as the swear words are, from `docs/research/roman/lists.json`; the note beside it has
-the sources, what was kept out and why, and the sentences the unit tests use.
+compiled into the engine, as the swear words are, from `data/roman/lists.json`; the research note
+`docs/research/roman/2026-11-13-roman-numerals.md` has the sources, what was kept out and why, the changes made
+on review, and the sentences the unit tests use.
 
 **Not in 1.6.** Ordinals for generations ("John Smith III" is "three"); numerals before their noun ("the IV
 Corps"); Roman years ("MCMXCIX" is spelled); a single I after a title ("Final Fantasy I"); lower-case numerals

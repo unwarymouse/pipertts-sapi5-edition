@@ -1,0 +1,465 @@
+{
+  "heading": [
+    "act",
+    "amendment",
+    "annex",
+    "article",
+    "book",
+    "canto",
+    "category",
+    "chapter",
+    "division",
+    "episode",
+    "grade",
+    "level",
+    "mk",
+    "part",
+    "phase",
+    "plate",
+    "protocol",
+    "psalm",
+    "scene",
+    "schedule",
+    "section",
+    "stage",
+    "super bowl",
+    "tier",
+    "title",
+    "type",
+    "vol",
+    "volume",
+    "world war",
+    "wrestlemania"
+  ],
+  "titles_single_letter": [
+    {
+      "title": "atlas",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "battlefield",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "breath of fire",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "civ",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "civilization",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "dragon quest",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "title": "elder scrolls",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "final fantasy",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "title": "gradius",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "grand theft auto",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "gta",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "iphone",
+      "numerals": [
+        "X"
+      ]
+    },
+    {
+      "title": "king's quest",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "mac os",
+      "numerals": [
+        "X"
+      ]
+    },
+    {
+      "title": "metal gear solid",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "might and magic",
+      "numerals": [
+        "V",
+        "X"
+      ]
+    },
+    {
+      "title": "quest for glory",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "ridge racer",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "rocky",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "samurai shodown",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "saturn",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "shin megami tensei",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "soulcalibur",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "space quest",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "star ocean",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "star trek",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "street fighter",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "suikoden",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "ultima",
+      "numerals": [
+        "V"
+      ]
+    },
+    {
+      "title": "wizardry",
+      "numerals": [
+        "V"
+      ]
+    }
+  ],
+  "regnal": [
+    "abdullah",
+    "afonso",
+    "albert",
+    "alexander",
+    "alfonso",
+    "amenhotep",
+    "anastasius",
+    "andronicus",
+    "antiochus",
+    "artaxerxes",
+    "augustus",
+    "basil",
+    "bayezid",
+    "bela",
+    "benedict",
+    "boleslaw",
+    "boniface",
+    "boris",
+    "carl",
+    "carlos",
+    "carol",
+    "casimir",
+    "catherine",
+    "celestine",
+    "charles",
+    "christian",
+    "clement",
+    "cleopatra",
+    "conrad",
+    "constantine",
+    "cyrus",
+    "damasus",
+    "darius",
+    "david",
+    "edmund",
+    "edward",
+    "elizabeth",
+    "eric",
+    "erik",
+    "eugene",
+    "felipe",
+    "felix",
+    "ferdinand",
+    "francis",
+    "franz",
+    "franz joseph",
+    "frederick",
+    "frederik",
+    "friedrich",
+    "gelasius",
+    "george",
+    "gregory",
+    "guillaume",
+    "gustaf",
+    "gustav",
+    "haakon",
+    "hadrian",
+    "hans adam",
+    "harald",
+    "harold",
+    "hassan",
+    "henri",
+    "henry",
+    "heraclius",
+    "honorius",
+    "humbert",
+    "innocent",
+    "isabella",
+    "ivan",
+    "james",
+    "jean",
+    "john",
+    "john paul",
+    "joseph",
+    "juan carlos",
+    "julius",
+    "justinian",
+    "kenneth",
+    "leo",
+    "leopold",
+    "letsie",
+    "louis",
+    "lucius",
+    "ludwig",
+    "magnus",
+    "manuel",
+    "marcellus",
+    "margrethe",
+    "maria",
+    "martin",
+    "mary",
+    "matthias",
+    "maximilian",
+    "mehmed",
+    "mehmet",
+    "michael",
+    "mohammed",
+    "mswati",
+    "murad",
+    "napoleon",
+    "nicholas",
+    "nikephoros",
+    "olaf",
+    "olav",
+    "oscar",
+    "osman",
+    "otto",
+    "paul",
+    "pedro",
+    "pelagius",
+    "peter",
+    "philip",
+    "philippe",
+    "pius",
+    "psamtik",
+    "ptolemy",
+    "rama",
+    "rameses",
+    "ramesses",
+    "ramses",
+    "richard",
+    "robert",
+    "rudolf",
+    "rudolph",
+    "selim",
+    "sergius",
+    "seti",
+    "shapur",
+    "sigismund",
+    "simeon",
+    "sixtus",
+    "stanislaus",
+    "stephen",
+    "suleiman",
+    "theodosius",
+    "thutmose",
+    "tupou",
+    "umberto",
+    "urban",
+    "victor emmanuel",
+    "wenceslaus",
+    "wilhelm",
+    "willem",
+    "william",
+    "xerxes"
+  ],
+  "royal_titles": [
+    "caliph",
+    "czar",
+    "czarina",
+    "emperor",
+    "empress",
+    "kaiser",
+    "king",
+    "pharaoh",
+    "pope",
+    "queen",
+    "shah",
+    "sultan",
+    "tsar",
+    "tsarina"
+  ],
+  "iv_before": [
+    "a",
+    "an",
+    "her",
+    "his",
+    "my",
+    "our",
+    "peripheral",
+    "the",
+    "their",
+    "via",
+    "your"
+  ],
+  "iv_after_clear": [
+    "acetaminophen",
+    "antibiotic",
+    "antibiotics",
+    "bolus",
+    "boluses",
+    "cannula",
+    "cannulas",
+    "catheter",
+    "catheters",
+    "chemotherapy",
+    "contrast",
+    "drip",
+    "drips",
+    "fluid",
+    "fluids",
+    "heparin",
+    "hydration",
+    "infusion",
+    "infusions",
+    "injection",
+    "injections",
+    "insertion",
+    "ketamine",
+    "medication",
+    "medications",
+    "morphine",
+    "needle",
+    "needles",
+    "nutrition",
+    "saline",
+    "sedation",
+    "steroids",
+    "therapy",
+    "tubing",
+    "vitamin",
+    "vitamins"
+  ],
+  "iv_after_generic": [
+    "access",
+    "administration",
+    "bag",
+    "bags",
+    "dose",
+    "doses",
+    "drug",
+    "drugs",
+    "form",
+    "line",
+    "lines",
+    "placement",
+    "pole",
+    "poles",
+    "port",
+    "ports",
+    "pump",
+    "pumps",
+    "push",
+    "route",
+    "site",
+    "sites",
+    "solution",
+    "solutions",
+    "stand",
+    "start",
+    "team",
+    "treatment",
+    "treatments",
+    "use"
+  ]
+}
