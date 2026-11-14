@@ -72,7 +72,8 @@ static Result synthesize(piper_synthesizer* synth, const char* text) {
 }
 
 // The phonemes of a whole text, every chunk's array as libpiper returns it (each phoneme repeated once per id, groups
-// separated by a 0): two texts that are spoken alike give equal arrays.
+// separated by a 0): two texts that are spoken alike give equal arrays. Empty unless the synthesis ended with
+// PIPER_DONE: an error is no empty success, so two failed texts never compare equal by accident.
 static std::u32string phonemes_of(piper_synthesizer* synth, const char* text) {
     std::u32string all;
     piper_synthesize_options opts = piper_default_synthesize_options(synth);
@@ -84,6 +85,10 @@ static std::u32string phonemes_of(piper_synthesizer* synth, const char* text) {
         rc = piper_synthesize_next(synth, &chunk);
         if ((rc == PIPER_OK || rc == PIPER_DONE) && chunk.phonemes)
             all.append(chunk.phonemes, chunk.num_phonemes);
+    }
+    if (rc != PIPER_DONE) {
+        std::printf("  synthesis of \"%s\" ended with %d, not done\n", text, rc);
+        return {};
     }
     return all;
 }
@@ -283,12 +288,16 @@ int wmain(int argc, wchar_t** argv) {
     while (!roman.empty() && edge(roman.back())) roman.pop_back();
     while (!roman.empty() && edge(roman.front())) roman.erase(roman.begin());
     std::printf("  \"roman\": %s\n", utf8(roman).c_str());
-    const auto has_roman = [&](const char* text) {
+    const auto reduced_of = [&](const char* text) {
         const std::u32string r = reduced(phonemes_of(synth, text));
         std::printf("  \"%s\": %s\n", text, utf8(r).c_str());
+        return r;
+    };
+    const auto contains_roman = [&](const std::u32string& r) {
         return !roman.empty() && r.find(roman) != std::u32string::npos;
     };
-    CHECK(roman.size() >= 4 && has_roman("a roman road."), "the phonemes of \"roman\" are found in \"a roman road.\"");
+    CHECK(roman.size() >= 4 && contains_roman(reduced_of("a roman road.")),
+          "the phonemes of \"roman\" are found in \"a roman road.\"");
     const auto same = [&](const char* a, const char* b) {
         const std::u32string pa = phonemes_of(synth, a), pb = phonemes_of(synth, b);
         if (pa != pb) std::printf("  \"%s\": %s\n  \"%s\": %s\n", a, utf8(reduced(pa)).c_str(), b, utf8(reduced(pb)).c_str());
@@ -297,8 +306,10 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(same("Diablo IV.", "Diablo 4."), "\"Diablo IV.\" has the phonemes of \"Diablo 4.\"");
     CHECK(same("World War II.", "World War 2."), "\"World War II.\" has the phonemes of \"World War 2.\"");
     CHECK(same("Civilization VI.", "Civilization 6."), "\"Civilization VI.\" has the phonemes of \"Civilization 6.\"");
-    CHECK(roman.size() >= 4 && !has_roman("Rocky III, Chapter IV and Part II."),
-          "the phonemes of \"roman\" are not in \"Rocky III, Chapter IV and Part II.\"");
+    // A synthesis that failed gives no phonemes, which would hold no "roman" either: the result must not be empty.
+    const std::u32string numerals = reduced_of("Rocky III, Chapter IV and Part II.");
+    CHECK(roman.size() >= 4 && !numerals.empty() && !contains_roman(numerals),
+          "the phonemes of \"roman\" are not in \"Rocky III, Chapter IV and Part II.\" (and it has phonemes)");
 
     piper_free(synth);
     std::printf(g_failures ? "LIBPIPER TEST FAIL (%d)\n" : "LIBPIPER TEST PASS\n", g_failures);

@@ -79,6 +79,10 @@ LIBPIPER_FILES = ("bin/piper.dll", "bin/onnxruntime.dll", "bin/onnxruntime_provi
 # eSpeak NG as libpiper's CMakeLists.txt pins it, cloned and built by the libpiper build. Its English dictionary is
 # compiled again from its sources with patches/espeak-ng applied (spec 3.4c), by the build's own espeak-ng.exe.
 ESPEAK_COMMIT = "212928b394a96e8fd2096616bfd54e17845c48f6"
+# Upstream's en_dict at that commit (checked 2026-11-13): the unpatched sources must compile to this very file, so the
+# proof that the procedure reproduces upstream rests on these numbers, not on whatever build/libpiper-install holds.
+UPSTREAM_EN_DICT_SIZE = 168_204
+UPSTREAM_EN_DICT_SHA256 = "1053f74a34af38abb6fbd64b7838dacbc655a687c48ce1bb663d364a127b05de"
 ESPEAK_PATCHES = ROOT / "patches" / "espeak-ng"
 ESPEAK_SRC = BUILD / "libpiper" / "espeak_ng" / "src" / "espeak_ng_external"
 ESPEAK_EXE = BUILD / "libpiper" / "espeak_ng" / "src" / "espeak_ng_external-build" / "src" / "espeak-ng.exe"
@@ -257,14 +261,23 @@ def compile_english_dictionary(upstream_data: Path, dest_data: Path) -> dict:
     if changed:
         sys.exit(f"compiling eSpeak NG's unpatched English sources did not reproduce the installed data ({', '.join(changed)} "
                  f"differ, in {work}): the dictionary cannot be patched by this procedure")
-    print(f"  unpatched: en_dict is upstream's byte for byte ({sha256(upstream_data / 'en_dict')})")
+    unpatched = work / "espeak-ng-data" / "en_dict"
+    if unpatched.stat().st_size != UPSTREAM_EN_DICT_SIZE or sha256(unpatched) != UPSTREAM_EN_DICT_SHA256:
+        sys.exit(f"compiling eSpeak NG's unpatched English sources gave an en_dict of {unpatched.stat().st_size:,} bytes, "
+                 f"sha256 {sha256(unpatched)}, not upstream's ({UPSTREAM_EN_DICT_SIZE:,} bytes, "
+                 f"{UPSTREAM_EN_DICT_SHA256}): the dictionary cannot be patched by this procedure")
+    print(f"  unpatched: en_dict is upstream's byte for byte ({UPSTREAM_EN_DICT_SIZE:,} bytes, {UPSTREAM_EN_DICT_SHA256})")
     # GIT_CEILING_DIRECTORIES: git must not find this repository above build/ and read the patch's paths against it.
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(BUILD))
     git = ["git", "apply", "--whitespace=nowarn"]
     for patch in patches:
         before = {p: (work / p).read_bytes() for p in sources}
-        subprocess.check_call(git + ["--check", str(patch)], cwd=str(work), env=env)
-        subprocess.check_call(git + [str(patch)], cwd=str(work), env=env)
+        # git prints why a patch does not apply; this step then ends in one sentence, not in a traceback.
+        if subprocess.call(git + ["--check", str(patch)], cwd=str(work), env=env) != 0:
+            sys.exit(f"patches/espeak-ng/{patch.name} does not apply to eSpeak NG {ESPEAK_COMMIT[:8]}'s English "
+                     f"dictionary sources (git's message above)")
+        if subprocess.call(git + [str(patch)], cwd=str(work), env=env) != 0:
+            sys.exit(f"patches/espeak-ng/{patch.name} passed git apply --check but could not be applied")
         if all((work / p).read_bytes() == b for p, b in before.items()):
             sys.exit(f"{patch.name} changed none of the English dictionary sources")
         print(f"  {patch.name}: applied")
