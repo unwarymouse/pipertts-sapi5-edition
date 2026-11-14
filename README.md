@@ -259,7 +259,10 @@ These rules change what Piper TTS says, never the text a program shows. They are
     as in 1.5.0, because it also means "visually impaired": "blind and VI users" is "blind and V I users".
   - A letter that is not clearly a numeral stays a letter: "Mega Man X", "Malcolm X", "Vitamin D", the word
     I in "I told Charles I was leaving" and "The Best Book I Read This Year", and a letter next to another
-    single capital letter ("Category I D"). A single C, D, L or M is never a numeral.
+    single capital letter ("Category I D"). A single C, D, L or M is never a numeral. The word I is looked
+    for only after a heading of one word: after two words, or after a royal title and a name, a single I is
+    the numeral ("World War I took four years" is "World War one took four years", "Queen Elizabeth I never
+    married" is "Queen Elizabeth the first never married").
   - Only the words joined to the numeral by one space count. NVDA puts two spaces between separate things on
     the screen, such as a table's column header and its cell, so "Title" above a cell "I Am Legend" does not
     make the I a number.
@@ -467,9 +470,15 @@ restore the file and allow it, and report the false alarm to the antivirus maker
   ("Henry V. The king" keeps the letter); "Chapter L" (a single L, C, D or M is never a numeral).
 - Letters that are read as numerals: "MK X" (Mortal Kombat) is "MK ten"; V for versus in a headline in
   capitals ("CHARLES V HARRY") is "the fifth"; an initial without its full stop after a ruler's name ("Paul V
-  Smith") is "the fifth"; lower-case "vi" (the editor) is "six".
+  Smith") is "the fifth"; lower-case "vi" (the editor) is "six"; the word I after a capitalized heading word,
+  when the verb after it is not one the voice knows ("In this Episode I sing" is "Episode one sing"); the
+  medical IV after "through" ("fluids through IV line" is "four line") and in Common's "w/ IV access"
+  ("with four access").
 - Numerals that keep the letter: "Type I diabetes" and "Category V" (type and category are not heading
-  words); a lone VI after a title the voice does not know ("Diablo VI" is spelled).
+  words); a lone VI after a title the voice does not know ("Diablo VI" is spelled); a single I after a
+  one-word heading when the word after it usually follows the word I ("Episode I made me cry", "Part I also
+  covers" keep the letter, although the number is meant); "Phase I B trials" keeps the letters (a single
+  capital letter after the numeral makes it a spelled word).
 - Saying a repeated symbol once: repeats with spaces between them stay (`* * *` is three asterisks); the rule
   does not tell code from prose, so `2 ** 10` is "two asterisk ten" (untick the box to hear operators whole);
   and symbols that the screen reader has already turned into words before the text reaches the voice (NVDA

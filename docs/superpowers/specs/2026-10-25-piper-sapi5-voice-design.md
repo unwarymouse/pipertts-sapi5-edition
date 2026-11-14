@@ -838,15 +838,13 @@ header, stays as written). Emphasis marks around a word or numeral are looked th
 `~` and the backtick directly before a word, or directly after a word or a numeral, are no part of it when the
 rule compares the words with its lists, and they count as a boundary before and after a numeral, so "*World War
 I*" is read as "World War I" and "an *IV* drip" as "an IV drip" (the marks stay in the text; §3.4d leaves one mark
-of each run). A single C, D, L or M is never a numeral. Two guards come first, for a single I, V or X:
+of each run). A single C, D, L or M is never a numeral. One guard comes first, for a single I, V or X:
 
 - **A spelled word is not a numeral.** It stays as written when the word before it is a single capital letter, or
   the word after it is a single capital letter other than A and I ("Category I D", "Scene X Y"; "Part I A New
   Hope" and "Chapter V I describe" go on to the parts below). This keeps what a user's own replacement may have
-  spelled.
-- **The pronoun.** A single I stays when the word after it, compared in lower case, is one of the words that
-  usually follow the pronoun (`after_pronoun_i`: am, think, read, ever, never, ...): "The Best Book I Read This
-  Year", "In this Part I argue that", "King Charles I think", "Queen Mary I never met".
+  spelled. (No listed phrase ends in a one-letter word, so the half for the letter before only guards future
+  list entries.)
 
 Then the first of these that applies:
 
@@ -857,6 +855,15 @@ Then the first of these that applies:
    written. A single I, V or X only when the phrase's first letter in the text is a capital ("Part I", "Volume V",
    "Title X"; but "in part I agree" has the pronoun, "volume V and temperature T" a variable and "reach level X to
    unlock it" a placeholder).
+   **The pronoun.** After a heading phrase of one word, a single I stays when the word after it, compared in lower
+   case, is one of the words that usually follow the pronoun (`after_pronoun_i`: am, think, read, ever, never, and
+   base-form verbs such as show, discuss, explain, describe, since a numeral as a subject takes "shows"): "The Best
+   Book I Read This Year", "In this Part I argue that", "In this Chapter I show how it works". After a phrase of
+   two or more words the numeral is near certain and the list holds words that follow a numeral as often (took,
+   made, never, also), so there is no such check: "World War I took four years" → "World War 1 took four years",
+   "Super Bowl I made history" → "Super Bowl 1 made history". The price after one word: a listed word keeps the
+   letter where the number is meant ("Episode I made me cry", "Part I also covers"), and a verb that is not listed
+   still converts ("In this Episode I sing" → "Episode one sing").
 2. **Rulers.** The word or words before the numeral are a regnal name written with a capital letter (Henry,
    Louis, John Paul, ...; "innocent IV" and "urban II" in lower case are not names): the numeral becomes "the" and
    its ordinal in words, for values 2 to 99. "Henry VIII" → "Henry the eighth", "Louis XIV's court" → "Louis the
@@ -865,7 +872,9 @@ Then the first of these that applies:
    V or X only for the rulers listed with that letter ("Henry V", "Pius X", "Frederik X"; "Michael X" and "Mary V"
    stay as written), and a single I never by the name alone. Any single letter counts when a royal title (king,
    queen, pope, ...) stands right before the name or a possessive follows the numeral ("Queen Elizabeth I", "King
-   Olav V", "Charles I's"): "I told Charles I was leaving" has the pronoun. A single V or X followed by a full stop
+   Olav V", "Charles I's"), whatever word follows, since the pronoun has no place there: "Queen Elizabeth I never
+   married" → "Queen Elizabeth the first never married", "Pope Leo I met Attila" → "Pope Leo the first met
+   Attila". Without either, "I told Charles I was leaving" has the pronoun. A single V or X followed by a full stop
    and a word that begins with a capital letter is an initial and stays ("James V. Forrestal").
 3. **Intravenous.** Nothing of this part applies when the word before "IV" makes it a number (`iv_not_before`:
    class, type, model, ...: "Class IV medications", "type IV therapy" stay). Otherwise "IV" (and "iv") becomes "I
