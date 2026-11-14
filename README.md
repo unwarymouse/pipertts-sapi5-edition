@@ -16,11 +16,12 @@ connection, and Piper TTS is free software under the GNU GPL v3.
   eight". The voice never says "roman" before a numeral any more.
 - Rulers and popes get "the" and an ordinal: "Henry VIII" is "Henry the eighth", "Pope Leo XIV" is "Pope Leo
   the fourteenth".
-- A single V or X after a known title is its number: "Grand Theft Auto V" is "Grand Theft Auto five", "Final
-  Fantasy X" is "Final Fantasy ten".
+- A single V or X, or VI, after a known title is its number: "Grand Theft Auto V" is "Grand Theft Auto five",
+  "Final Fantasy X" is "Final Fantasy ten", "Civilization VI" is "Civilization six".
 - The medical IV is spelled: "an IV drip" is "an I V drip".
-- Letters that are not numerals stay letters: "Mega Man X", "Malcolm X", "Vitamin D", and the word I in "I
-  told Charles I was leaving".
+- Letters that are not numerals stay letters: "Mega Man X", "Malcolm X", "Vitamin D", the word I in "I told
+  Charles I was leaving" and in "The Best Book I Read This Year", and a lone VI, which is spelled as before
+  ("blind and VI users" is "blind and V I users").
 - English voices only. Nothing to set: there is no new control in the settings window. A hidden switch turns
   the new rule off (see "Roman numerals" under Speech text tab).
 
@@ -239,27 +240,34 @@ These rules change what Piper TTS says, never the text a program shows. They are
   always read the voice's own way.
 - **Roman numerals** (since 1.6.0; English voices only; on, with no box on the tab): a Roman numeral written in
   capital letters is read as a number.
-  - After a heading word such as Chapter, Part, Act, Title, World War or Super Bowl it is the plain number:
-    "Chapter IV" is "chapter four", "World War II" "World War two", "Super Bowl LVIII" "Super Bowl fifty
-    eight".
+  - After a heading word such as Chapter, Part, Act, Title, World War or Super Bowl it is the plain number, up
+    to 89: "Chapter IV" is "chapter four", "World War II" "World War two", "Super Bowl LVIII" "Super Bowl fifty
+    eight". A single I, V or X counts only when the heading word begins with a capital letter: "Volume V" is
+    "Volume five", but "volume V" stays a letter.
   - After a ruler's name it is "the" and an ordinal: "Henry VIII" is "Henry the eighth", "Louis XIV's court"
-    "Louis the fourteenth's court", "Pope Leo XIV" "Pope Leo the fourteenth".
-  - A single V or X after a title the voice knows is its number: "Grand Theft Auto V" is "Grand Theft Auto
-    five", "Final Fantasy X" "Final Fantasy ten".
+    "Louis the fourteenth's court", "Pope Leo XIV" "Pope Leo the fourteenth", "Hans-Adam II" "Hans-Adam the
+    second".
+  - A single V or X, or VI, after a title the voice knows is its number: "Grand Theft Auto V" is "Grand Theft
+    Auto five", "Final Fantasy X" "Final Fantasy ten", "Civilization VI" "Civilization six".
   - The medical IV is spelled: "an IV drip" is "an I V drip", and so are "IV fluids" and "IV access
-    obtained".
+    obtained". After a word such as class or type it is a number: "Class IV medications".
   - Other numerals from 2 to 49 are read as their number ("Diablo IV" is "Diablo four", "Final Fantasy VII"
-    "Final Fantasy seven"), and the voice never says "roman".
-  - A letter that is not clearly a numeral stays a letter: "Mega Man X", "Malcolm X", "Vitamin D", and the
-    word I in "I told Charles I was leaving". A single C, D, L or M is never a numeral.
+    "Final Fantasy seven"), and the voice never says "roman". The exception is a lone VI, which is spelled
+    as in 1.5.0, because it also means "visually impaired": "blind and VI users" is "blind and V I users".
+  - A letter that is not clearly a numeral stays a letter: "Mega Man X", "Malcolm X", "Vitamin D", the word
+    I in "I told Charles I was leaving" and "The Best Book I Read This Year", and a letter next to another
+    single capital letter ("Category I D"). A single C, D, L or M is never a numeral.
+  - Only the words joined to the numeral by one space count. NVDA puts two spaces between separate things on
+    the screen, such as a table's column header and its cell, so "Title" above a cell "I Am Legend" does not
+    make the I a number.
 
   To turn this rule off, add `"roman_numerals": false` to `%LOCALAPPDATA%\Piper TTS\lexicon.json` (with a
   comma between it and the next entry), with the settings window closed. The window has no control for it
   and keeps the value it finds when it saves. If the file is not there yet, create it with only
   `{ "roman_numerals": false }` in it: every other rule keeps its default. To turn the rule on again, change
   `false` to `true` or delete that entry. The change applies from the next thing a program says. Even with
-  the rule off, numerals from 2 to 49 are read as their number and "roman" is never said, because that part
-  is in the voice's pronunciation dictionary.
+  the rule off, numerals from 2 to 49 (but a lone VI) are read as their number and "roman" is never said,
+  because that part is in the voice's pronunciation dictionary.
 - **Shorten runs of symbols to three characters** (on at first; all voices): a run of more than three
   characters that are neither letters, digits nor spaces is spoken as its first three, so
   `Wow!!!!!!!! Really????????` becomes "Wow!!! Really???" and a line of `--------` or a row of emoji does
@@ -437,11 +445,16 @@ restore the file and allow it, and report the false alarm to the antivirus maker
   may still say their own word for "roman" before a numeral.
 - Roman numerals that are read wrongly: a generation after a family name ("John Smith III" is "John Smith
   three", not "the third"); a numeral before its noun ("the IV Corps" is "the four Corps"); years
-  ("MCMXCIX" is spelled); a single I after a title ("Final Fantasy I"); a capitalized heading word before the
-  word I ("Act I think is best" becomes "Act one think");
-  "the IV" meaning the fourth part ("the IV stands for four" spells it); a ruler with a single letter the
-  voice does not know ("Olav V" is known, "John V" stays a letter); a single-letter ruler at the end of a
-  sentence ("Henry V. The king" keeps the letter); "Chapter L" (a single L, C, D or M is never a numeral).
+  ("MCMXCIX" is spelled), and any numeral of 90 or more after a heading word ("Psalm CXIX" is spelled); a
+  single I after a title ("Final Fantasy I"); "the IV" meaning the fourth part ("the IV stands for four"
+  spells it); "Give Henry the IV now" is "Give Henry the fourth now"; a ruler with a single letter the voice
+  does not know ("Olav V" is known, "John V" stays a letter); a single-letter ruler at the end of a sentence
+  ("Henry V. The king" keeps the letter); "Chapter L" (a single L, C, D or M is never a numeral).
+- Letters that are read as numerals: "MK X" (Mortal Kombat) is "MK ten"; V for versus in a headline in
+  capitals ("CHARLES V HARRY") is "the fifth"; an initial without its full stop after a ruler's name ("Paul V
+  Smith") is "the fifth"; lower-case "vi" (the editor) is "six".
+- Numerals that keep the letter: "Type I diabetes" and "Category V" (type and category are not heading
+  words); a lone VI after a title the voice does not know ("Diablo VI" is spelled).
 - 64-bit Windows 10 or 11 only, and the programs are not code-signed (see Install).
 
 ## Build from source
@@ -469,14 +482,16 @@ From the repository root, in this order (the elevated steps need a command promp
    upstream's `en_dict` byte for byte, then the patched ones. `--from <dir>` copies an existing libpiper
    install tree instead; it must be a patched build's (one whose `piper.h` has `piper_synthesize_cancel`),
    with the patched dictionary and the record beside it that this step writes. `build` refuses a
-   `third_party\libpiper` whose dictionary was not made this way.
+   `third_party\libpiper` whose dictionary was not made this way, and `installer` a `dist\stage` whose
+   dictionary is not that one (run `stage` again).
 3. `python build.py build`: `build\x64` and `build\x86` with Ninja and MSVC.
 4. `python build.py test`: first `tools/gen_roman_lists.py --check` (the Roman numeral word lists compiled
    into the engine, `src/common/roman_lists.inc`, must match `data/roman/lists.json`; without `--check` the
    tool writes the file again), then unit tests (x64 and x86), the host test, the libpiper test (the patched
    API on the included voice: thread counts, a cancel from a second thread, reuse after a cancel; and the
-   patched dictionary: "Diablo IV", "World War II" and "Civilization VI" give the phonemes of the same words
-   with digits, and the phonemes of "roman" are missing from a phrase full of numerals)
+   patched dictionary: "Diablo IV" and "World War II" give the phonemes of the same words with digits, "blind
+   and VI users" the sounds of "blind and V I users" and not those of "blind and 6 users", and the phonemes of
+   "roman" are missing from a phrase full of numerals)
    and the settings window's self-test, in the dark and the light theme.
    `python build.py bench` (not part of `test` or `all`): the synthesis benchmark, written to
    `build\bench\bench-<stamp>.csv`. It has six parts: 1 thread counts, 2 session options one at a time, 3 small
@@ -512,7 +527,7 @@ Repository layout:
 | `src/host/` | `PiperSapiHost.exe`, the synthesis host (libpiper and ONNX Runtime behind a named pipe) |
 | `src/settings/` | `PiperVoiceSettings.exe`, the settings window and the voice downloader |
 | `tests/` | unit tests (doctest), the host test, the libpiper test (`libpiper_test/`), the benchmark (`bench/`), the SAPI smoke test, test data |
-| `patches/` | `libpiper/`: the patch `build.py libpiper` applies to piper1-gpl v1.8.0 (session options and the cancel call); `espeak-ng/`: the patch it applies to eSpeak NG's English dictionary sources before it compiles the dictionary (no "roman", no spelled "VI") |
+| `patches/` | `libpiper/`: the patch `build.py libpiper` applies to piper1-gpl v1.8.0 (session options and the cancel call); `espeak-ng/`: the patch it applies to eSpeak NG's English dictionary sources before it compiles the dictionary (no "roman") |
 | `data/` | `bias/`: the Normalization bias dictionaries, installed as they are; `roman/lists.json`: the Roman numeral rule's word lists, compiled into the engine by `tools/gen_roman_lists.py` |
 | `installer/` | Inno Setup script, the installer's information page, the icon |
 | `tools/` | the installer test, the icon generator, the bias checker, the host log analyser (`analyze_host_log.py`), `gen_roman_lists.py` (writes `src/common/roman_lists.inc` from `data/roman/lists.json`; `--check` compares), `nvda_switch.ps1` (restarts NVDA off Piper TTS for a release, and back); `fetch` unpacks Inno Setup here |
