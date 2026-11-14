@@ -469,9 +469,10 @@ offset into the fragment's text for the events.
 
 Between the sentence splitter and the host, the engine rewrites what each piece *says* without
 touching the original text that events refer to (word and sentence events keep their original-text
-offsets; the spoken text may be longer or shorter). Order: web links → symbol runs (1.1) → repeated
-letters (1.2) → lexicon replacements → Roman numerals (1.6, §3.4c) → normalization bias (1.3: terms, units,
-patterns) → swear filter → long words (1.2) → numbers. Rules live in a per-user JSON file,
+offsets; the spoken text may be longer or shorter). Order: web links → symbol repeats (1.6, §3.4d) →
+symbol runs (1.1) → repeated letters (1.2) → lexicon replacements → Roman numerals (1.6, §3.4c) →
+normalization bias (1.3: terms, units, patterns) → swear filter → long words (1.2) → numbers. Rules live in a
+per-user JSON file,
 `%LOCALAPPDATA%\Piper TTS\lexicon.json`, written by the settings window and re-read by the engine when its
 modification time changes:
 
@@ -833,8 +834,11 @@ a numeral written in CAPITAL letters in strict modern form (the letters I, V, X,
 directly before it in the same piece and at the word after it. Those words are separated from the numeral and from
 each other by exactly one space (U+0020 or U+00A0): two or more spaces, a tab or a line break end the context,
 because NVDA joins separate screen elements with two spaces ("Title  I Am Legend", where "Title" is a column
-header, stays as written). A single C, D, L or M is never a numeral. Two guards come first, for a single I, V or
-X:
+header, stays as written). Emphasis marks around a word or numeral are looked through: one or more of `*`, `_`,
+`~` and the backtick directly before a word, or directly after a word or a numeral, are no part of it when the
+rule compares the words with its lists, and they count as a boundary before and after a numeral, so "*World War
+I*" is read as "World War I" and "an *IV* drip" as "an IV drip" (the marks stay in the text; §3.4d leaves one mark
+of each run). A single C, D, L or M is never a numeral. Two guards come first, for a single I, V or X:
 
 - **A spelled word is not a numeral.** It stays as written when the word before it is a single capital letter, or
   the word after it is a single capital letter other than A and I ("Category I D", "Scene X Y"; "Part I A New
@@ -899,6 +903,54 @@ dictionaries (Common, Medical, Computers) loaded as the engine loads them. The l
 "Diablo IV" with "Diablo 4", "World War II" with "World War 2", "blind and VI users" with "blind and V I users"
 (VI is spelled; compared without word gaps, since eSpeak NG says the letters as one word) and not with "blind and
 6 users", and finds the phonemes of the word "roman" in none of the numerals.
+
+### 3.4d A repeated symbol is said once (1.6, user request 2026-11-13)
+
+**The request.** "Add a new toggle to the settings, avoid excessive symbols repeats like ** is said as asterisk
+asterisk when the user only needs to hear just one asterisk."
+
+**What happened.** eSpeak NG names some symbols when they reach it and passes over others in silence. Checked
+with the user's voice on 2026-11-13: it says "asterisk" for `*`, "equals" for `=`, "plus" for `+`, "tilde" for
+`~`, "and" for `&`, "slash" for `/`, "hash" for `#`, "percent" for `%`, "dollar" for `$` and "at" for `@`, once
+for each character; it is silent for `-`, `_`, the backtick, `|`, `^`, `>`, quotes and brackets, and it uses `.`
+`!` `?` for the tone of the sentence. Markdown and code double the named ones all the time: "this is **bold**
+text" is "this is asterisk asterisk bold asterisk asterisk text", "a == b" is "a equals equals b", "// comment"
+is "slash slash comment". The symbol-run rule of 1.1 only cuts runs of more than three characters.
+
+**The rule `collapse_symbol_repeats`** (text_rules; every voice, as the symbol-run rule; the first of the
+shortening rules: right after the links and before the symbol runs; `TextRules::symbol_repeats`, on by default,
+`"symbol_repeats"` in `lexicon.json`). A run of two or more of the same symbol character becomes one: "**bold**"
+→ "*bold*", "a == b" → "a = b", "### Title" → "# Title", "a && b" → "a & b", "100%%" → "100%", "~~gone~~" →
+"~gone~". What a character is and what a symbol is are the symbol-run rule's (a code point with what extends it,
+so an emoji sequence is one character; letters, digits and whitespace are no symbols; a sign glued to a number
+is no symbol and ends a run). Two characters are the same when all their code points are: three of the same
+emoji become one.
+
+Left alone, repeated or not:
+
+- the marks that shape a sentence and that eSpeak NG does not name: `.` `,` `;` `:` `!` `?` `-`, the quotes `'` `"`
+  and the brackets `( ) [ ] { }`, with their typographic forms (`…` `–` `—` `‘` `’` `“` `”` `«` `»`). "Wait...
+  what?!" and "well--maybe" keep their pauses; the symbol-run rule still cuts "!!!!!!" to three;
+- a run of `+` right after a letter or a digit: "C++", "i++" and "Notepad++" are names and operators that are
+  said whole.
+
+A run that a piece cut hard by the splitter goes on with is still said once (the run state carries the last
+symbol character, as it carries the other shortening rules' runs).
+
+**The check box.** On the Speech text tab, on the row of "Shorten runs of symbols to three characters" and to its
+right, so the window does not grow: "Say a re&peated symbol once (** is one asterisk)" (Alt+P is free on the tab
+and in the window). It follows the symbol-run box in the Tab order, enables Apply like its neighbours, and is
+saved in `lexicon.json` with them. A file without the key means on.
+
+**Not in it.** Repeats with spaces between them ("* * *"); knowing code from prose ("2 ** 10" is "2 * 10": the
+user who wants operators whole unticks the box); symbols that a screen reader has already turned into words
+before the text reaches the voice (NVDA does that at its higher punctuation levels).
+
+**Tests.** Unit tests for the examples, each exception, emoji, a sign glued to a number, a run carried over a
+cut, the switch off, the order in `apply_text_rules` (a link's "//" is gone before the rule runs) and the
+lexicon round trip. The settings self-test checks the box: it is there, in the Tab order after the symbol-run
+box, with a free access key and room for its label, it enables Apply, and its value is read from and written to
+the file.
 
 ### 3.5 Registry layout written by the installer
 

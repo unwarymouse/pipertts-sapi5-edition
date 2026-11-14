@@ -22,8 +22,11 @@ connection, and Piper TTS is free software under the GNU GPL v3.
 - Letters that are not numerals stay letters: "Mega Man X", "Malcolm X", "Vitamin D", the word I in "I told
   Charles I was leaving" and in "The Best Book I Read This Year", and a lone VI, which is spelled as before
   ("blind and VI users" is "blind and V I users").
-- English voices only. Nothing to set: there is no new control in the settings window. A hidden switch turns
-  the new rule off (see "Roman numerals" under Speech text tab).
+- English voices only. Nothing to set for Roman numerals: they have no box in the settings window. A hidden
+  switch turns that rule off (see "Roman numerals" under Speech text tab).
+- A repeated symbol is said once: `this is **bold** text` is "this is asterisk bold asterisk text", not
+  "asterisk asterisk", and `a == b` is "a equals b". All voices. A new box on the Speech text tab, "Say a
+  repeated symbol once", ticked at first, turns it off (Alt+P).
 
 **1.5.0**
 
@@ -275,6 +278,18 @@ These rules change what Piper TTS says, never the text a program shows. They are
   fewer, words and numbers are left alone. Ratings such as ★★★★☆ are shortened too; untick the box to
   hear every character. While it is on, a replacement or swear word written with four or more symbols in
   a row cannot match: write its shortened form instead.
+- **Say a repeated symbol once (`**` is one asterisk)** (since 1.6.0; on at first; all voices; Alt+P; on the
+  same row as the box above, to its right): two or more of the same symbol in a row are said once. Markdown
+  and code double symbols all the time: `this is **bold** text` is "this is asterisk bold asterisk text",
+  `a == b` is "a equals b", `### Title` is "hash Title", `// comment` is "slash comment" and `100%%` is "100
+  percent". Three of the same emoji are one emoji. Two kinds of repeats are kept as written: the marks that
+  shape a sentence (full stops, commas, colons, semicolons, question and exclamation marks, hyphens and
+  dashes, quotes and brackets), so `Wait...` and `really??` keep their pause and tone; and a run of plus
+  signs right after a letter or digit, so `C++` and `Notepad++` are still "C plus plus" and "Notepad plus
+  plus". A sign before a number keeps its place: in `$$5` the second dollar belongs to the number, so both
+  are said. Untick the box to hear every symbol again, for example to hear `2 ** 10` as written. While it
+  is on, a replacement or swear word written with two of the same symbol in a row cannot match: write it
+  with one.
 - **Shorten runs of the same letter to three** (on at first; all voices): "wwww" is spoken as "www",
   "aaaaaaaaaaaaaaaa" as "aaa" and "soooooo" as "sooo". Capital and small letters count as the same letter;
   digits and symbols are left to their own rules, and a word with a digit in it (a hex number such as
@@ -405,9 +420,9 @@ command prompt as `Debug` is above.
   reg delete "HKCU\Software\Piper TTS\SAPI" /v QuickStart /f
   ```
 
-**The voice reads numbers digit by digit, says "bleep", says "link to ...", skips repeated punctuation
-or leaves out a long word.** These are the rules on the Speech text tab of Piper TTS Voice Settings;
-change or switch them off there.
+**The voice reads numbers digit by digit, says "bleep", says "link to ...", skips repeated punctuation,
+says a doubled symbol once or leaves out a long word.** These are the rules on the Speech text tab of
+Piper TTS Voice Settings; change or switch them off there.
 
 **A Roman numeral, or a letter that looks like one, is read wrongly.** "Henry the eighth", "chapter four" and
 "an I V drip" come from the Roman numeral rule (see Speech text tab), which has no box: it is turned off in
@@ -455,6 +470,10 @@ restore the file and allow it, and report the false alarm to the antivirus maker
   Smith") is "the fifth"; lower-case "vi" (the editor) is "six".
 - Numerals that keep the letter: "Type I diabetes" and "Category V" (type and category are not heading
   words); a lone VI after a title the voice does not know ("Diablo VI" is spelled).
+- Saying a repeated symbol once: repeats with spaces between them stay (`* * *` is three asterisks); the rule
+  does not tell code from prose, so `2 ** 10` is "two asterisk ten" (untick the box to hear operators whole);
+  and symbols that the screen reader has already turned into words before the text reaches the voice (NVDA
+  does that at its higher punctuation levels) are words by then, and the rule does not see them.
 - 64-bit Windows 10 or 11 only, and the programs are not code-signed (see Install).
 
 ## Build from source
