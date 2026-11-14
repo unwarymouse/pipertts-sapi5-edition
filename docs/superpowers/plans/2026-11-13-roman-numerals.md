@@ -169,3 +169,97 @@ and the new tests), `dist/` (built, not committed).
   built ones, that `dist\stage\espeak-ng-data\en_dict` is the patched dictionary, and that
   `dist\PiperTTS-Setup-1.5.0.exe` is untouched (72,078,605 bytes, SHA-256 `e006aa62...`). Do not run the installer.
 - [ ] **Step 5: Commit** the documents (the package is rebuilt by the controller from the final commit).
+
+---
+
+The tasks above were followed by two fix rounds (A after the task reviews, B after the final whole-branch
+review); what they changed is in spec section 3.4c and in the research note's last sections. Task 26 was added
+on 2026-11-13 at the user's request, for the same release.
+
+### Task 26: A repeated symbol is said once, with a check box on the Speech text tab
+
+The requirement is spec section 3.4d (`.superpowers/sdd/spec-3.4d.md` holds its text; your first step puts it
+into the spec). The user's words: "Add a new toggle to the settings, avoid excessive symbols repeats like ** is
+said as asterisk asterisk when the user only needs to hear just one asterisk."
+
+**Files:**
+- Modify: `docs/superpowers/specs/2026-10-25-piper-sapi5-voice-design.md` (insert section 3.4d right after 3.4c
+  and before "### 3.5"; the order sentence of 3.4a gains "symbol repeats (1.6, §3.4d)" before the symbol runs)
+- Modify: `src/common/text_rules.h`, `text_rules.cpp` (`collapse_symbol_repeats`, `TextRules::symbol_repeats`,
+  `RunState`, the call and the order comment in `apply_text_rules`), `src/common/lexicon.cpp` and its header
+  comment (`"symbol_repeats"`)
+- Modify: `src/settings/settings.rc`, `resource.h`, `text_page.cpp` (the check box), `main_dialog.cpp` (the
+  self-test: the Tab-order and access-key lists, a check of the new box)
+- Modify: `src/common/roman_numerals.cpp` and its header comment (emphasis marks, see below)
+- Test: `tests/unit/test_text_rules.cpp` (or the file that holds the symbol-run tests), `tests/unit/test_lexicon.cpp`,
+  `tests/unit/test_roman_numerals.cpp`
+- Modify: `README.md`, `HANDOFF.md` (what the voice does, the new box, the test tallies, checklist items)
+
+**Interfaces:**
+- Produces: `std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run = nullptr);` in namespace
+  `piper_sapi`; `TextRules::symbol_repeats` (bool, default true); `"symbol_repeats"` in `lexicon.json` (absent =
+  on); the control `IDC_SYMBOL_REPEATS`.
+- Consumes: the notions of `trim_symbol_runs` (what a character is, what a symbol is, a sign glued to a number):
+  reuse its helpers, do not copy them.
+
+The behaviour, exactly:
+
+- A run of two or more of the same symbol character becomes one character (the first, as written).
+- Never collapsed: `.` `,` `;` `:` `!` `?` `-` `'` `"` `(` `)` `[` `]` `{` `}` and `…` `–` `—` `‘` `’` `“` `”` `«`
+  `»`; and a run of `+` whose first `+` directly follows a letter or a digit ("C++", "i++", "Notepad++", "A++").
+  "++i" and "a ++ b" collapse.
+- Two characters are the same when all their code points are equal (an emoji sequence is compared whole).
+- A sign glued to a number is no symbol, as in `trim_symbol_runs`: say in the report what "$$5" and "##1" give,
+  and pin it with rows.
+- `run`: the rule reads from it the symbol character the text goes on with and leaves there the one the text
+  ends in (nothing when it ends in anything else), so a run cut by the splitter is said once. Choose the field's
+  type so that `RunState` stays cheap to copy; if only the first code point is kept, say so in a comment.
+- `apply_text_rules`: links → symbol repeats → symbol runs → repeated letters → replacements → Roman numerals →
+  bias → censor → long words → numbers. The rule runs for every voice. When `rules.symbol_repeats` is false the
+  rule's part of `run` is cleared, as the other shortening rules do.
+- Linear in the length of the text; safe for any text.
+
+Emphasis marks and the Roman numeral rule (`src/common/roman_numerals.cpp`, section 3.4c): Markdown wraps words in
+`*`, `_`, `~` and backticks ("**World War I**", "_Henry VIII_"), and after this task's rule one mark of each run is
+left. The Roman numeral rule must see through them: one or more of `*` `_` `~` and the backtick directly before a
+word, or directly after a word or a numeral, are not part of that word when the rule compares context words with
+its lists, and they count as a boundary before and after a numeral. They stay in the text as they are. Examples
+through `apply_text_rules`: "**World War I** began" → "*World War 1* began"; "_Henry VIII_ ruled" → "_Henry the
+eighth_ ruled"; "**Grand Theft Auto V**" → "*Grand Theft Auto 5*"; "an *IV* drip" → "an *I V* drip"; "**Category
+ID**" stays "*Category ID*" (and is spelled by the bias). Add these rows to `tests/unit/test_roman_numerals.cpp`,
+with the same texts at function level (two marks, since the collapse has not run there), and add one sentence to
+spec 3.4c saying that emphasis marks around a word or numeral are looked through.
+
+The check box:
+
+- `AUTOCHECKBOX "Say a re&peated symbol once (** is one asterisk)", IDC_SYMBOL_REPEATS` on the row of
+  `IDC_SYMBOLS` (y = 167), to its right; `IDC_SYMBOLS` gets narrower to make room. Both labels must have room at
+  this machine's scaling (the self-test's label-room check decides; if the long label does not fit, use "Say a
+  re&peated symbol once" and say so). The dialog's size does not change.
+- In the resource it follows `IDC_SYMBOLS`, so it is next in the Tab order. Alt+P must be free (the self-test's
+  access-key check decides).
+- `text_page.cpp`: read, apply and the "something changed" handler, exactly as `IDC_SYMBOLS` is handled.
+- The self-test (`main_dialog.cpp`): add the control to the Tab-order and access-key lists, and add one check in
+  the manner of the existing symbol-box check: a lexicon file with `"symbol_repeats": false` opens with the box
+  unticked and Apply disabled; ticking it enables Apply; a save writes `true`.
+
+- [ ] **Step 1:** the spec section and the order sentence.
+- [ ] **Step 2: failing unit tests** (at least 40 rows): "this is **bold** text" → "this is *bold* text"; "***" →
+  "*"; "a == b" → "a = b"; "a === b" → "a = b"; "### Title" → "# Title"; "a && b || c" → "a & b | c"; "// x" →
+  "/ x"; "100%% sure" → "100% sure"; "~~gone~~" → "~gone~"; "__init__" → "_init_"; three of the same emoji → one,
+  two different emoji stay; "C++ and i++" stays; "++i" → "+i"; "a ++ b" → "a + b"; "Wait... what?!" stays;
+  "well--maybe" stays; "really??" stays; `""` and "((x))" stay; "!!!!!!" stays here and is "!!!" through
+  `apply_text_rules`; "a * b" stays; "* * *" stays; a run carried over a cut ("ab**" then "**cd" with the state →
+  "ab*" and "cd"); the switch off; an empty text; a text of 100,000 asterisks → one. Through `apply_text_rules`:
+  "see https://example.com/a//b **now**" (the link rule first), "**Chapter IV**" (→ "*Chapter 4*" with the
+  Roman numeral rule), a voice that is not English still collapses.
+- [ ] **Step 3:** the rule, the switch, the lexicon key, the round-trip test.
+- [ ] **Step 4:** the check box and the self-test check; `python build.py build` (zero warnings).
+- [ ] **Step 5:** `python build.py test` three times: `ALL TESTS PASSED`; note the new tallies (unit cases and
+  assertions on x64 and x86, the self-test's check count).
+- [ ] **Step 6: README and HANDOFF.** README: the feature list of 1.6.0 gains the line; the Speech text tab
+  section describes the box with the examples and the two exceptions; Limitations gains what the spec lists
+  under "Not in it". HANDOFF: the opening paragraph, the State rows (Engine, Settings window, Unit tests, the
+  self-test row) and checklist items after the Roman numeral ones: "this is **bold** text" is "this is asterisk
+  bold asterisk text"; "C++" is still "C plus plus"; with the box unticked "**" is "asterisk asterisk" again.
+- [ ] **Step 7: Commit** (two commits: code, documents).
