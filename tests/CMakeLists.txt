@@ -7,6 +7,7 @@ add_executable(unit_tests
   unit/test_protocol.cpp
   unit/test_rate_map.cpp
   unit/test_resample.cpp
+  unit/test_roman_numerals.cpp
   unit/test_settings.cpp
   unit/test_speak_plan.cpp
   unit/test_synth_tuning.cpp

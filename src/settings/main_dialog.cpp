@@ -1315,6 +1315,40 @@ void check_bias_box(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t
     t.check(common, L"the bias drop-down: a lexicon file without \"bias\" (1.2), or with \"bias\": \"nonsense\", shows Common; Apply disabled");
 }
 
+// The 1.6 "roman_numerals" switch, which has no control (spec 3.4c), in a window opened on no stored settings (as
+// check_symbols_box) and on a lexicon file that says "roman_numerals": false: the window opens with Apply disabled (the
+// switch is no change), and unticking Numbers and applying writes "numbers": false with "roman_numerals" still false.
+void check_roman_switch_kept(HINSTANCE instance, const DialogContext& ctx, SelfTestLog& t) {
+    delete_user_settings(ctx.settings_key.c_str());
+    TextRules off;
+    off.roman_numerals = false;
+    std::string error;
+    const bool saved = save_lexicon(ctx.lexicon_path, off, error);
+    DialogContext window_ctx = ctx;
+    window_ctx.check_voice = false;
+    const HWND dlg = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, MainDialogProc, reinterpret_cast<LPARAM>(&window_ctx));
+    const auto* d = dlg ? reinterpret_cast<const MainDialog*>(GetWindowLongPtrW(dlg, DWLP_USER)) : nullptr;
+    const HWND page = d ? d->text.hwnd() : nullptr;
+    if (!saved || !page || !GetDlgItem(page, IDC_NUMBERS)) {
+        t.check(false, L"the roman_numerals switch: a window on a lexicon file with \"roman_numerals\": false opens (" + to_utf16(error) + L")");
+        if (dlg) DestroyWindow(dlg);
+        return;
+    }
+    const HWND apply = GetDlgItem(dlg, IDC_APPLY);
+    const bool unchanged = !IsWindowEnabled(apply);
+    CheckDlgButton(page, IDC_NUMBERS, BST_UNCHECKED);   // what a click does: the box unchecks itself and tells its page
+    click(page, IDC_NUMBERS);
+    click(dlg, IDC_APPLY);
+    TextRules back;
+    const bool kept = load_lexicon(ctx.lexicon_path, back, error) && !back.numbers && !back.roman_numerals &&
+                      read_bytes(ctx.lexicon_path).find("\"roman_numerals\": false") != std::string::npos;
+    DestroyWindow(dlg);
+    t.check(unchanged && kept,
+            L"the roman_numerals switch: a lexicon file with \"roman_numerals\": false opens with Apply disabled; unticking Numbers and "
+            L"applying writes \"numbers\": false and keeps \"roman_numerals\": false" +
+                failed_parts({{unchanged, L"Apply disabled"}, {kept, L"kept"}}));
+}
+
 // The dark window as WM_PRINT paints it, hidden as it is: a check box's label in the palette's text colour (the visual
 // style would draw it black), the tab strip on the palette's window colour with the selected tab drawn last, over its
 // neighbour, a disabled label in the palette's disabled colour, and the Speech text page's spin button (the long-word
@@ -1662,6 +1696,7 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     check_symbols_box(instance, ctx, t);
     check_filter_boxes(instance, ctx, t);
     check_bias_box(instance, ctx, t);
+    check_roman_switch_kept(instance, ctx, t);
     check_theme(instance, ctx, t);
     delete_user_settings(ctx.settings_key.c_str());
     DeleteFileW(ctx.lexicon_path.c_str());

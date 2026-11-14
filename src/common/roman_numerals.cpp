@@ -1,0 +1,279 @@
+// The speech text rule for Roman numerals (spec 3.4c, layer 2); see roman_numerals.h. One left-to-right scan that
+// copies the text it does not rewrite; every context is read from the text as it came in.
+#include "roman_numerals.h"
+#include <windows.h>
+#include <algorithm>
+#include <cwchar>
+#include <iterator>
+#include "text_rules.h"
+#include "text_split.h"
+
+namespace piper_sapi {
+
+namespace {
+
+struct RomanTitle { std::wstring_view title; bool v; bool x; };
+
+#include "roman_lists.inc"
+
+// No listed word is longer than this; a longer word ends the look back (or forward), so a numeral after a huge token
+// costs no more than one after a short one.
+constexpr size_t kMaxWordLength = 32;
+// The most words a numeral looks back at: a royal title, a name of two words and "the" ("Pope John Paul the I").
+constexpr size_t kMaxWordsBefore = 4;
+static_assert(kTitlesMaxWords <= kMaxWordsBefore && kHeadingWordsMaxWords <= kMaxWordsBefore && kRegnalNamesMaxWords + 2 <= kMaxWordsBefore);
+
+constexpr const wchar_t* kOrdinalUnits[] = {L"", L"first", L"second", L"third", L"fourth", L"fifth", L"sixth", L"seventh",
+                                            L"eighth", L"ninth", L"tenth", L"eleventh", L"twelfth", L"thirteenth",
+                                            L"fourteenth", L"fifteenth", L"sixteenth", L"seventeenth", L"eighteenth",
+                                            L"nineteenth"};
+constexpr const wchar_t* kOrdinalTens[] = {L"", L"", L"twentieth", L"thirtieth", L"fortieth", L"fiftieth", L"sixtieth",
+                                           L"seventieth", L"eightieth", L"ninetieth"};
+
+constexpr wchar_t kRightQuote = 0x2019;   // ’ : an apostrophe, a closing quote
+
+bool is_roman_letter(wchar_t c) { return c != 0 && std::wcschr(L"IVXLCDM", c) != nullptr; }
+bool is_apostrophe(wchar_t c) { return c == L'\'' || c == kRightQuote; }
+// What separates the words a phrase is made of: a space or a no-break space, nothing else.
+bool is_word_gap(wchar_t c) { return c == L' ' || c == 0x00A0; }
+bool is_word_char(wchar_t c) { return is_letter_or_digit(c) || is_apostrophe(c); }
+
+// What may stand right before a numeral: whitespace, an opening bracket or quote.
+bool opens_numeral(wchar_t c) {
+    return is_text_space(c) || (c != 0 && std::wcschr(L"([{<\"'", c) != nullptr) || c == 0x201C || c == 0x2018 || c == 0x00AB;
+}
+
+// The value of a numeral in strict modern form, M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3}); 0 for anything
+// else. Reads no more than 15 letters of `s`, however long it is.
+int roman_value(std::wstring_view s) {
+    size_t i = 0;
+    int value = 0;
+    const auto take = [&](wchar_t c) {
+        if (i < s.size() && s[i] == c) {
+            ++i;
+            return true;
+        }
+        return false;
+    };
+    for (int k = 0; k < 3 && take(L'M'); ++k) value += 1000;
+    const auto digit = [&](wchar_t one, wchar_t five, wchar_t ten, int unit) {
+        if (i + 1 < s.size() && s[i] == one && s[i + 1] == ten) {
+            i += 2;
+            value += 9 * unit;
+        } else if (i + 1 < s.size() && s[i] == one && s[i + 1] == five) {
+            i += 2;
+            value += 4 * unit;
+        } else {
+            if (take(five)) value += 5 * unit;
+            for (int k = 0; k < 3 && take(one); ++k) value += unit;
+        }
+    };
+    digit(L'C', L'D', L'M', 100);
+    digit(L'X', L'L', L'C', 10);
+    digit(L'I', L'V', L'X', 1);
+    return i == s.size() ? value : 0;
+}
+
+// A token that stands as a whole word: text[begin, end), then maybe a possessive up to `after`.
+struct Token {
+    size_t begin = 0, end = 0, after = 0;
+    bool possessive = false;
+};
+
+// Whether what follows text[end] lets the token end there (roman_numerals.h); sets the token's `after` and
+// `possessive`.
+bool closes_numeral(std::wstring_view t, Token& tok) {
+    const size_t end = tok.end;
+    tok.after = end;
+    if (end == t.size()) return true;
+    const wchar_t c = t[end];
+    if (is_text_space(c) || (c != 0 && std::wcschr(L".,;:!?)]\"", c) != nullptr) || c == 0x201D || c == 0x00BB) return true;
+    if (!is_apostrophe(c)) return false;
+    if (end + 1 < t.size() && t[end + 1] == L's' && (end + 2 == t.size() || !is_letter_or_digit(t[end + 2]))) {
+        tok.after = end + 2;
+        tok.possessive = true;
+        return true;
+    }
+    return end + 1 == t.size() || !is_letter_or_digit(t[end + 1]);   // a closing quote
+}
+
+// A word next to the token: its text lower case (ASCII; U+2019 as '), its first character as written. `readable` is
+// false for a word longer than any listed one, which matches nothing.
+struct Word {
+    std::wstring lower;
+    wchar_t first = 0;
+    bool readable = true;
+};
+
+std::wstring lower_word(std::wstring_view w) {
+    std::wstring l(w);
+    for (wchar_t& c : l) {
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        else if (c == kRightQuote) c = L'\'';
+    }
+    return l;
+}
+
+// The words before text[at], nearest first: each separated from the next by spaces only, as many as `words` holds.
+// The look ends at anything else, and after a word too long to be listed.
+size_t words_before(std::wstring_view t, size_t at, Word (&words)[kMaxWordsBefore]) {
+    size_t count = 0;
+    size_t pos = at;
+    while (count < kMaxWordsBefore) {
+        size_t gap = pos;
+        while (gap > 0 && is_word_gap(t[gap - 1])) --gap;
+        if (gap == pos || gap == 0) break;           // no space before, or nothing before the spaces
+        const size_t end = gap;
+        size_t stop = end;
+        if (t[stop - 1] == L'.') --stop;             // one full stop may end a word
+        size_t begin = stop;
+        while (begin > 0 && is_word_char(t[begin - 1]) && stop - begin <= kMaxWordLength) --begin;
+        if (stop - begin > kMaxWordLength) {         // too long to be listed: a word, but one that matches nothing
+            words[count++] = Word{{}, 0, false};
+            break;
+        }
+        while (begin < stop && is_apostrophe(t[begin])) ++begin;   // an opening quote is no part of the word
+        if (begin == stop) break;                     // no word
+        words[count++] = Word{lower_word(t.substr(begin, end - begin)), t[begin], true};
+        pos = begin;   // the next word must be joined to this one by spaces alone: the loop's first test
+    }
+    return count;
+}
+
+// The word after text[from]: spaces, then a run of letters, digits and apostrophes, lower case; empty when there is
+// none or it is too long to be listed. Punctuation after it does not matter.
+std::wstring word_after(std::wstring_view t, size_t from) {
+    size_t begin = from;
+    while (begin < t.size() && is_word_gap(t[begin])) ++begin;
+    if (begin == from) return {};
+    size_t end = begin;
+    while (end < t.size() && is_word_char(t[end]) && end - begin <= kMaxWordLength) ++end;
+    if (end - begin > kMaxWordLength) return {};
+    return lower_word(t.substr(begin, end - begin));
+}
+
+template <size_t N> bool listed(const std::wstring_view (&list)[N], std::wstring_view w) {
+    return std::binary_search(std::begin(list), std::end(list), w);
+}
+
+// The phrase of `count` words starting `from` words back (words[from] is its last word), lower case, single spaces;
+// empty when a word of it is too long or missing.
+std::wstring phrase(const Word* words, size_t n, size_t from, size_t count) {
+    if (from + count > n) return {};
+    std::wstring p;
+    for (size_t k = from + count; k-- > from;) {
+        if (!words[k].readable) return {};
+        if (!p.empty()) p += L' ';
+        p += words[k].lower;
+    }
+    return p;
+}
+
+// The most words of a listed phrase that the words before end in, from `from` back: 0 when none.
+template <size_t N> size_t longest_match(const std::wstring_view (&list)[N], size_t max_words, const Word* words, size_t n, size_t from) {
+    for (size_t k = std::min(max_words, n > from ? n - from : 0); k > 0; --k) {
+        const std::wstring p = phrase(words, n, from, k);
+        if (!p.empty() && listed(list, p)) return k;
+    }
+    return 0;
+}
+
+const RomanTitle* title_match(const Word* words, size_t n) {
+    for (size_t k = std::min(kTitlesMaxWords, n); k > 0; --k) {
+        const std::wstring p = phrase(words, n, 0, k);
+        const auto it = std::lower_bound(std::begin(kTitles), std::end(kTitles), p,
+                                         [](const RomanTitle& t, const std::wstring& w) { return t.title < w; });
+        if (!p.empty() && it != std::end(kTitles) && it->title == p) return &*it;
+    }
+    return nullptr;
+}
+
+// A single V or X followed by a full stop, whitespace and a capital letter: an initial ("James V. Forrestal").
+bool initial_follows(std::wstring_view t, size_t end) {
+    if (end + 1 >= t.size() || t[end] != L'.' || !is_text_space(t[end + 1])) return false;
+    size_t next = end + 1;
+    while (next < t.size() && is_text_space(t[next])) ++next;
+    return next < t.size() && IsCharUpperW(t[next]);
+}
+
+bool intravenous(std::wstring_view t, const Token& tok, const Word* words, size_t n) {
+    const std::wstring before = n > 0 && words[0].readable ? words[0].lower : std::wstring();
+    const std::wstring after = word_after(t, tok.after);
+    if (n > 0 && listed(kIvBefore, before) && !listed(kIvNotAfter, after)) return true;
+    if (listed(kIvAfterClear, after)) return true;
+    return listed(kIvAfterGeneric, after) && (n == 0 || listed(kIvBeforeWeak, before));
+}
+
+// What the token text[tok.begin, tok.end) becomes; empty: it stays.
+std::wstring rewrite_token(std::wstring_view t, const Token& tok) {
+    const std::wstring_view s = t.substr(tok.begin, tok.end - tok.begin);
+    Word words[kMaxWordsBefore];
+    const size_t n = words_before(t, tok.begin, words);
+    if (s == L"iv") return intravenous(t, tok, words, n) ? L"I V" : L"";
+    if (s.size() == 1 && s[0] != L'I' && s[0] != L'V' && s[0] != L'X') return {};   // a single C, D, L or M: never
+    const int value = roman_value(s);
+    if (value == 0) return {};
+    const bool single_i_or_x = s == L"I" || s == L"X";
+
+    // 1. heading words
+    if (const size_t k = longest_match(kHeadingWords, kHeadingWordsMaxWords, words, n, 0); k > 0) {
+        const wchar_t first = words[k - 1].first;
+        if (!single_i_or_x || (first >= L'A' && first <= L'Z')) return std::to_wstring(value);
+    }
+    // 2. rulers
+    const size_t the = n > 0 && words[0].readable && words[0].lower == L"the" ? 1 : 0;
+    if (const size_t k = longest_match(kRegnalNames, kRegnalNamesMaxWords, words, n, the); k > 0) {
+        const bool royal = the + k < n && words[the + k].readable && listed(kRoyalTitles, words[the + k].lower);
+        const bool initial = (s == L"V" || s == L"X") && initial_follows(t, tok.end);
+        if (value >= 2 && value <= 99 && !initial) return (the ? L"" : L"the ") + ordinal_words(value);
+        if (value == 1 && (royal || tok.possessive)) return (the ? L"" : L"the ") + ordinal_words(value);
+    }
+    // 3. intravenous
+    if (s == L"IV" && intravenous(t, tok, words, n)) return L"I V";
+    // 4. titles
+    if (s == L"V" || s == L"X") {
+        if (const RomanTitle* title = title_match(words, n); title && (s == L"V" ? title->v : title->x)) return s == L"V" ? L"5" : L"10";
+    }
+    return {};
+}
+
+} // namespace
+
+std::wstring ordinal_words(int n) {
+    if (n < 1 || n > 99) return {};
+    if (n < 20) return kOrdinalUnits[n];
+    if (n % 10 == 0) return kOrdinalTens[n / 10];
+    return number_to_words(n - n % 10) + L' ' + kOrdinalUnits[n % 10];
+}
+
+std::wstring rewrite_roman_numerals(std::wstring_view text) {
+    std::wstring out;
+    size_t copied = 0;   // text[copied, ...) is not in out yet
+    for (size_t i = 0; i < text.size();) {
+        Token tok;
+        tok.begin = i;
+        if (is_roman_letter(text[i])) {   // a maximal run: the scan never stops inside one
+            tok.end = i;
+            while (tok.end < text.size() && is_roman_letter(text[tok.end])) ++tok.end;
+        } else if (text[i] == L'i' && i + 1 < text.size() && text[i + 1] == L'v') {
+            tok.end = i + 2;
+        } else {
+            ++i;
+            continue;
+        }
+        if ((i == 0 || opens_numeral(text[i - 1])) && closes_numeral(text, tok)) {
+            const std::wstring said = rewrite_token(text, tok);
+            if (!said.empty()) {
+                out.append(text.substr(copied, i - copied));
+                out += said;
+                copied = tok.end;
+            }
+        }
+        i = tok.end;
+    }
+    if (copied == 0) return std::wstring(text);
+    out.append(text.substr(copied));
+    return out;
+}
+
+} // namespace piper_sapi

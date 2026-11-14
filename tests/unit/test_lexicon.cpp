@@ -145,6 +145,34 @@ TEST_CASE("the 1.3 bias follows long_word_limit, round-trips, is common when the
     DeleteFileW(path.c_str());
 }
 
+TEST_CASE("the 1.6 roman_numerals switch follows numbers, round-trips, and is on when the file does not say") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    CHECK(TextRules{}.roman_numerals);
+    TextRules off;
+    off.roman_numerals = false;
+    REQUIRE_MESSAGE(save_lexicon(path, off, err), err);
+    const std::string text = read_all(path);
+    CHECK(text.find("\"numbers\": true,\n  \"roman_numerals\": false,\n  \"symbols\"") != std::string::npos);   // right after "numbers"
+    TextRules back;
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK_FALSE(back.roman_numerals);
+    CHECK(back == off);
+    CHECK_FALSE(back == TextRules{});   // the switch takes part in ==, which the settings window uses to see a change
+    REQUIRE_MESSAGE(save_lexicon(path, TextRules{}, err), err);
+    CHECK(read_all(path).find("\"roman_numerals\": true") != std::string::npos);
+    const std::pair<const char*, bool> files[] = {
+        {"{ \"version\": 1, \"links\": \"link\", \"bias\": \"medical\" }", true},   // a 1.5 file: no "roman_numerals"
+        {"{ \"roman_numerals\": false }", false}, {"{ \"roman_numerals\": true }", true},
+        {"{ \"roman_numerals\": \"no\" }", true}, {"{ \"roman_numerals\": 0 }", true}, {"{ \"roman_numerals\": null }", true}};
+    for (const auto& [file, expected] : files) {
+        write_all(path, file);
+        REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+        CHECK_MESSAGE(back.roman_numerals == expected, file);   // wrong types keep the default
+    }
+    DeleteFileW(path.c_str());
+}
+
 TEST_CASE("default rules write the default censor list out and read back as TextRules{}") {
     const std::wstring path = test_lexicon_path();
     std::string err;

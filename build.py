@@ -463,6 +463,8 @@ def cmd_build(args):
 
 
 def cmd_test(args):
+    # The Roman numeral word lists compiled into the engine must be what data/roman/lists.json says (spec 3.4c).
+    run([sys.executable, ROOT / "tools" / "gen_roman_lists.py", "--check"], cwd=ROOT)
     require_libpiper()   # the libpiper test and the host read its espeak-ng-data
     for arch in ARCHES:
         run([BUILD / arch / "tests" / "unit_tests.exe"], cwd=ROOT)

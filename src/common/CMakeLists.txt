@@ -7,6 +7,7 @@ add_library(piper_common STATIC
   pipe_io.cpp
   protocol.cpp
   resample.cpp
+  roman_numerals.cpp
   settings.cpp
   speak_plan.cpp
   synth_tuning.cpp

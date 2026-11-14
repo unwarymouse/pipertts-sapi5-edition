@@ -8,6 +8,7 @@
 #include <iterator>
 #include <span>
 #include "bias.h"
+#include "roman_numerals.h"
 #include "text_split.h"
 
 namespace piper_sapi {
@@ -664,6 +665,7 @@ std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bo
     }
     if (rules.long_words) said = skip_long_words(said, rules.long_word_limit, run);
     else if (run) run->word = 0;
+    if (english_voice && rules.roman_numerals) said = rewrite_roman_numerals(said);   // its digits go on to the number rule
     if (english_voice && rules.numbers) said = rewrite_numbers(said);
     return said;
 }

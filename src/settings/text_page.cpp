@@ -250,6 +250,7 @@ TextRules TextPage::read() const {
     const int bias = ComboBox_GetCurSel(item(IDC_BIAS));
     r.bias = bias >= 0 && bias < static_cast<int>(bias_names().size()) ? bias_names()[static_cast<size_t>(bias)] : std::wstring(L"common");
     r.numbers = IsDlgButtonChecked(hwnd_, IDC_NUMBERS) == BST_CHECKED;
+    r.roman_numerals = saved_.roman_numerals;   // no control (spec 3.4c): what the file says goes back as it was
     r.symbols = IsDlgButtonChecked(hwnd_, IDC_SYMBOLS) == BST_CHECKED;
     r.repeated_letters = IsDlgButtonChecked(hwnd_, IDC_LETTERS) == BST_CHECKED;
     r.long_words = IsDlgButtonChecked(hwnd_, IDC_LONG_WORDS) == BST_CHECKED;

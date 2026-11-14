@@ -121,7 +121,8 @@ TextRules rules_from(const json& j) {
             if (links->get_ref<const std::string&>() == l.name) r.links = l.mode;
     }
     read_bool(member(j, "numbers"), r.numbers);
-    read_bool(member(j, "symbols"), r.symbols);   // absent in 1.0 files: on
+    read_bool(member(j, "roman_numerals"), r.roman_numerals);   // absent before 1.6: on
+    read_bool(member(j, "symbols"), r.symbols);  // absent in 1.0 files: on
     read_bool(member(j, "repeated_letters"), r.repeated_letters);   // absent in 1.0 and 1.1 files: on, on and 20
     read_bool(member(j, "long_words"), r.long_words);
     read_clamped(member(j, "long_word_limit"), kMinLongWordLimit, kMaxLongWordLimit, r.long_word_limit);
@@ -151,6 +152,7 @@ ordered_json json_from(const TextRules& rules) {
     for (const LinkName& l : kLinkNames)
         if (l.mode == rules.links) j["links"] = l.name;
     j["numbers"] = rules.numbers;
+    j["roman_numerals"] = rules.roman_numerals;
     j["symbols"] = rules.symbols;
     j["repeated_letters"] = rules.repeated_letters;
     j["long_words"] = rules.long_words;
