@@ -24,7 +24,7 @@ struct TextRules {
     LinkMode links = LinkMode::Site;
     bool numbers = true;
     bool roman_numerals = true;                 // rewrite_roman_numerals (1.6); no control in the settings window
-    bool symbols = true;                       // trim_symbol_runs (1.1)
+    bool symbols = true;                        // trim_symbol_runs (1.1)
     bool repeated_letters = true;               // trim_letter_runs (1.2)
     bool long_words = true;                     // skip_long_words (1.2)
     unsigned long_word_limit = 20;              // 10..100 (lexicon.cpp clamps on read; TextPage clamps on apply)

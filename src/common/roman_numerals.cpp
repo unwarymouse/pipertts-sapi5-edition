@@ -12,7 +12,9 @@ namespace piper_sapi {
 
 namespace {
 
-struct RomanTitle { std::wstring_view title; bool v; bool x; };
+// A title or a regnal name, and whether a single V and a single X after it count (titles_single_letter,
+// regnal_single_letter).
+struct RomanSingleLetter { std::wstring_view name; bool v; bool x; };
 
 #include "roman_lists.inc"
 
@@ -21,12 +23,13 @@ struct RomanTitle { std::wstring_view title; bool v; bool x; };
 constexpr size_t kMaxWordLength = 32;
 // The most words a numeral looks back at: a royal title, a name of two words and "the" ("Pope John Paul the I").
 constexpr size_t kMaxWordsBefore = 4;
-static_assert(kTitlesMaxWords <= kMaxWordsBefore && kHeadingWordsMaxWords <= kMaxWordsBefore && kRegnalNamesMaxWords + 2 <= kMaxWordsBefore);
+static_assert(kTitlesMaxWords <= kMaxWordsBefore && kHeadingWordsMaxWords <= kMaxWordsBefore &&
+              kRegnalNamesMaxWords + 2 <= kMaxWordsBefore && kRegnalSingleLetterMaxWords <= kRegnalNamesMaxWords);
 
-constexpr const wchar_t* kOrdinalUnits[] = {L"", L"first", L"second", L"third", L"fourth", L"fifth", L"sixth", L"seventh",
-                                            L"eighth", L"ninth", L"tenth", L"eleventh", L"twelfth", L"thirteenth",
-                                            L"fourteenth", L"fifteenth", L"sixteenth", L"seventeenth", L"eighteenth",
-                                            L"nineteenth"};
+constexpr const wchar_t* kOrdinalUnits[] = {L"", L"first", L"second", L"third", L"fourth", L"fifth", L"sixth",
+                                            L"seventh", L"eighth", L"ninth", L"tenth", L"eleventh", L"twelfth",
+                                            L"thirteenth", L"fourteenth", L"fifteenth", L"sixteenth", L"seventeenth",
+                                            L"eighteenth", L"nineteenth"};
 constexpr const wchar_t* kOrdinalTens[] = {L"", L"", L"twentieth", L"thirtieth", L"fortieth", L"fiftieth", L"sixtieth",
                                            L"seventieth", L"eightieth", L"ninetieth"};
 
@@ -38,9 +41,11 @@ bool is_apostrophe(wchar_t c) { return c == L'\'' || c == kRightQuote; }
 bool is_word_gap(wchar_t c) { return c == L' ' || c == 0x00A0; }
 bool is_word_char(wchar_t c) { return is_letter_or_digit(c) || is_apostrophe(c); }
 
-// What may stand right before a numeral: whitespace, an opening bracket or quote.
+// What may stand right before a numeral: whitespace, an opening bracket or quote. closes_numeral takes the closing
+// form of each ("{Chapter IV}", "<Chapter IV>").
 bool opens_numeral(wchar_t c) {
-    return is_text_space(c) || (c != 0 && std::wcschr(L"([{<\"'", c) != nullptr) || c == 0x201C || c == 0x2018 || c == 0x00AB;
+    return is_text_space(c) || (c != 0 && std::wcschr(L"([{<\"'", c) != nullptr) || c == 0x201C || c == 0x2018 ||
+           c == 0x00AB;
 }
 
 // The value of a numeral in strict modern form, M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3}); 0 for anything
@@ -87,7 +92,8 @@ bool closes_numeral(std::wstring_view t, Token& tok) {
     tok.after = end;
     if (end == t.size()) return true;
     const wchar_t c = t[end];
-    if (is_text_space(c) || (c != 0 && std::wcschr(L".,;:!?)]\"", c) != nullptr) || c == 0x201D || c == 0x00BB) return true;
+    if (is_text_space(c) || (c != 0 && std::wcschr(L".,;:!?)]}>\"", c) != nullptr) || c == 0x201D || c == 0x00BB)
+        return true;
     if (!is_apostrophe(c)) return false;
     if (end + 1 < t.size() && t[end + 1] == L's' && (end + 2 == t.size() || !is_letter_or_digit(t[end + 2]))) {
         tok.after = end + 2;
@@ -140,16 +146,17 @@ size_t words_before(std::wstring_view t, size_t at, Word (&words)[kMaxWordsBefor
     return count;
 }
 
-// The word after text[from]: spaces, then a run of letters, digits and apostrophes, lower case; empty when there is
-// none or it is too long to be listed. Punctuation after it does not matter.
-std::wstring word_after(std::wstring_view t, size_t from) {
+// The word after text[from]: spaces, then a run of letters, digits and apostrophes. `first` is 0 when there is none;
+// a word too long to be listed keeps its first character but matches nothing. Punctuation after it does not matter.
+Word word_after(std::wstring_view t, size_t from) {
     size_t begin = from;
     while (begin < t.size() && is_word_gap(t[begin])) ++begin;
     if (begin == from) return {};
     size_t end = begin;
     while (end < t.size() && is_word_char(t[end]) && end - begin <= kMaxWordLength) ++end;
-    if (end - begin > kMaxWordLength) return {};
-    return lower_word(t.substr(begin, end - begin));
+    if (end == begin) return {};
+    if (end - begin > kMaxWordLength) return Word{{}, t[begin], false};
+    return Word{lower_word(t.substr(begin, end - begin)), t[begin], true};
 }
 
 template <size_t N> bool listed(const std::wstring_view (&list)[N], std::wstring_view w) {
@@ -170,7 +177,8 @@ std::wstring phrase(const Word* words, size_t n, size_t from, size_t count) {
 }
 
 // The most words of a listed phrase that the words before end in, from `from` back: 0 when none.
-template <size_t N> size_t longest_match(const std::wstring_view (&list)[N], size_t max_words, const Word* words, size_t n, size_t from) {
+template <size_t N>
+size_t longest_match(const std::wstring_view (&list)[N], size_t max_words, const Word* words, size_t n, size_t from) {
     for (size_t k = std::min(max_words, n > from ? n - from : 0); k > 0; --k) {
         const std::wstring p = phrase(words, n, from, k);
         if (!p.empty() && listed(list, p)) return k;
@@ -178,12 +186,18 @@ template <size_t N> size_t longest_match(const std::wstring_view (&list)[N], siz
     return 0;
 }
 
-const RomanTitle* title_match(const Word* words, size_t n) {
+template <size_t N> const RomanSingleLetter* single_letter_entry(const RomanSingleLetter (&list)[N],
+                                                                 std::wstring_view w) {
+    const auto it = std::lower_bound(std::begin(list), std::end(list), w,
+                                     [](const RomanSingleLetter& e, std::wstring_view v) { return e.name < v; });
+    return it != std::end(list) && it->name == w ? &*it : nullptr;
+}
+
+const RomanSingleLetter* title_match(const Word* words, size_t n) {
     for (size_t k = std::min(kTitlesMaxWords, n); k > 0; --k) {
         const std::wstring p = phrase(words, n, 0, k);
-        const auto it = std::lower_bound(std::begin(kTitles), std::end(kTitles), p,
-                                         [](const RomanTitle& t, const std::wstring& w) { return t.title < w; });
-        if (!p.empty() && it != std::end(kTitles) && it->title == p) return &*it;
+        if (p.empty()) continue;
+        if (const RomanSingleLetter* title = single_letter_entry(kTitles, p)) return title;
     }
     return nullptr;
 }
@@ -196,12 +210,28 @@ bool initial_follows(std::wstring_view t, size_t end) {
     return next < t.size() && IsCharUpperW(t[next]);
 }
 
+// Whether text[0, at) holds nothing but whitespace and opening brackets or quotes: the token is the first word of
+// the text. A comma, a colon or a dash before it is not "no word before" ("Diablo III, IV use the same engine").
+// The look stops at the first other character, which for a later token is at the latest the end of an earlier one,
+// so the scan stays linear.
+bool first_word_of_text(std::wstring_view t, size_t at) {
+    while (at > 0 && opens_numeral(t[at - 1])) --at;
+    return at == 0;
+}
+
 bool intravenous(std::wstring_view t, const Token& tok, const Word* words, size_t n) {
     const std::wstring before = n > 0 && words[0].readable ? words[0].lower : std::wstring();
-    const std::wstring after = word_after(t, tok.after);
-    if (n > 0 && listed(kIvBefore, before) && !listed(kIvNotAfter, after)) return true;
-    if (listed(kIvAfterClear, after)) return true;
-    return listed(kIvAfterGeneric, after) && (n == 0 || listed(kIvBeforeWeak, before));
+    const Word after = word_after(t, tok.after);
+    // (a) "the IV", unless the word after means the number: a listed one, or one with a capital ("the IV Corps",
+    // "the IV Olympiad").
+    if (n > 0 && listed(kIvBefore, before) && !listed(kIvNotAfter, after.lower) &&
+        !(after.first != 0 && IsCharUpperW(after.first)))
+        return true;
+    // (b) a clearly medical noun after it, whatever stands before.
+    if (listed(kIvAfterClear, after.lower)) return true;
+    // (c) a generic noun after it, after a preposition or a clinical verb, or at the start of the text.
+    return listed(kIvAfterGeneric, after.lower) &&
+           ((n > 0 && listed(kIvBeforeWeak, before)) || first_word_of_text(t, tok.begin));
 }
 
 // What the token text[tok.begin, tok.end) becomes; empty: it stays.
@@ -222,17 +252,30 @@ std::wstring rewrite_token(std::wstring_view t, const Token& tok) {
     }
     // 2. rulers
     const size_t the = n > 0 && words[0].readable && words[0].lower == L"the" ? 1 : 0;
-    if (const size_t k = longest_match(kRegnalNames, kRegnalNamesMaxWords, words, n, the); k > 0) {
+    const size_t k = longest_match(kRegnalNames, kRegnalNamesMaxWords, words, n, the);
+    // The name's first word begins with a capital letter: "innocent IV" and "urban II" are no popes.
+    if (const wchar_t first = k > 0 ? words[the + k - 1].first : 0; first >= L'A' && first <= L'Z') {
+        const std::wstring_view ordinal_prefix = the ? L"" : L"the ";
         const bool royal = the + k < n && words[the + k].readable && listed(kRoyalTitles, words[the + k].lower);
-        const bool initial = (s == L"V" || s == L"X") && initial_follows(t, tok.end);
-        if (value >= 2 && value <= 99 && !initial) return (the ? L"" : L"the ") + ordinal_words(value);
-        if (value == 1 && (royal || tok.possessive)) return (the ? L"" : L"the ") + ordinal_words(value);
+        if (s == L"V" || s == L"X") {
+            // A single V or X: the rulers listed with that letter ("Henry V"; "Michael X" is a letter), or a royal
+            // title before the name or a possessive after the numeral; never an initial ("James V. Forrestal").
+            const RomanSingleLetter* ruler = single_letter_entry(kRegnalSingleLetter, phrase(words, n, the, k));
+            const bool listed_letter = ruler && (s == L"V" ? ruler->v : ruler->x);
+            if ((listed_letter || royal || tok.possessive) && !initial_follows(t, tok.end))
+                return std::wstring(ordinal_prefix) + ordinal_words(value);
+        } else if (value == 1) {
+            if (royal || tok.possessive) return std::wstring(ordinal_prefix) + ordinal_words(value);
+        } else if (value <= 99) {
+            return std::wstring(ordinal_prefix) + ordinal_words(value);
+        }
     }
     // 3. intravenous
     if (s == L"IV" && intravenous(t, tok, words, n)) return L"I V";
     // 4. titles
     if (s == L"V" || s == L"X") {
-        if (const RomanTitle* title = title_match(words, n); title && (s == L"V" ? title->v : title->x)) return s == L"V" ? L"5" : L"10";
+        const RomanSingleLetter* title = title_match(words, n);
+        if (title && (s == L"V" ? title->v : title->x)) return s == L"V" ? L"5" : L"10";
     }
     return {};
 }

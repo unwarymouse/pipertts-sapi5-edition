@@ -67,6 +67,10 @@ TEST_CASE("roman numerals: heading words become digits") {
         {L"Chapter IV Part II", L"Chapter 4 Part 2"},              // two numerals in a row: each judged on the text as it came
         {L"Chapter IV” said", L"Chapter 4” said"},       // a closing quote
         {L"Chapter IV' said", L"Chapter 4' said"},
+        {L"{Chapter IV}", L"{Chapter 4}"},                         // the closing form of each opening bracket
+        {L"<Chapter IV>", L"<Chapter 4>"},
+        {L"[Chapter IV]", L"[Chapter 4]"},
+        {L"Chapter IV begins", L"Chapter 4 begins"},     // a no-break space after the numeral
     };
     check_table(cases);
 }
@@ -142,14 +146,49 @@ TEST_CASE("roman numerals: rulers become \"the\" and an ordinal") {
         {L"Louis XL", L"Louis the fortieth"},
         {L"Pope John Paul I", L"Pope John Paul the first"},        // the longest name; the title before it
         {L"Emperor Franz Joseph I's empire", L"Emperor Franz Joseph the first's empire"},
-        {L"henry VIII", L"henry the eighth"},                      // the name in any case
-        {L"IVAN IV", L"IVAN the fourth"},                          // "IV" inside a longer word is no numeral
+        {L"Innocent IV", L"Innocent the fourth"},                  // the name begins with a capital letter
+        {L"URBAN II", L"URBAN the second"},
+        {L"IVAN IV", L"IVAN the fourth"},                        // "IV" inside a longer word is no numeral
         {L"Ivan IV", L"Ivan the fourth"},
         {L"King Charles I.", L"King Charles the first."},
         {L"Queen Elizabeth II", L"Queen Elizabeth the second"},
         {L"Henry VIII. The king", L"Henry the eighth. The king"},   // more than one letter: no initial
         {L"James V. forrestal", L"James the fifth. forrestal"},    // no capital after the stop: no initial
         {L"Pius X, then", L"Pius the tenth, then"},
+    };
+    check_table(cases);
+}
+
+TEST_CASE("roman numerals: a single V or X after a ruler's name") {
+    const Case cases[] = {
+        {L"Henry V", L"Henry the fifth"},                          // (a) the ruler is listed with that letter
+        {L"Pius X", L"Pius the tenth"},
+        {L"Leo X", L"Leo the tenth"},
+        {L"Charles V and Charles X", L"Charles the fifth and Charles the tenth"},
+        {L"Henry the V", L"Henry the fifth"},
+        {L"Henry V's army", L"Henry the fifth's army"},
+        {L"Queen Mary V", L"Queen Mary the fifth"},                // (b) a royal title before the name
+        {L"King Michael X", L"King Michael the tenth"},
+        {L"Pope Leo V", L"Pope Leo the fifth"},                    // listed with X only, but the title counts
+        {L"Michael X's speech", L"Michael the tenth's speech"},    // (c) a possessive after the numeral
+        {L"Mary V’s reign", L"Mary the fifth’s reign"},
+        {L"Michael II", L"Michael the second"},                    // two or more letters: no list needed
+        {L"Mary XV", L"Mary the fifteenth"},
+    };
+    check_table(cases);
+}
+
+TEST_CASE("roman numerals: a single V or X after a ruler's name that stays") {
+    const Case cases[] = {
+        {L"Michael X", nullptr},                                   // not listed, no title, no possessive
+        {L"Mary V", nullptr},
+        {L"Michael X gave a speech.", nullptr},
+        {L"Henry X", nullptr},                                     // listed with the other letter
+        {L"Leo V", nullptr},
+        {L"Michael the X", nullptr},
+        {L"Henry V. Smith", nullptr},                              // the initial guard, listed or not
+        {L"Queen Mary V. Smith", nullptr},                         // even after a title
+        {L"Henry I", nullptr},                                     // a single I: only a title or a possessive
     };
     check_table(cases);
 }
@@ -171,6 +210,12 @@ TEST_CASE("roman numerals: what is no ruler numeral") {
         {L"Louis C", nullptr},
         {L"Henry viii", nullptr},
         {L"Henry-VIII", nullptr},
+        {L"henry VIII", nullptr},                                  // a name in lower case is no name (layer 1)
+        {L"innocent IV", nullptr},
+        {L"urban II", nullptr},
+        {L"henry the VIII", nullptr},
+        {L"Pope innocent IV", nullptr},
+        {L"HENRY VIII'S", nullptr},                                // an upper-case possessive: no numeral at all
     };
     check_table(cases);
 }
@@ -198,6 +243,16 @@ TEST_CASE("roman numerals: the intravenous IV") {
         {L"the patient got IV antibiotics.", L"the patient got I V antibiotics."},   // (b) a clear noun after any word
         {L"Diablo IV morphine", L"Diablo I V morphine"},           // (b) wins over a capital word before
         {L"the IV drip.", L"the I V drip."},                       // punctuation after the word after
+        {L"the IV pole fell", L"the I V pole fell"},               // (a) a word after in lower case
+        {L"The IV Drip", L"The I V Drip"},                         // (b) on its own: a capital after does not matter
+        {L"the IV.", L"the I V."},                                 // (a) no word after
+        {L"the IV, which", L"the I V, which"},
+        {L"the IV drip", L"the I V drip"},               // a no-break space before the word after
+        {L"IV access obtained", L"I V access obtained"},           // (c) the first word of the text
+        {L"(IV line placed)", L"(I V line placed)"},
+        {L"  IV line", L"  I V line"},
+        {L"\"IV line\"", L"\"I V line\""},
+        {L"Diablo III, IV drip", L"Diablo III, I V drip"},         // (b) after a comma
         {L"the  IV drip", L"the  I V drip"},
     };
     check_table(cases);
@@ -224,6 +279,15 @@ TEST_CASE("roman numerals: what is no intravenous IV") {
         {L"the iv. Then", L"the I V. Then"},
         {L"the ivy", nullptr},
         {L"xiv drip", nullptr},
+        {L"the IV Olympiad", nullptr},                             // (a) a capital after: the number
+        {L"a IV Dynasty tomb", nullptr},
+        {L"the IV Olympiad", nullptr},
+        {L"the IV Line", nullptr},                                 // (c) "the" is not in the weak list
+        {L"Diablo III, IV use the same engine", nullptr},          // (c) a comma before is no start of the text
+        {L"Diablo III, IV line", nullptr},
+        {L"Access: IV line", nullptr},
+        {L"Diablo III; IV line", nullptr},
+        {L"Diablo III - IV use", nullptr},
     };
     check_table(cases);
 }

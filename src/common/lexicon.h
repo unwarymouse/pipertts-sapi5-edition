@@ -10,9 +10,9 @@
 // Reading is lenient: a missing key, or one of the wrong type, keeps its default (so a 1.0 file, without "symbols",
 // reads it as true, a 1.0 or 1.1 file, without the 1.2 keys, reads them as true, true and 20, a file from before
 // 1.3, without "bias", reads it as "common", and one from before 1.6, without "roman_numerals", reads it as true;
-// the settings window has no control for that switch and writes back what it found); "long_word_limit" is an integer, clamped to
-// kMinLongWordLimit..kMaxLongWordLimit (10..100); a replacement without a non-empty "from" and empty or non-string
-// censor words are skipped; "links" is "site", "link", "skip" or "full" (anything else: "site"); "bias" is one of
+// the settings window has no control for that switch and writes back what it found); "long_word_limit" is an
+// integer, clamped to kMinLongWordLimit..kMaxLongWordLimit (10..100); a replacement without a non-empty "from" and
+// empty or non-string censor words are skipped; "links" is "site", "link", "skip" or "full" (anything else: "site"); "bias" is one of
 // bias_names() in any case, stored in lower case (anything else: "common"); comments and a UTF-8 BOM are allowed. Only
 // a file that cannot be read, or is not a JSON object, is malformed.
 namespace piper_sapi {
