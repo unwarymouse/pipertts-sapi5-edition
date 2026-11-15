@@ -9,6 +9,21 @@ connection, and Piper TTS is free software under the GNU GPL v3.
 
 ## What's new
 
+**1.7.0**
+
+- Letters of a script the voice cannot read are named once. A file name such as
+  "Valis III(ヴァリスⅢ)-Grames(グラメス).ogg" is "Valis three (Japanese letters three) Grames (Japanese
+  letters) dot ogg": 1.6.0 said "Japanese letter" for every single character. The same for Chinese, Thai,
+  Hebrew, Arabic, Cyrillic, Greek and others ("Привет мир" is "Cyrillic letters"). English voices only, with
+  no box in the settings window; a hidden switch turns it off (see "Letters of another script" under Speech
+  text tab).
+- The Roman numeral characters (Ⅰ to Ⅻ and their small forms, single characters that look like "III") are
+  read as their number; 1.6.0 said "letter two one six two".
+- Setup no longer puts the included voice, Northern English Male, back when you have removed it and have
+  other voices. A first install still gets it.
+- If neither your chosen voice nor the included one is installed, the first voice in the voices folder
+  speaks.
+
 **1.6.0**
 
 - Roman numerals are read as numbers. "Diablo IV" is "Diablo four" (1.5.0 said "Diablo roman four"), "World
@@ -85,7 +100,7 @@ You need 64-bit Windows 10 or Windows 11 and about 100 MB of disk space, plus 20
 you add later (most voices are about 63 MB). Nothing else has to be installed first, and the first voice
 needs no internet connection.
 
-1. Download `PiperTTS-Setup-1.6.0.exe`.
+1. Download `PiperTTS-Setup-1.7.0.exe`.
 2. Run it. When Windows asks whether the app may make changes to your device, answer Yes: the voice is
    installed for everyone who uses the computer.
 3. Click Next on each page. On the licence page, choose "I accept the agreement" first. The suggested
@@ -95,7 +110,9 @@ needs no internet connection.
    opens, press Speak to hear the voice.
 
 The installer includes one voice, the British English "Northern English Male". More voices can be
-downloaded from the settings window (see "Get more voices" below).
+downloaded from the settings window (see "Get more voices" below). If you remove the included voice and
+have other voices, a later install or update leaves it out (since 1.7.0); it comes back only when the
+voices folder holds no other voice.
 
 **"Windows protected your PC".** The installer is not code-signed, so Microsoft Defender SmartScreen may
 show this message instead of starting it. Click "More info", then "Run anyway". The message comes back
@@ -241,6 +258,22 @@ These rules change what Piper TTS says, never the text a program shows. They are
   is "two zero two six"; decimals digit by digit after "point". Untick it to let the voice read numbers
   its own way. Numbers joined to letters (MP3), times (10:30), ordinals (1st) and dates with slashes are
   always read the voice's own way.
+- **Letters of another script** (since 1.7.0; English voices only; on, with no box on the tab): a run of
+  letters the voice cannot read is replaced by the script's name, once: "Japanese letters", "Chinese
+  letters", "Thai letters", "Cyrillic letters", "Greek letters", "Hebrew letters", "Arabic letters" and so
+  on.
+  - Spaces, punctuation and digits between letters of the same script do not start a new announcement:
+    "グラメス ヴァリス" is one "Japanese letters". Punctuation before and after the run stays.
+  - Japanese text with kanji is "Japanese letters"; kanji with no kana beside them are "Chinese letters".
+  - One letter alone is "Japanese letter". A single Greek, Cyrillic, Hebrew or Arabic letter keeps its name
+    ("π" is "pi", "α + β" is "alpha plus beta"); two or more together are "Greek letters".
+  - Korean, Hindi, Bengali, Tamil, Georgian and Armenian are left alone: the voice reads those as words.
+  - The Roman numeral characters Ⅰ to Ⅻ, Ⅼ, Ⅽ, Ⅾ, Ⅿ and their small forms are read as their number.
+  - A replacement from your Replacements list is applied first, so you can give a foreign word a reading of
+    your own.
+  - To turn the rule off, close the settings window and put `"foreign_scripts": false` into
+    `%LOCALAPPDATA%\Piper TTS\lexicon.json` (create the file with `{ "foreign_scripts": false }` if it is not
+    there).
 - **Roman numerals** (since 1.6.0; English voices only; on, with no box on the tab): a Roman numeral written in
   capital letters is read as a number.
   - After a heading word such as Chapter, Part, Act, Title, World War or Super Bowl it is the plain number, up
@@ -463,6 +496,9 @@ restore the file and allow it, and report the false alarm to the antivirus maker
   on one with performance and efficiency cores, or with a high-quality voice.
 - The number rules work for English voices only, and so does the Roman numeral rule. Other languages' voices
   may still say their own word for "roman" before a numeral.
+- Letters of another script: the rule is for English voices only; a long text in such a script says the
+  script's name once for each sentence, not once for all of it; digits and punctuation inside a run are not
+  spoken ("第3章" is "Chinese letters"); fullwidth Latin letters ("Ｖａｌｉｓ") are not handled.
 - Roman numerals that are read wrongly: a generation after a family name ("John Smith III" is "John Smith
   three", not "the third"); a numeral before its noun ("the IV Corps" is "the four Corps"); years
   ("MCMXCIX" is spelled), and any numeral of 90 or more after a heading word ("Psalm CXIX" is spelled); a
