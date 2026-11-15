@@ -975,6 +975,75 @@ lexicon round trip. The settings self-test checks the box: it is there, in the T
 box, with a free access key and room for its label, it enables Apply, and its value is read from and written to
 the file.
 
+### 3.4e Letters of another script are named once (1.7, user report 2026-11-15)
+
+**The report.** A file name, "01 - Valis III(ヴァリスⅢ)-Grames(グラメス).ogg": "I just hear japanese letter
+japanese letter japanese letter, the tts reader should just say japanese letters so it's not so spammy."
+
+**What happened.** An English eSpeak NG voice cannot read a script it has no rules for and says something for
+every character instead. Measured on 2026-11-15 with the shipped data and the `en-us` voice (phoneme output of
+the build's own `espeak-ng.exe`):
+
+- kana: "Japanese letter" for each character ("ヴァリス" four times);
+- Han: "Chinese letter" for each, also inside Japanese text ("日本語のテキスト" is three "Chinese letter" and
+  five "Japanese letter");
+- Thai: "Thai letter E zero four four", the name and then the character's code, for each;
+- halfwidth katakana and the Roman numeral characters ("Ⅲ", U+2162): "letter two one six two", the code alone;
+- Hebrew and Arabic: the script and the letter's name for each ("Hebrew shin", "Arabic mim");
+- Cyrillic and Greek: the letters' names one by one ("Привет" is "pe er i ve ye te");
+- Hangul, Devanagari, Georgian and Armenian: eSpeak NG switches to that language and reads the words. These
+  are not spelled, so the rule leaves them alone.
+
+**The rule `name_foreign_scripts`** (`src/common/foreign_scripts.*`; English voices only, as the words it
+writes are English; right after the user's replacements, so a replacement can still give a foreign word a
+reading of the user's own, and before the Roman numerals; `TextRules::foreign_scripts`, on by default,
+`"foreign_scripts"` in `lexicon.json`, which no control writes: the window writes back what it read, as for
+`"roman_numerals"`). A run of letters of one listed script becomes the script's name and "letters":
+"ヴァリス" is "Japanese letters".
+
+- **A run** is a maximal stretch of characters (those of the shortening rules: a letter with its marks is one)
+  that starts and ends with a letter of the script and holds, between its letters, nothing but letters of the
+  script, whitespace, symbols and digits. So "グラメス ヴァリス", "グラメス・ヴァリス" and "第3章" are one run
+  each, and the punctuation inside a run is not spoken; what stands before the first letter and after the last
+  one stays ("(グラメス)" is "(Japanese letters)", "こんにちは。" is "Japanese letters。"). A Latin letter ends
+  a run, as does a letter of another script.
+- **Japanese and Chinese.** Kana and Han in one run are one script: the run is "Japanese letters" when it holds
+  a kana, "Chinese letters" when it is Han alone (eSpeak NG's own names; kanji without kana cannot be told from
+  Chinese).
+- **One letter.** A run of a single letter is "Japanese letter", in the singular, for the scripts whose
+  characters eSpeak NG cannot name (the table's `single: "name"`); for those whose letters it names (Greek,
+  Cyrillic, Hebrew, Arabic: "π" is "pi") a single letter stays as written, and only two or more become
+  "Greek letters".
+- **Spacing.** The words are set off by one space from a letter or digit that touches the run on either side:
+  "Valisヴァリス2" is "Valis Japanese letters 2".
+- **The scripts** are a table in the source (name, code ranges, what a single letter becomes), filled from
+  the phoneme output of every candidate script, which the research note
+  `docs/research/scripts/2026-11-15-foreign-scripts.md` records: at least Japanese (Hiragana, Katakana and its
+  phonetic extensions, halfwidth katakana, the kana supplements), Chinese (the ideograph ranges of
+  `kUnspacedScripts`), Thai, Hebrew, Arabic, Cyrillic and Greek; Lao, Tibetan, Myanmar, Khmer, Ethiopic and
+  Syriac go in when the measurement shows them spelled; a script eSpeak NG reads as words stays out.
+- **Roman numeral characters.** U+2160 to U+217F (Ⅰ to Ⅿ and the small forms) are numerals by definition, so
+  the rule writes their value in digits, set off by spaces as above, and the number rule reads it: "ヴァリスⅢ"
+  is "Japanese letters 3". With the number rule off the digit is eSpeak NG's to read.
+
+The user's file name becomes "01 - Valis III(Japanese letters 3)-Grames(Japanese letters).ogg"; the Roman
+numeral rule and the dictionary then read "III" as before.
+
+**Not in it.** Voices that are not English (their eSpeak NG dictionaries have their own words, or none, for a
+foreign script). A run is not carried from one piece to the next: a Japanese paragraph says "Japanese letters"
+once for each sentence piece the splitter makes of it. Fullwidth Latin letters and digits ("Ｖａｌｉｓ"), which
+eSpeak NG may also read as codes. Telling Japanese kanji from Chinese without a kana in the run. A check box:
+the Speech text tab has no room left at 175 % scaling.
+
+**Tests.** Unit tests as a table of rows: the report's file name through the whole chain, each listed script,
+one letter and two, kana with Han, Han alone, whitespace, symbols and digits inside a run, punctuation kept
+around it, Latin and another script ending it, the spacing against letters and digits, the Roman numeral
+characters, a letter with combining marks, characters beyond U+FFFF, the scripts left alone (Hangul,
+Devanagari), the switch off, a voice that is not English, a user's replacement taking a foreign word first, the
+order in `apply_text_rules`, the `"foreign_scripts"` key of `lexicon.json` and the settings window keeping a
+`false` it read. The libpiper test checks by phonemes that "Japanese letters" holds no second "letter" and that
+the report's file name, through the rule, holds "Japanese" twice.
+
 ### 3.5 Registry layout written by the installer
 
 ```
@@ -1012,6 +1081,18 @@ User settings (not touched by the installer): `HKCU\Software\Piper TTS\SAPI` as 
   the bundled voice there (never overwrites a newer user copy), registers both DLLs (`regserver`, 32- and
   64-bit), writes the token keys of 3.5 in both registry views (`uninsdeletekey`), adds the Start menu
   shortcut "Piper TTS Voice Settings" and an "Uninstall" entry.
+- The bundled voice is left out when the user has removed it and has other voices (1.7, user request
+  2026-11-15: every install and repair had put it back): its three files are copied only when the voices
+  folder holds no `.onnx` file of another voice, or already holds the bundled voice's `.onnx` (then they are
+  updated as before). A `Check:` function on the three `[Files]` lines, logged in Setup's log either way. A
+  fresh install and an install over an empty voices folder still get the voice; the token's `DefaultVoice`
+  value is written as before. The engine and the settings window so far fall back to that voice alone when
+  `ActiveVoice` is empty or names a missing voice, which would leave another Windows user of such a machine
+  (no `ActiveVoice` of their own) without speech: from 1.7, when the default voice's `.onnx` is missing too,
+  both take the first voice in the voices folder by name (ordinal, case-insensitive) and the engine logs
+  that it did. The installer test covers both cases: with another
+  voice present and the bundled one deleted, an install and a repair leave it out; with the folder empty it is
+  installed.
 - Silent install and uninstall work (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`), used by the tests.
 - Uninstall: stops running hosts and the settings window, unregisters the DLLs, removes token keys and
   the install dir; leaves user-added voices in `ProgramData\Piper TTS\voices` and the HKCU settings
