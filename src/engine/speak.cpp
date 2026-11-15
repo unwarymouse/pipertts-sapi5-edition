@@ -292,7 +292,8 @@ void SpeakSession::complete_skip(size_t first, long current) {
     skip_count_ = 0;
 }
 
-// The voice (the user's choice, else the token's default when the choice's files are gone), its config, what each
+// The voice (the user's choice, else the token's default when the choice's files are gone, else the first voice in the
+// folder when the default's are gone too), its config, what each
 // piece says, and a connection to its host (none when the text rules left nothing to say).
 SpeakSession::Outcome SpeakSession::prepare() {
     paths_ = engine_.paths();
@@ -300,6 +301,14 @@ SpeakSession::Outcome SpeakSession::prepare() {
     if (voice_id_ != paths_.default_voice && !file_exists(join_path(paths_.voices_dir, voice_id_ + L".onnx"))) {
         engine_log().log("voice %ls is not in %ls: using %ls", voice_id_.c_str(), paths_.voices_dir.c_str(), paths_.default_voice.c_str());
         voice_id_ = paths_.default_voice;
+    }
+    // The default voice may be gone too: Setup leaves the bundled voice out when the user removed it and has others
+    // (spec 3.6, 1.7), and another Windows user of that computer has no ActiveVoice. Then any installed voice speaks.
+    if (voice_id_ == paths_.default_voice && !file_exists(join_path(paths_.voices_dir, voice_id_ + L".onnx"))) {
+        if (const std::wstring first = first_voice_id(paths_.voices_dir); !first.empty()) {
+            engine_log().log("voice %ls is not in %ls: using %ls, the first voice there", voice_id_.c_str(), paths_.voices_dir.c_str(), first.c_str());
+            voice_id_ = first;
+        }
     }
     std::string error;
     if (!load_voice_config(join_path(paths_.voices_dir, voice_id_ + L".onnx.json"), config_, error)) {

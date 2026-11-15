@@ -1,7 +1,8 @@
 #Requires -RunAsAdministrator
 # Silent install -> files, registry, ACL checks -> speech from 64-bit and 32-bit PowerShell -> the same setup again
 # (a repair) while a host from the install folder runs -> silent uninstall -> cleanup checks; then a second
-# install/uninstall showing that a voice the user added survives the uninstall.
+# install/uninstall showing that a voice the user added survives the uninstall, and that Setup leaves the bundled voice
+# out when that voice is not in the voices folder and another one is (spec 3.6, 1.7).
 # Run from an elevated 64-bit PowerShell after `python build.py stage` and `python build.py installer`:
 #     powershell -ExecutionPolicy Bypass -File tools\test_installer.ps1 [-Setup <path to PiperTTS-Setup-x.y.z.exe>] [-Force]
 # A dev registration (python build.py register-dev) is removed for the test and put back at the end. Programs are
@@ -36,9 +37,17 @@ function OurHosts { @(Get-Process PiperSapiHost -ErrorAction SilentlyContinue | 
 function PendingForApp {   # entries under the install folder that Windows renames or deletes at the next restart
     @(Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations' | Where-Object { $_ -and $_.IndexOf($app, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
 }
-function CheckStage {   # the stage, file by file (voices\ goes to ProgramData), and nothing else
+function ExpectBundled {   # what Setup does with the bundled voice: installed unless it is absent and another voice is there
+    $other = @(Get-ChildItem $voices -File -Filter '*.onnx' -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.onnx' -and $_.Name -ne "$bundled.onnx" })
+    (Test-Path "$voices\$bundled.onnx") -or $other.Count -eq 0
+}
+function CheckBundled([bool]$expected) {
+    if ($expected) { Check (Test-Path "$voices\$bundled.onnx") "bundled voice in ProgramData" }
+    else { Check (-not (Test-Path "$voices\$bundled.onnx") -and -not (Test-Path "$voices\$bundled.onnx.json")) "bundled voice left out: it was not there and another voice is" }
+}
+function CheckStage([bool]$withVoice = $true) {   # the stage, file by file (voices\ goes to ProgramData), and nothing else
     if (-not (Test-Path $stage)) { Write-Host "  (no ${stage}: the file-by-file comparison is skipped)"; return }
-    $staged = @(Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -notlike '*.old' })
+    $staged = @(Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -notlike '*.old' -and ($withVoice -or $_.FullName.Substring($stage.Length + 1) -notlike 'voices\*') })
     $differ = @($staged | Where-Object {
         $rel = $_.FullName.Substring($stage.Length + 1)
         $dest = if ($rel -like 'voices\*') { Join-Path $voices $rel.Substring(7) } else { Join-Path $app $rel }
@@ -110,13 +119,14 @@ try {
     $dataExisted = Test-Path $data
 
     Write-Host "1. silent install"
+    $expectBundled = ExpectBundled
     $code = Install $logs[0]
     Check ($code -eq 0) "setup exit code 0 (got $code)"
     $location = Reg $uninstKey 'InstallLocation'
     if ($location) { $app = $location.TrimEnd('\') }
     foreach ($f in 'bin\x64\PiperSapi.dll','bin\x86\PiperSapi.dll','bin\PiperSapiHost.exe','bin\PiperVoiceSettings.exe','bin\piper.dll','bin\onnxruntime.dll','bin\msvcp140.dll','bin\vcruntime140_1.dll','espeak-ng-data\phontab','LICENSES\GPL-3.0.txt','bias\common.json') { Check (Test-Path "$app\$f") "installed $f" }
-    Check (Test-Path "$voices\$bundled.onnx") "bundled voice in ProgramData"
-    CheckStage
+    CheckBundled $expectBundled
+    CheckStage $expectBundled
     Check (@(Get-ChildItem $app -Recurse -File -Filter '*.old' -ErrorAction SilentlyContinue).Count -eq 0) "no retired *.old file installed"
     Check ((Reg $token64 'CLSID') -eq $clsid) "64-bit token"
     Check ((Reg $token32 'CLSID') -eq $clsid) "32-bit token"
@@ -143,9 +153,11 @@ try {
 
     Write-Host "3. repair: the same setup again while that host runs"
     $pendingBefore = PendingForApp
+    $expectBundled = ExpectBundled
     $code = Install $logs[4]
     Check ($code -eq 0) "setup exit code 0 (got $code)"
-    CheckStage
+    CheckBundled $expectBundled
+    CheckStage $expectBundled
     Check ((OurHosts).Count -eq 0) "Setup stopped the host before replacing its files"
     $pendingNew = @(PendingForApp | Where-Object { $pendingBefore -notcontains $_ })
     Check ($pendingNew.Count -eq 0) "nothing left to replace at the next restart$(if ($pendingNew) { ': ' + ($pendingNew -join ', ') })"
@@ -172,10 +184,13 @@ try {
     else { Check (@($userVoices | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0) "the $($userVoices.Count) voice files the user had are still there" }
     if (-not $dataExisted) { Check (-not (Test-Path $data)) "ProgramData\Piper TTS is gone" }
 
-    Write-Host "5. a voice the user added survives the uninstall"
+    Write-Host "5. with a voice of the user's there, the bundled voice is left out, and the user's survives the uninstall"
+    New-Item -ItemType Directory -Force -Path $voices | Out-Null
+    foreach ($f in $fake) { Set-Content -LiteralPath $f -Value 'installer test' }
     $code = Install $logs[2]
     Check ($code -eq 0) "setup exit code 0 (got $code)"
-    foreach ($f in $fake) { Set-Content -LiteralPath $f -Value 'installer test' }
+    CheckBundled $false
+    Check (UsersMayModify $voices) "Users may modify the voices folder that was there before Setup"
     $code = Uninstall $logs[3]
     Check ($code -eq 0) "uninstaller exit code 0 (got $code)"
     Check ((Test-Path $fake[0]) -and (Test-Path $fake[1])) "the user's voice files are still in $voices"

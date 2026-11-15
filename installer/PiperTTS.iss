@@ -89,9 +89,10 @@ Source: "{#StageDir}\bias\*.json"; DestDir: "{app}\bias"; Flags: ignoreversion
 ; The GPL source offer (LICENSES\README.txt points here). `build.py source-zip` makes it from a git checkout only.
 Source: "{#SourceZip}"; DestDir: "{app}\source"; Flags: ignoreversion skipifsourcedoesntexist
 ; comparetimestamp: a newer copy of the bundled voice that the user put there is kept.
-Source: "{#StageDir}\voices\{#BundledVoice}.onnx"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp
-Source: "{#StageDir}\voices\{#BundledVoice}.onnx.json"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp
-Source: "{#StageDir}\voices\{#BundledVoice}.MODEL_CARD"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp
+; InstallBundledVoice: left out when the user has removed it and has other voices (spec 3.6, 1.7).
+Source: "{#StageDir}\voices\{#BundledVoice}.onnx"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp; Check: InstallBundledVoice
+Source: "{#StageDir}\voices\{#BundledVoice}.onnx.json"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp; Check: InstallBundledVoice
+Source: "{#StageDir}\voices\{#BundledVoice}.MODEL_CARD"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp; Check: InstallBundledVoice
 
 [Registry]
 Root: HKLM64; Subkey: "{#TokenKey}"; Flags: uninsdeletekey
@@ -149,6 +150,7 @@ const
 
 var
   ResultCode: Integer;
+  BundledVoiceDecided, BundledVoiceWanted: Boolean;
 
 function GetFileAttributesW(lpFileName: String): DWORD;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -180,6 +182,41 @@ begin
     Result := LinkMessage(Data + '\voices')
   else
     Result := '';
+end;
+
+{ The [Files] check of the bundled voice (spec 3.6, 1.7): its files are installed when the voices folder already holds
+  its model (they are updated as before) or holds no model of another voice (a first install, an emptied folder). A user
+  who removed the bundled voice and has other voices does not get it back. Decided once, at the first call, so the
+  three files go together; Setup's log says which way. }
+function InstallBundledVoice(): Boolean;
+var
+  Voices: String;
+  Found: TFindRec;
+  Other: Boolean;
+begin
+  if not BundledVoiceDecided then begin
+    Voices := ExpandConstant('{commonappdata}\Piper TTS\voices');
+    Other := False;
+    if not FileExists(Voices + '\{#BundledVoice}.onnx') and FindFirst(Voices + '\*.onnx', Found) then begin
+      try
+        repeat
+          { the pattern also matches short names ("a.onnx_old"): the name itself must end in ".onnx" }
+          if ((Found.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and
+             (CompareText(ExtractFileExt(Found.Name), '.onnx') = 0) then
+            Other := True;
+        until Other or not FindNext(Found);
+      finally
+        FindClose(Found);
+      end;
+    end;
+    BundledVoiceWanted := not Other;
+    BundledVoiceDecided := True;
+    if BundledVoiceWanted then
+      Log('The bundled voice is installed.')
+    else
+      Log('The bundled voice is left out: it is not in the voices folder and another voice is.');
+  end;
+  Result := BundledVoiceWanted;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

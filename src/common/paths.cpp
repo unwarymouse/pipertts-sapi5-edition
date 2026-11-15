@@ -108,6 +108,29 @@ bool directory_exists(const std::wstring& path) {
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+std::wstring first_voice_id(const std::wstring& voices_dir) {
+    constexpr std::wstring_view kModel = L".onnx";
+    std::wstring first;
+    WIN32_FIND_DATAW found{};
+    const HANDLE find = FindFirstFileW(join_path(voices_dir, L"*.onnx").c_str(), &found);
+    if (find == INVALID_HANDLE_VALUE) return first;
+    do {
+        // The pattern also matches short names ("a.onnx_old" is A~1.ONN): the name itself must end in ".onnx".
+        const std::wstring_view name = found.cFileName;
+        if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 || name.size() <= kModel.size()) continue;
+        const std::wstring_view id = name.substr(0, name.size() - kModel.size());
+        if (CompareStringOrdinal(name.data() + id.size(), static_cast<int>(kModel.size()), kModel.data(),
+                                 static_cast<int>(kModel.size()), TRUE) != CSTR_EQUAL)
+            continue;
+        if (!first.empty() && CompareStringOrdinal(id.data(), static_cast<int>(id.size()), first.data(),
+                                                   static_cast<int>(first.size()), TRUE) != CSTR_LESS_THAN)
+            continue;
+        if (file_exists(join_path(voices_dir, std::wstring(name) + L".json"))) first = id;
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+    return first;
+}
+
 std::string path_for_libpiper(const std::wstring& path) {
     bool lossy = false;
     std::string ansi = to_acp(path, lossy);

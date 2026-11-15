@@ -47,3 +47,27 @@ TEST_CASE("the ProgramData folder comes from Windows") {
     CHECK(directory_exists(dir));
     CHECK(dir.back() != L'\\');
 }
+
+TEST_CASE("the first voice of a folder: by name without regard to case, only a model with its json, no folders") {
+    const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"first_voice";
+    std::filesystem::remove_all(dir);
+    CHECK(first_voice_id(dir.wstring()).empty());                      // no such folder
+    std::filesystem::create_directories(dir);
+    CHECK(first_voice_id(dir.wstring()).empty());                      // an empty folder
+    const auto touch = [&](const wchar_t* name) { std::ofstream(dir / name) << "x"; };
+    touch(L"en_US-zed-medium.onnx");
+    CHECK(first_voice_id(dir.wstring()).empty());                      // a model without its json is no voice
+    touch(L"en_US-zed-medium.onnx.json");
+    CHECK(first_voice_id(dir.wstring()) == L"en_US-zed-medium");
+    touch(L"en_GB-alba-medium.ONNX");
+    touch(L"en_GB-alba-medium.onnx.json");
+    touch(L"De_DE-thorsten-low.onnx");
+    touch(L"De_DE-thorsten-low.onnx.json");
+    touch(L"aaa.onnx_old");
+    touch(L"aaa.onnx_old.json");
+    touch(L"aab.onnx");                                                // no json
+    std::filesystem::create_directories(dir / L"aac.onnx");
+    touch(L"aac.onnx.json");
+    CHECK(first_voice_id(dir.wstring()) == L"De_DE-thorsten-low");    // "De" before "en" without regard to case
+    std::filesystem::remove_all(dir);
+}

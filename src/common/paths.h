@@ -14,6 +14,10 @@ std::wstring program_data_dir();                 // %ProgramData% (FOLDERID_Prog
 bool ensure_directory(const std::wstring& dir);  // creates missing parents; true if it exists afterwards
 bool file_exists(const std::wstring& path);
 bool directory_exists(const std::wstring& path);
+// The voice to fall back on when neither the user's voice nor the token's default is installed (spec 3.6, 1.7): the
+// id (the file name without ".onnx") of the first file "<id>.onnx" in the folder that has its "<id>.onnx.json" beside
+// it, in ordinal order without regard to case; empty when there is none.
+std::wstring first_voice_id(const std::wstring& voices_dir);
 // What libpiper can open: its paths go through the ANSI code page. Returns the path encoded in CP_ACP when
 // every character survives, else the 8.3 short form (needs the file to exist), else the lossy CP_ACP form.
 std::string path_for_libpiper(const std::wstring& path);
