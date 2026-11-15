@@ -5,12 +5,13 @@
 // The speech text rules in a per-user JSON file (spec 3.4a), written by the settings window and read by the engine:
 //   { "version": 1, "replacements": [ { "from": "NVDA", "to": "N V D A", "whole_word": true } ],
 //     "censor": { "enabled": true, "replacement": "bleep", "words": [ ... ] }, "links": "site", "numbers": true,
-//     "roman_numerals": true, "symbol_repeats": true, "symbols": true, "repeated_letters": true, "long_words": true,
+//     "foreign_scripts": true, "roman_numerals": true, "symbol_repeats": true, "symbols": true, "repeated_letters": true, "long_words": true,
 //     "long_word_limit": 20, "bias": "common" }
 // Reading is lenient: a missing key, or one of the wrong type, keeps its default (so a 1.0 file, without "symbols",
 // reads it as true, a 1.0 or 1.1 file, without the 1.2 keys, reads them as true, true and 20, a file from before
 // 1.3, without "bias", reads it as "common", and one from before 1.6, without "roman_numerals" and "symbol_repeats",
-// reads both as true; the settings window has no control for "roman_numerals" and writes back what it found, and
+// reads both as true, and one from before 1.7, without "foreign_scripts", reads it as true; the settings window has no
+// control for "roman_numerals" and "foreign_scripts" and writes back what it found, and
 // shows "symbol_repeats" as its "Say a repeated symbol once" box); "long_word_limit" is an
 // integer, clamped to kMinLongWordLimit..kMaxLongWordLimit (10..100); a replacement without a non-empty "from" and
 // empty or non-string censor words are skipped; "links" is "site", "link", "skip" or "full" (anything else: "site"); "bias" is one of

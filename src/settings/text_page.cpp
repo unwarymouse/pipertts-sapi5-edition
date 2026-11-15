@@ -252,6 +252,7 @@ TextRules TextPage::read() const {
     r.bias = bias >= 0 && bias < static_cast<int>(bias_names().size()) ? bias_names()[static_cast<size_t>(bias)] : std::wstring(L"common");
     r.numbers = IsDlgButtonChecked(hwnd_, IDC_NUMBERS) == BST_CHECKED;
     r.roman_numerals = saved_.roman_numerals;   // no control (spec 3.4c): what the file says goes back as it was
+    r.foreign_scripts = saved_.foreign_scripts;   // no control (spec 3.4e): the same
     r.symbols = IsDlgButtonChecked(hwnd_, IDC_SYMBOLS) == BST_CHECKED;
     r.symbol_repeats = IsDlgButtonChecked(hwnd_, IDC_SYMBOL_REPEATS) == BST_CHECKED;
     r.repeated_letters = IsDlgButtonChecked(hwnd_, IDC_LETTERS) == BST_CHECKED;

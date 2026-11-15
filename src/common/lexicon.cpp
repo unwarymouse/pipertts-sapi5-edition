@@ -121,6 +121,7 @@ TextRules rules_from(const json& j) {
             if (links->get_ref<const std::string&>() == l.name) r.links = l.mode;
     }
     read_bool(member(j, "numbers"), r.numbers);
+    read_bool(member(j, "foreign_scripts"), r.foreign_scripts);   // absent before 1.7: on
     read_bool(member(j, "roman_numerals"), r.roman_numerals);   // absent before 1.6: on
     read_bool(member(j, "symbol_repeats"), r.symbol_repeats);   // absent before 1.6: on
     read_bool(member(j, "symbols"), r.symbols);   // absent in 1.0 files: on
@@ -153,6 +154,7 @@ ordered_json json_from(const TextRules& rules) {
     for (const LinkName& l : kLinkNames)
         if (l.mode == rules.links) j["links"] = l.name;
     j["numbers"] = rules.numbers;
+    j["foreign_scripts"] = rules.foreign_scripts;   // before "roman_numerals", as the rule runs before the Roman numerals
     j["roman_numerals"] = rules.roman_numerals;
     j["symbol_repeats"] = rules.symbol_repeats;   // before "symbols", as the rule runs before the symbol runs
     j["symbols"] = rules.symbols;

@@ -10,6 +10,7 @@
 #include <iterator>
 #include <span>
 #include "bias.h"
+#include "foreign_scripts.h"
 #include "roman_numerals.h"
 #include "text_split.h"
 
@@ -724,6 +725,8 @@ std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bo
         run->letters = 0;
     }
     said = apply_replacements(said, rules.replacements);
+    // After the replacements, which may give a foreign word a reading of the user's own; its digits go on to the number rule.
+    if (english_voice && rules.foreign_scripts) said = name_foreign_scripts(said);
     // Before the bias, which spells acronyms as single capital letters ("ID" -> "I D") that the rule must never read as
     // numerals; its digits go on to the number rule.
     if (english_voice && rules.roman_numerals) said = rewrite_roman_numerals(said);

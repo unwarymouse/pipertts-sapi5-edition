@@ -154,7 +154,7 @@ TEST_CASE("the 1.6 roman_numerals switch follows numbers, round-trips, and is on
     off.roman_numerals = false;
     REQUIRE_MESSAGE(save_lexicon(path, off, err), err);
     const std::string text = read_all(path);
-    CHECK(text.find("\"numbers\": true,\n  \"roman_numerals\": false,\n  \"symbol_repeats\"") != std::string::npos);   // right after "numbers"
+    CHECK(text.find("\"numbers\": true,\n  \"foreign_scripts\": true,\n  \"roman_numerals\": false,\n  \"symbol_repeats\"") != std::string::npos);   // after "numbers" and "foreign_scripts"
     TextRules back;
     REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
     CHECK_FALSE(back.roman_numerals);
@@ -170,6 +170,31 @@ TEST_CASE("the 1.6 roman_numerals switch follows numbers, round-trips, and is on
         write_all(path, file);
         REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
         CHECK_MESSAGE(back.roman_numerals == expected, file);   // wrong types keep the default
+    }
+    DeleteFileW(path.c_str());
+}
+
+TEST_CASE("the 1.7 foreign_scripts switch follows numbers, round-trips, and is on when the file does not say") {
+    const std::wstring path = test_lexicon_path();
+    std::string err;
+    CHECK(TextRules{}.foreign_scripts);
+    TextRules off;
+    off.foreign_scripts = false;
+    REQUIRE_MESSAGE(save_lexicon(path, off, err), err);
+    CHECK(read_all(path).find("\"numbers\": true,\n  \"foreign_scripts\": false,\n  \"roman_numerals\": true,") != std::string::npos);
+    TextRules back;
+    REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+    CHECK_FALSE(back.foreign_scripts);
+    CHECK(back == off);
+    CHECK_FALSE(back == TextRules{});   // the switch takes part in ==, which the settings window uses to see a change
+    const std::pair<const char*, bool> files[] = {
+        {"{ \"version\": 1, \"roman_numerals\": false, \"symbol_repeats\": false }", true},   // a 1.6 file: no "foreign_scripts"
+        {"{ \"foreign_scripts\": false }", false}, {"{ \"foreign_scripts\": true }", true},
+        {"{ \"foreign_scripts\": \"no\" }", true}, {"{ \"foreign_scripts\": 0 }", true}, {"{ \"foreign_scripts\": null }", true}};
+    for (const auto& [file, expected] : files) {
+        write_all(path, file);
+        REQUIRE_MESSAGE(load_lexicon(path, back, err), err);
+        CHECK_MESSAGE(back.foreign_scripts == expected, file);   // wrong types keep the default
     }
     DeleteFileW(path.c_str());
 }

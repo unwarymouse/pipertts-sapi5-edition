@@ -1402,6 +1402,7 @@ void check_roman_switch_kept(HINSTANCE instance, const DialogContext& ctx, SelfT
     delete_user_settings(ctx.settings_key.c_str());
     TextRules off;
     off.roman_numerals = false;
+    off.foreign_scripts = false;   // the 1.7 switch (spec 3.4e), which has no control either
     std::string error;
     const bool saved = save_lexicon(ctx.lexicon_path, off, error);
     DialogContext window_ctx = ctx;
@@ -1420,12 +1421,13 @@ void check_roman_switch_kept(HINSTANCE instance, const DialogContext& ctx, SelfT
     click(page, IDC_NUMBERS);
     click(dlg, IDC_APPLY);
     TextRules back;
-    const bool kept = load_lexicon(ctx.lexicon_path, back, error) && !back.numbers && !back.roman_numerals &&
-                      read_bytes(ctx.lexicon_path).find("\"roman_numerals\": false") != std::string::npos;
+    const bool kept = load_lexicon(ctx.lexicon_path, back, error) && !back.numbers && !back.roman_numerals && !back.foreign_scripts &&
+                      read_bytes(ctx.lexicon_path).find("\"roman_numerals\": false") != std::string::npos &&
+                      read_bytes(ctx.lexicon_path).find("\"foreign_scripts\": false") != std::string::npos;
     DestroyWindow(dlg);
     t.check(unchanged && kept,
             L"the roman_numerals switch: a lexicon file with \"roman_numerals\": false opens with Apply disabled; unticking Numbers and "
-            L"applying writes \"numbers\": false and keeps \"roman_numerals\": false" +
+            L"applying writes \"numbers\": false and keeps \"roman_numerals\": false and \"foreign_scripts\": false" +
                 failed_parts({{unchanged, L"Apply disabled"}, {kept, L"kept"}}));
 }
 

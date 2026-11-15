@@ -1041,8 +1041,7 @@ around it, Latin and another script ending it, the spacing against letters and d
 characters, a letter with combining marks, characters beyond U+FFFF, the scripts left alone (Hangul,
 Devanagari), the switch off, a voice that is not English, a user's replacement taking a foreign word first, the
 order in `apply_text_rules`, the `"foreign_scripts"` key of `lexicon.json` and the settings window keeping a
-`false` it read. The libpiper test checks by phonemes that "Japanese letters" holds no second "letter" and that
-the report's file name, through the rule, holds "Japanese" twice.
+`false` it read. What eSpeak NG says for each script is in the research note, measured, not tested.
 
 ### 3.5 Registry layout written by the installer
 
@@ -1086,11 +1085,12 @@ User settings (not touched by the installer): `HKCU\Software\Piper TTS\SAPI` as 
   folder holds no `.onnx` file of another voice, or already holds the bundled voice's `.onnx` (then they are
   updated as before). A `Check:` function on the three `[Files]` lines, logged in Setup's log either way. A
   fresh install and an install over an empty voices folder still get the voice; the token's `DefaultVoice`
-  value is written as before. The engine and the settings window so far fall back to that voice alone when
-  `ActiveVoice` is empty or names a missing voice, which would leave another Windows user of such a machine
-  (no `ActiveVoice` of their own) without speech: from 1.7, when the default voice's `.onnx` is missing too,
-  both take the first voice in the voices folder by name (ordinal, case-insensitive) and the engine logs
-  that it did. The installer test covers both cases: with another
+  value is written as before. The engine so far falls back to that voice alone when `ActiveVoice` is empty
+  or names a missing voice, which would leave another Windows user of such a machine (no `ActiveVoice` of
+  their own) without speech: from 1.7, when the default voice's `.onnx` is missing too, it takes the first
+  voice in the voices folder by file name (ordinal, case-insensitive) and logs that it did. The settings
+  window already shows the first voice of its list then. An uninstall followed by a new install leaves the
+  bundled voice out as well when other voices are there (the uninstall removes it). The installer test covers both cases: with another
   voice present and the bundled one deleted, an install and a repair leave it out; with the folder empty it is
   installed.
 - Silent install and uninstall work (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`), used by the tests.

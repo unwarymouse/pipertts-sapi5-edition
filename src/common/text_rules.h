@@ -24,6 +24,7 @@ struct TextRules {
     std::vector<std::wstring> censor_words;     // empty = use default_censor_words()
     LinkMode links = LinkMode::Site;
     bool numbers = true;
+    bool foreign_scripts = true;                // name_foreign_scripts (1.7); no control in the settings window
     bool roman_numerals = true;                 // rewrite_roman_numerals (1.6); no control in the settings window
     bool symbol_repeats = true;                 // collapse_symbol_repeats (1.6)
     bool symbols = true;                        // trim_symbol_runs (1.1)
@@ -156,10 +157,12 @@ std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run
 std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules);  // longest `from` first, case-insensitive
 // The same pass with every (non-empty) word as a whole-word rule whose replacement is `replacement`.
 std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement);  // whole word, case-insensitive
-// links -> symbol repeats -> symbols -> repeated letters -> replacements -> Roman numerals -> bias -> censor -> long words
+// links -> symbol repeats -> symbols -> repeated letters -> replacements -> foreign scripts -> Roman numerals -> bias ->
+// censor -> long words
 // -> numbers (each shortening rule only when its flag is on: rules.symbol_repeats (every voice), rules.symbols,
 // rules.repeated_letters, rules.long_words with
-// rules.long_word_limit; Roman numerals, rewrite_roman_numerals (roman_numerals.h, 1.6), only when english_voice &&
+// rules.long_word_limit; foreign scripts, name_foreign_scripts (foreign_scripts.h, 1.7), only when english_voice &&
+// rules.foreign_scripts, after the replacements, so that a replacement can give a foreign word a reading; Roman numerals, rewrite_roman_numerals (roman_numerals.h, 1.6), only when english_voice &&
 // rules.roman_numerals, before the bias, which spells acronyms as single capital letters ("ID" -> "I D") that the
 // rule must never read as numerals, and the number rule reads the digits it writes; the bias, apply_bias,
 // only when english_voice and `bias` is given and not empty: the caller loads the dictionary that rules.bias names,
