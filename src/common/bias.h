@@ -1,4 +1,7 @@
 #pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>
@@ -22,14 +25,35 @@ struct BiasTerm {
 struct BiasUnit { std::wstring singular; std::wstring plural; };
 enum class BiasPattern { MilitaryTime, MoneyMagnitudes };
 
+// The terms by the first UTF-16 unit of their key, so that apply_bias_terms tries at a position only the terms that can
+// match there, in their order (a field merged over Common has some 700 terms; most positions start none of them).
+// index_bias_terms makes it; parse_bias and merge_bias call it. `count` is the number of terms it was made for: a
+// dictionary whose terms number otherwise (put together by hand) is searched term by term, with the same result. A
+// dictionary whose terms are changed after it was made needs index_bias_terms again.
+struct BiasTermIndex {
+    // A term: its index in BiasDictionary::terms, its key's length and the key's second unit (0 for a key of one).
+    struct Entry { uint32_t position; uint32_t length; wchar_t second; };
+    struct Group { uint32_t begin, end; };   // entries[begin, end): the terms whose key starts with one unit
+    size_t count = 0;
+    std::vector<Entry> entries;                      // positions ascending within a group
+    std::vector<std::pair<wchar_t, Group>> exact;    // the exact_case terms by key[0], compared with the text; sorted
+    std::vector<std::pair<wchar_t, Group>> folded;   // the others by key[0], compared with the text's CharUpperBuffW copy
+    std::array<uint16_t, 128> ascii_exact{};         // the group in `exact` of an ASCII first unit, plus one (0: none)
+    std::array<uint16_t, 128> ascii_folded{};        // the same in `folded`
+};
+
 struct BiasDictionary {
     std::wstring name;                            // "medical"
     std::wstring title;                           // "Medical"
     std::vector<BiasTerm> terms;                  // longest `from` first, then `from` in ordinal order
     std::map<std::wstring, BiasUnit> units;       // exact keys
     std::vector<BiasPattern> patterns;            // in the file's order
+    BiasTermIndex term_index;                     // of `terms` (index_bias_terms)
     bool empty() const { return terms.empty() && units.empty() && patterns.empty(); }
 };
+
+// Makes d.term_index for d.terms as they are now.
+void index_bias_terms(BiasDictionary& d);
 
 // The seven fixed choices, in the drop-down's order: none, common, computers, medical, engineering, financial, military.
 const std::vector<std::wstring>& bias_names();

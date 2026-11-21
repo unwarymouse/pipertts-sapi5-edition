@@ -201,6 +201,7 @@ bool read_terms(const json& list, BiasDictionary& out, std::string& error) {
     sort_terms(out.terms);   // equal `from`s end up side by side, the file's first one first
     out.terms.erase(std::unique(out.terms.begin(), out.terms.end(), [](const BiasTerm& a, const BiasTerm& b) { return a.from == b.from; }),
                     out.terms.end());
+    index_bias_terms(out);
     return true;
 }
 
@@ -267,15 +268,49 @@ bool read_dictionary(const json& j, BiasDictionary& out, std::string& error) {
 
 // ---- terms ----
 
+// Whether term `t` matches text[i, ...) as a whole word (`up`: the text's CharUpperBuffW copy).
+bool term_matches(const BiasTerm& t, std::wstring_view text, std::wstring_view up, size_t i) {
+    const size_t n = text.size(), len = t.key.size();
+    const std::wstring_view source = t.exact_case ? text : up;
+    if (len == 0 || len > n - i || source[i] != t.key[0] || source.compare(i, len, t.key) != 0) return false;
+    return !(i + len < n && (is_letter_or_digit(text[i + len]) || is_combining_mark(text[i + len])));   // "cafe" and U+0301, decomposed
+}
+
+using IndexEntry = BiasTermIndex::Entry;
+
+// The terms of `groups` whose key starts with `c` (`ascii`: the groups of the ASCII units); none when there are none.
+std::pair<const IndexEntry*, const IndexEntry*> group_of(const BiasTermIndex& index, const std::vector<std::pair<wchar_t, BiasTermIndex::Group>>& groups,
+                                                         const std::array<uint16_t, 128>& ascii, wchar_t c) {
+    const BiasTermIndex::Group* g = nullptr;
+    if (c < 0x80) {
+        if (ascii[c]) g = &groups[ascii[c] - 1u].second;
+    } else {
+        const auto it = std::lower_bound(groups.begin(), groups.end(), c, [](const auto& e, wchar_t v) { return e.first < v; });
+        if (it != groups.end() && it->first == c) g = &it->second;
+    }
+    if (!g) return {nullptr, nullptr};
+    return {index.entries.data() + g->begin, index.entries.data() + g->end};
+}
+
+// The first term, in the terms' order, that matches at text[i]. With the index, only the exact_case terms whose key starts
+// with text[i] and the others whose key starts with up[i] can: the two groups are walked together in the terms' order,
+// and a term whose key is too long for the rest of the text, or whose second unit differs, is passed over unread.
 const BiasTerm* term_at(std::wstring_view text, std::wstring_view up, size_t i, const BiasDictionary& d) {
     if (i > 0 && is_letter_or_digit(text[i - 1])) return nullptr;   // a whole word starts after no letter or digit
-    const size_t n = text.size();
-    for (const BiasTerm& t : d.terms) {
-        const size_t len = t.key.size();
-        const std::wstring_view source = t.exact_case ? text : up;
-        if (len == 0 || len > n - i || source[i] != t.key[0] || source.compare(i, len, t.key) != 0) continue;
-        if (i + len < n && (is_letter_or_digit(text[i + len]) || is_combining_mark(text[i + len]))) continue;   // "café" decomposed
-        return &t;
+    const BiasTermIndex& index = d.term_index;
+    if (index.count != d.terms.size()) {   // no index for these terms: each in turn
+        for (const BiasTerm& t : d.terms)
+            if (term_matches(t, text, up, i)) return &t;
+        return nullptr;
+    }
+    auto [a, a_end] = group_of(index, index.exact, index.ascii_exact, text[i]);
+    auto [b, b_end] = group_of(index, index.folded, index.ascii_folded, up[i]);
+    const size_t rest = text.size() - i;
+    while (a != a_end || b != b_end) {
+        const bool exact = b == b_end || (a != a_end && a->position < b->position);
+        const IndexEntry& e = exact ? *a++ : *b++;
+        if (e.length > rest || (e.length >= 2 && (exact ? text : up)[i + 1] != e.second)) continue;
+        if (term_matches(d.terms[e.position], text, up, i)) return &d.terms[e.position];
     }
     return nullptr;
 }
@@ -412,6 +447,34 @@ const std::vector<std::wstring>& bias_titles() {
     return titles;
 }
 
+void index_bias_terms(BiasDictionary& d) {
+    BiasTermIndex index;
+    std::vector<std::pair<wchar_t, BiasTermIndex::Entry>> exact, folded;   // first unit, entry; in the terms' order
+    for (size_t k = 0; k < d.terms.size(); ++k) {
+        const std::wstring& key = d.terms[k].key;
+        if (key.empty()) continue;   // matches nowhere
+        const BiasTermIndex::Entry e{static_cast<uint32_t>(k), static_cast<uint32_t>(key.size()), key.size() >= 2 ? key[1] : L'\0'};
+        (d.terms[k].exact_case ? exact : folded).push_back({key[0], e});
+    }
+    const auto make_groups = [&index](std::vector<std::pair<wchar_t, BiasTermIndex::Entry>>& entries,
+                                      std::vector<std::pair<wchar_t, BiasTermIndex::Group>>& groups, std::array<uint16_t, 128>& ascii) {
+        // Stable: within a group the positions stay ascending, the order term_at must try them in.
+        std::stable_sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (size_t k = 0; k < entries.size();) {
+            const wchar_t first = entries[k].first;
+            BiasTermIndex::Group g{static_cast<uint32_t>(index.entries.size()), 0};
+            for (; k < entries.size() && entries[k].first == first; ++k) index.entries.push_back(entries[k].second);
+            g.end = static_cast<uint32_t>(index.entries.size());
+            groups.push_back({first, g});
+            if (first < 0x80) ascii[first] = static_cast<uint16_t>(groups.size());
+        }
+    };
+    make_groups(exact, index.exact, index.ascii_exact);
+    make_groups(folded, index.folded, index.ascii_folded);
+    index.count = d.terms.size();
+    d.term_index = std::move(index);
+}
+
 std::wstring normalize_bias_name(std::wstring_view name) {
     std::wstring lowered(name);
     for (wchar_t& c : lowered)
@@ -490,7 +553,11 @@ std::wstring apply_bias_units(std::wstring_view text, const BiasDictionary& d) {
         const size_t at = end < n && is_unit_space(text[end]) ? end + 1 : end;
         const std::pair<const std::wstring, BiasUnit>* unit = nullptr;   // the longest key that fits there
         bool apostrophe = false;                                           // a key there has an apostrophe after it
-        for (const auto& entry : d.units) {
+        // Only a key that starts with text[at] can fit: in the map's ordinal order those are together, from the first key
+        // not less than that one character.
+        const auto first = at < n ? d.units.lower_bound(std::wstring(1, text[at])) : d.units.end();
+        for (auto it = first; it != d.units.end() && !it->first.empty() && it->first[0] == text[at]; ++it) {
+            const auto& entry = *it;
             const std::wstring& key = entry.first;
             if (key.empty() || key.size() > n - at || text.compare(at, key.size(), key) != 0) continue;
             const size_t after = at + key.size();
@@ -623,6 +690,7 @@ BiasDictionary merge_bias(const BiasDictionary& base, const BiasDictionary& fiel
     for (const BiasTerm& t : base.terms)
         if (!std::binary_search(taken.begin(), taken.end(), t.from)) merged.terms.push_back(t);
     sort_terms(merged.terms);
+    index_bias_terms(merged);
     merged.units = field.units;
     merged.units.insert(base.units.begin(), base.units.end());   // a key the field has keeps the field's words
     merged.patterns = field.patterns;

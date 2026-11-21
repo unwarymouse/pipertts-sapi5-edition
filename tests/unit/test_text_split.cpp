@@ -1,5 +1,7 @@
 #include <windows.h>
 #include <doctest.h>
+#include <cwchar>
+#include <cwctype>
 #include <string>
 #include "text_split.h"
 #include "utf.h"
@@ -296,4 +298,35 @@ TEST_CASE("early_cut: which marks count") {
     // A mark at the very end has nothing after it.
     CHECK(early_cut(L"This sentence is long enough to be cut but its only clause mark is the last character,", 60, 20) == 0);
     CHECK(early_cut(L"", 60, 20) == 0);
+}
+
+// The ASCII answers without a call, and no combining mark below U+0300: every UTF-16 unit gets what the calls alone give
+// (is_text_space: iswspace and the typographic spaces; is_combining_mark: the two GetStringTypeW classes; char_weight:
+// the classes in their order), as the code had it before those shortcuts.
+TEST_CASE("is_text_space, is_combining_mark and char_weight agree with the Windows calls for every unit") {
+    int wrong_space = 0, wrong_mark = 0, wrong_weight = 0;
+    for (unsigned u = 0; u <= 0xFFFF; ++u) {
+        const auto c = static_cast<wchar_t>(u);
+        const bool space = std::iswspace(c) || c == 0x00A0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200A);
+        WORD t1 = 0, t3 = 0;
+        const bool mark = GetStringTypeW(CT_CTYPE1, &c, 1, &t1) && (t1 & (C1_ALPHA | C1_DIGIT | C1_SPACE)) == 0 &&
+                          GetStringTypeW(CT_CTYPE3, &c, 1, &t3) && (t3 & (C3_NONSPACING | C3_VOWELMARK)) != 0;
+        int weight = 8;
+        if (c >= 0xDC00 && c <= 0xDFFF) {
+            weight = 0;
+        } else if (c < 0xD800 || c > 0xDBFF) {
+            WORD type = 0;
+            GetStringTypeW(CT_CTYPE1, &c, 1, &type);
+            if (type & C1_DIGIT) weight = 6;
+            else if (type & (C1_ALPHA | C1_SPACE | C1_CNTRL | C1_BLANK)) weight = 1;
+            else if (c < 0x80) weight = std::wcschr(L".,;:'\"-()?!", c) ? 1 : 4;
+            else if ((type & C1_PUNCT) || mark) weight = 1;
+        }
+        if (is_text_space(c) != space) ++wrong_space;
+        if (is_combining_mark(c) != mark) ++wrong_mark;
+        if (char_weight(c, 0) != weight) ++wrong_weight;
+    }
+    CHECK(wrong_space == 0);
+    CHECK(wrong_mark == 0);
+    CHECK(wrong_weight == 0);
 }

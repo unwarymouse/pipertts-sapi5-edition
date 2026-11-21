@@ -1,6 +1,9 @@
 #include <doctest.h>
 #include <algorithm>
+#include <atomic>
 #include <string>
+#include <thread>
+#include <vector>
 #include "bias.h"
 #include "text_rules.h"
 using namespace piper_sapi;
@@ -43,7 +46,7 @@ TEST_CASE("replacements: whole word, case-insensitive, phrases, longest first") 
     std::vector<Replacement> r = {{L"NVDA", L"N V D A", true}, {L"gif", L"jif", true}, {L"sapi 5", L"sappy five", true}, {L"tts", L"text to speech", false}};
     CHECK(apply_replacements(L"nvda reads a GIF with SAPI 5 TTS.", r) == L"N V D A reads a jif with sappy five text to speech.");
     CHECK(apply_replacements(L"gifts", r) == L"gifts");                              // whole word
-    CHECK(apply_replacements(L"gif́ ok", r) == L"gif́ ok");                // a combining mark is part of the word
+    CHECK(apply_replacements(L"gif\u0301 ok", r) == L"gif\u0301 ok");                // a combining mark is part of the word
     CHECK(apply_replacements(L"ttsx", r) == L"text to speechx");                     // substring rule
     CHECK(apply_replacements(L"plain", {}) == L"plain");
 }
@@ -457,9 +460,9 @@ TEST_CASE("apply_text_rules: the 1.2 parts of the carried state, a rule that is 
         TextRules strict;
         strict.long_word_limit = 12;
         RunState cut;
-        CHECK(apply_text_rules(L"ヴァリス", strict, true, &cut) == L"Japanese letters");
+        CHECK(apply_text_rules(L"\u30F4\u30A1\u30EA\u30B9", strict, true, &cut) == L"Japanese letters");
         CHECK(cut.word == 0);                                              // the source ends in kana, not in a word
-        CHECK(apply_text_rules(L"グラメス", strict, true, &cut) == L"Japanese letters");   // not " letters"
+        CHECK(apply_text_rules(L"\u30B0\u30E9\u30E1\u30B9", strict, true, &cut) == L"Japanese letters");   // not " letters"
         cut.word = 9;
         CHECK(apply_text_rules(L"", strict, true, &cut).empty());
         CHECK(cut.word == 9);                                              // an empty text goes on with the word
@@ -723,4 +726,46 @@ TEST_CASE("symbol repeats through apply_text_rules: the order, every voice, the 
     CHECK(apply_text_rules(L"go ==", rules, true, &run) == L"go ==");
     CHECK(run.symbol[0] == 0);
     CHECK(apply_text_rules(L"******", rules, true) == L"***");          // the symbol-run rule alone
+}
+
+// The pattern sets of the replacements and the swear words are kept from call to call (the last list of each kind):
+// a changed list must be used at once, a list back again too, and a copy of the default list works as the default.
+TEST_CASE("replacements and swear words: a changed list is used at the next call") {
+    const std::vector<std::wstring> a = {L"darn", L"heck"}, b = {L"gosh"};
+    CHECK(apply_censor(L"darn it, gosh", a, L"bleep") == L"bleep it, gosh");
+    CHECK(apply_censor(L"darn it, gosh", b, L"bleep") == L"darn it, bleep");
+    CHECK(apply_censor(L"darn it, gosh", a, L"beep") == L"beep it, gosh");          // the same list, another word for it
+    CHECK(apply_censor(L"darn it, gosh", {}, L"bleep") == L"darn it, gosh");
+    const std::vector<std::wstring> copy = default_censor_words();
+    CHECK(apply_censor(L"what the fuck, shit!", copy, L"bleep") == apply_censor(L"what the fuck, shit!", default_censor_words(), L"bleep"));
+    CHECK(apply_censor(L"what the fuck, shit!", default_censor_words(), L"bleep") == L"what the bleep, bleep!");
+    std::vector<Replacement> r = {{L"tts", L"text to speech", true}};
+    CHECK(apply_replacements(L"tts is tts", r) == L"text to speech is text to speech");
+    r[0].to = L"T T S";                                                               // only what it says changed
+    CHECK(apply_replacements(L"tts is tts", r) == L"T T S is T T S");
+    r.push_back({L"is", L"was", true});
+    CHECK(apply_replacements(L"tts is tts", r) == L"T T S was T T S");
+    r[0].whole_word = false;
+    CHECK(apply_replacements(L"ttsx", r) == L"T T Sx");
+    CHECK(apply_replacements(L"tts", {}) == L"tts");
+}
+
+// Engines in one process may speak on several threads, each with its own lists: every call gets its own list's result.
+TEST_CASE("replacements and swear words: lists of several threads at once") {
+    const std::vector<std::wstring> words_a = {L"alpha", L"beta"}, words_b = {L"gamma"};
+    const std::vector<Replacement> rules_a = {{L"one", L"1st", true}}, rules_b = {{L"one", L"first", true}, {L"two", L"second", true}};
+    const std::wstring text = L"alpha beta gamma one two";
+    const std::wstring censored_a = L"x x gamma one two", censored_b = L"alpha beta x one two";
+    const std::wstring replaced_a = L"alpha beta gamma 1st two", replaced_b = L"alpha beta gamma first second";
+    std::atomic<int> wrong{0};
+    const auto work = [&](bool first) {
+        for (int k = 0; k < 3000; ++k) {
+            if (apply_censor(text, first ? words_a : words_b, L"x") != (first ? censored_a : censored_b)) ++wrong;
+            if (apply_replacements(text, first ? rules_a : rules_b) != (first ? replaced_a : replaced_b)) ++wrong;
+        }
+    };
+    std::thread t1(work, true), t2(work, false);
+    t1.join();
+    t2.join();
+    CHECK(wrong.load() == 0);
 }

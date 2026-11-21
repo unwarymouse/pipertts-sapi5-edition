@@ -107,6 +107,13 @@ std::wstring name_foreign_scripts(std::wstring_view text) {
     out.reserve(text.size());
     size_t i = 0;
     while (i < text.size()) {
+        if (text[i] < kFirstScriptCode) {   // before every script and numeral listed here: copied as a run
+            size_t j = i + 1;
+            while (j < text.size() && text[j] < kFirstScriptCode) ++j;
+            out.append(text, i, j - i);
+            i = j;
+            continue;
+        }
         size_t length = 0;
         const char32_t cp = code_point_at(text, i, length);
         if (is_roman_numeral(cp)) {

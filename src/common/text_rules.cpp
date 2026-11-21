@@ -8,7 +8,9 @@
 #include <array>
 #include <cwchar>
 #include <iterator>
+#include <memory>
 #include <span>
+#include <utility>
 #include "bias.h"
 #include "foreign_scripts.h"
 #include "roman_numerals.h"
@@ -291,34 +293,121 @@ bool link_at(std::wstring_view t, size_t i, Link& link) {
 
 // ---- replacements and the swear filter ----
 
-struct Pattern { std::wstring upper; std::wstring_view to; bool whole_word; };
+// The patterns of a list (the user's replacements, or the swear words) made ready for replace_patterns: each non-empty
+// `from` as its CharUpperBuffW copy, in the order they are tried, longest first (stable: of two as long, the list's
+// first), and grouped by their first unit, so that a position is tried against only the patterns that can match there.
+struct PatternSet {
+    struct Entry { std::wstring upper; uint32_t source; bool whole_word; };   // source: its position in the list
+    struct Group { uint32_t begin, end; };                                     // positions[begin, end)
+    std::vector<Entry> entries;                    // in the order they are tried
+    std::vector<uint32_t> positions;               // indices into entries, grouped by first unit, ascending in a group
+    std::vector<std::pair<wchar_t, Group>> groups; // by first unit, sorted
+    std::array<uint16_t, 128> ascii{};             // an ASCII first unit's group, plus one (0: none)
 
-// The pass apply_replacements and apply_censor share: longest pattern first (stable), one left-to-right pass.
-std::wstring replace_patterns(std::wstring_view text, std::vector<Pattern>& patterns) {
-    if (patterns.empty() || text.empty()) return std::wstring(text);
-    std::stable_sort(patterns.begin(), patterns.end(), [](const Pattern& a, const Pattern& b) { return a.upper.size() > b.upper.size(); });
+    const Group* group(wchar_t c) const {
+        if (c < 0x80) return ascii[c] ? &groups[ascii[c] - 1u].second : nullptr;
+        const auto it = std::lower_bound(groups.begin(), groups.end(), c, [](const auto& g, wchar_t v) { return g.first < v; });
+        return it != groups.end() && it->first == c ? &it->second : nullptr;
+    }
+};
+
+// `items`: (from, whole_word) for each item of the list, in its order.
+PatternSet make_pattern_set(const std::vector<std::pair<std::wstring_view, bool>>& items) {
+    PatternSet set;
+    for (size_t k = 0; k < items.size(); ++k)
+        if (!items[k].first.empty()) set.entries.push_back({upper(items[k].first), static_cast<uint32_t>(k), items[k].second});
+    std::stable_sort(set.entries.begin(), set.entries.end(),
+                     [](const PatternSet::Entry& a, const PatternSet::Entry& b) { return a.upper.size() > b.upper.size(); });
+    std::vector<std::pair<wchar_t, uint32_t>> firsts;   // first unit, entry; in the order of entries
+    for (size_t k = 0; k < set.entries.size(); ++k) firsts.push_back({set.entries[k].upper[0], static_cast<uint32_t>(k)});
+    std::stable_sort(firsts.begin(), firsts.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (size_t k = 0; k < firsts.size();) {
+        const wchar_t c = firsts[k].first;
+        PatternSet::Group g{static_cast<uint32_t>(set.positions.size()), 0};
+        for (; k < firsts.size() && firsts[k].first == c; ++k) set.positions.push_back(firsts[k].second);
+        g.end = static_cast<uint32_t>(set.positions.size());
+        set.groups.push_back({c, g});
+        if (c < 0x80) set.ascii[c] = static_cast<uint16_t>(set.groups.size());
+    }
+    return set;
+}
+
+// The pattern set of the last list of one kind, kept for the next call with the same list: a Speak's pieces, and the
+// Speaks after it, use the rules of one lexicon. Under a lock, as engines in one process may speak on several threads;
+// the set is shared, so a set replaced meanwhile stays whole for a call still using it.
+template <typename List>
+struct KeptPatternSet {
+    SRWLOCK lock = SRWLOCK_INIT;
+    List list;
+    std::shared_ptr<const PatternSet> set;
+};
+
+template <typename List, typename Items>
+std::shared_ptr<const PatternSet> kept_pattern_set(KeptPatternSet<List>& kept, const List& list, Items items_of) {
+    AcquireSRWLockShared(&kept.lock);
+    std::shared_ptr<const PatternSet> set = kept.set && kept.list == list ? kept.set : nullptr;   // compares, never throws
+    ReleaseSRWLockShared(&kept.lock);
+    if (set) return set;
+    set = std::make_shared<const PatternSet>(make_pattern_set(items_of(list)));
+    List copy = list;   // copied outside the lock, which nothing that can throw may hold
+    AcquireSRWLockExclusive(&kept.lock);
+    kept.list.swap(copy);
+    kept.set = set;
+    ReleaseSRWLockExclusive(&kept.lock);
+    return set;
+}
+
+KeptPatternSet<std::vector<Replacement>> g_kept_replacements;   // the user's replacements
+KeptPatternSet<std::vector<std::wstring>> g_kept_censor_words;   // a swear word list of the user's own
+
+std::vector<std::pair<std::wstring_view, bool>> replacement_items(const std::vector<Replacement>& rules) {
+    std::vector<std::pair<std::wstring_view, bool>> items;
+    items.reserve(rules.size());
+    for (const Replacement& r : rules) items.push_back({r.from, r.whole_word});
+    return items;
+}
+
+std::vector<std::pair<std::wstring_view, bool>> censor_items(const std::vector<std::wstring>& words) {
+    std::vector<std::pair<std::wstring_view, bool>> items;
+    items.reserve(words.size());
+    for (const std::wstring& w : words) items.push_back({w, true});
+    return items;
+}
+
+// The pass apply_replacements and apply_censor share: at each position the first pattern of `set` that matches there
+// (whole_word: neither neighbour a letter or digit, nor a combining mark after it) is replaced by to_of(its entry), and
+// the pass goes on after it; one left-to-right pass.
+template <typename To>
+std::wstring replace_patterns(std::wstring_view text, const PatternSet& set, To to_of) {
+    if (set.entries.empty() || text.empty()) return std::wstring(text);
     const std::wstring up = upper(text);
     const size_t n = text.size();
     std::wstring out;
     out.reserve(n);
+    size_t copied = 0;   // text[copied, ...) is not in out yet
     for (size_t i = 0; i < n;) {
-        const Pattern* hit = nullptr;
-        for (const Pattern& p : patterns) {
+        const PatternSet::Group* g = set.group(up[i]);
+        const PatternSet::Entry* hit = nullptr;
+        for (uint32_t k = g ? g->begin : 0; g && k < g->end; ++k) {
+            const PatternSet::Entry& p = set.entries[set.positions[k]];
             const size_t len = p.upper.size();
-            if (len > n - i || up[i] != p.upper[0] || up.compare(i, len, p.upper) != 0) continue;
-            // A combining mark after it belongs to its last letter ("cafe" + U+0301 is "café"): no whole word ends there.
+            if (len > n - i || up.compare(i, len, p.upper) != 0) continue;
+            // A combining mark after it belongs to its last letter ("cafe" and U+0301 are one word): no whole word ends there.
             if (p.whole_word && ((i > 0 && is_alnum(text[i - 1])) ||
                                  (i + len < n && (is_alnum(text[i + len]) || is_combining_mark(text[i + len]))))) continue;
             hit = &p;
             break;
         }
         if (hit) {
-            out += hit->to;
+            out.append(text.substr(copied, i - copied));
+            out += to_of(*hit);
             i += hit->upper.size();
+            copied = i;
         } else {
-            out += text[i++];
+            ++i;
         }
     }
+    out.append(text.substr(copied));
     return out;
 }
 
@@ -445,10 +534,25 @@ Character character_at(std::wstring_view t, size_t i) {
     return c;
 }
 
+// Where the run of plain ASCII characters that starts at t[i] ends: ASCII letters and digits, and U+0020 too when
+// `spaces`, each followed by an ASCII unit or by the end, so that no mark, joiner or modifier can belong to it. For each of
+// them character_at gives the character alone and its class (Letter, Digit or Space): the rules that walk characters take
+// such a run in one step.
+size_t plain_ascii_end(std::wstring_view t, size_t i, bool spaces) {
+    const size_t n = t.size();
+    for (; i < n; ++i) {
+        const wchar_t c = t[i];
+        if (!(is_ascii_letter(c) || is_ascii_digit(c) || (spaces && c == L' '))) break;
+        if (i + 1 < n && t[i + 1] >= 0x80) break;   // what follows may belong to it: character_at decides
+    }
+    return i;
+}
+
 // A letter's first code point without its case: CharLowerW, Windows' one-to-one case pairs ("A" and "a" are one
 // letter; the long s and the final sigma have no capital there and stay letters of their own). Beyond U+FFFF, where
 // CharLowerW works on single UTF-16 units, the code point as it is.
 char32_t fold_case(char32_t cp) {
+    if (cp < 0x80) return cp >= U'A' && cp <= U'Z' ? cp - U'A' + U'a' : cp;   // CharLowerW's ASCII pairs, without the call
     if (cp > 0xFFFF) return cp;
     auto c = static_cast<wchar_t>(cp);
     CharLowerBuffW(&c, 1);
@@ -485,7 +589,8 @@ bool says_once(const Character& c) {
 // digit; i when it holds none. The letter rule leaves such a word whole.
 size_t end_of_word_with_digit(std::wstring_view t, size_t i) {
     bool digit = false;
-    size_t end = i;
+    size_t end = plain_ascii_end(t, i, false);   // plain ASCII letters and digits first, a unit at a time
+    for (size_t k = i; k < end && !digit; ++k) digit = is_ascii_digit(t[k]);
     while (end < t.size()) {
         const Character c = character_at(t, end);
         if (c.kind != CharClass::Letter && c.kind != CharClass::Digit) break;
@@ -567,12 +672,17 @@ std::wstring rewrite_numbers(std::wstring_view text) {
 }
 
 std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_site_label) {
-    if (mode == LinkMode::Full) return std::wstring(text);
+    // Every link holds a '.' or a ':' (a scheme's "://", "www.", a domain's dots, an address's domain): without either,
+    // the text has none.
+    if (mode == LinkMode::Full || text.find_first_of(L".:") == std::wstring_view::npos) return std::wstring(text);
     std::wstring out;
     size_t copied = 0;
     for (size_t i = 0; i < text.size();) {
         Link link;
-        if (!link_at(text, i, link)) {
+        // A link starts with a character of an address's local part (which the labels', "http" and "www" are), and never
+        // right after an ASCII letter or digit (no scheme, "www.", address or domain may: free_start, email_at, word_start).
+        const bool inside_word = i > 0 && (is_ascii_letter(text[i - 1]) || is_ascii_digit(text[i - 1]));
+        if (inside_word || !is_local_char(text[i]) || !link_at(text, i, link)) {
             ++i;
             continue;
         }
@@ -602,6 +712,12 @@ std::wstring trim_symbol_runs(std::wstring_view text, size_t keep, RunState* run
     out.reserve(text.size());
     size_t symbols = run ? run->symbols : 0;   // the symbols of the run so far (one the text goes on with), this one included
     for (size_t i = 0; i < text.size();) {
+        if (const size_t plain = plain_ascii_end(text, i, true); plain > i) {   // no symbols: each ends a run and stays
+            out.append(text.substr(i, plain - i));
+            symbols = 0;
+            i = plain;
+            continue;
+        }
         const Character c = character_at(text, i);
         symbols = c.kind == CharClass::Symbol ? symbols + 1 : 0;
         if (symbols <= keep) out.append(text.substr(i, c.end - i));
@@ -622,6 +738,14 @@ std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run) {
     bool whole = false;        // the run so far is a '+' run right after an operand ("C++", "arr[i]++"): said whole
     bool after_word = false;   // the character before is a letter or digit, or a ')' or ']' that closes an operand
     for (size_t i = 0; i < text.size();) {
+        if (const size_t plain = plain_ascii_end(text, i, true); plain > i) {   // none is said once: each ends a repeat
+            last = {};
+            whole = false;
+            out.append(text.substr(i, plain - i));
+            after_word = text[plain - 1] != L' ';
+            i = plain;
+            continue;
+        }
         const Character c = character_at(text, i);
         const std::wstring_view ch = text.substr(i, c.end - i);
         if (!says_once(c)) {
@@ -687,6 +811,12 @@ std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run
         copied = end;
     };
     for (size_t i = 0; i < text.size();) {
+        if (const size_t plain = plain_ascii_end(text, i, false); plain > i) {   // letters and digits of a word
+            if (word == 0) start = i;
+            word += plain - i;
+            i = plain;
+            continue;
+        }
         const Character c = character_at(text, i);
         if (c.kind == CharClass::Letter || c.kind == CharClass::Digit) {   // an Unspaced letter is a word of its own: it ends one
             if (word++ == 0) start = i;
@@ -703,17 +833,20 @@ std::wstring skip_long_words(std::wstring_view text, size_t limit, RunState* run
 }
 
 std::wstring apply_replacements(std::wstring_view text, const std::vector<Replacement>& rules) {
-    std::vector<Pattern> patterns;
-    for (const Replacement& r : rules)
-        if (!r.from.empty()) patterns.push_back({upper(r.from), r.to, r.whole_word});
-    return replace_patterns(text, patterns);
+    if (rules.empty() || text.empty()) return std::wstring(text);
+    const std::shared_ptr<const PatternSet> set = kept_pattern_set(g_kept_replacements, rules, replacement_items);
+    return replace_patterns(text, *set, [&rules](const PatternSet::Entry& e) { return std::wstring_view(rules[e.source].to); });
 }
 
 std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring>& words, std::wstring_view replacement) {
-    std::vector<Pattern> patterns;
-    for (const std::wstring& w : words)
-        if (!w.empty()) patterns.push_back({upper(w), replacement, true});
-    return replace_patterns(text, patterns);
+    if (words.empty() || text.empty()) return std::wstring(text);
+    const auto to = [replacement](const PatternSet::Entry&) { return replacement; };
+    if (&words == &default_censor_words()) {   // the list most users have: made once
+        static const PatternSet kDefault = make_pattern_set(censor_items(default_censor_words()));
+        return replace_patterns(text, kDefault, to);
+    }
+    const std::shared_ptr<const PatternSet> set = kept_pattern_set(g_kept_censor_words, words, censor_items);
+    return replace_patterns(text, *set, to);
 }
 
 std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run,
@@ -745,17 +878,24 @@ std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bo
         // The word carried over a hard cut is the source's: when the source neither goes on with a word at its start nor
         // ends in one, what the rules above wrote there ("Japanese letters" for a run of kana) is no part of a word cut
         // in two, and its count must not be added to the next piece's first word.
+        // Looked at only when there is a word to carry (an empty text goes on with the word).
         const auto is_word = [](CharClass k) { return k == CharClass::Letter || k == CharClass::Digit; };
-        CharClass first = CharClass::Letter, last = CharClass::Letter;   // an empty text goes on with the word
-        for (size_t i = 0; i < text.size();) {
-            const Character c = character_at(text, i);
-            if (i == 0) first = c.kind;
-            last = c.kind;
-            i = c.end;
-        }
-        if (run && !is_word(first)) run->word = 0;
+        if (run && run->word > 0 && !text.empty() && !is_word(character_at(text, 0).kind)) run->word = 0;
         said = skip_long_words(said, rules.long_word_limit, run);
-        if (run && !is_word(last)) run->word = 0;
+        if (run && run->word > 0 && !text.empty()) {
+            CharClass last = CharClass::Letter;   // the class of the source's last character
+            for (size_t i = 0; i < text.size();) {
+                if (const size_t plain = plain_ascii_end(text, i, true); plain > i) {
+                    last = text[plain - 1] == L' ' ? CharClass::Space : CharClass::Letter;   // a digit is as good: a word
+                    i = plain;
+                    continue;
+                }
+                const Character c = character_at(text, i);
+                last = c.kind;
+                i = c.end;
+            }
+            if (!is_word(last)) run->word = 0;
+        }
     } else if (run) {
         run->word = 0;
     }

@@ -576,3 +576,44 @@ TEST_CASE("every shipped dictionary loads and is sane") {
         CHECK(d.patterns == patterns);
     }
 }
+
+// The term index (BiasTermIndex) only narrows which terms are tried at a position: with it, apply_bias_terms says what a
+// search of every term in turn says (a dictionary without an index, its count unlike its terms'), for every shipped
+// dictionary merged over Common as the engine has them, on every term's `from` in other casings and surroundings.
+TEST_CASE("the term index finds what a search of every term finds") {
+    const std::filesystem::path dir = std::filesystem::path(TEST_REPO_ROOT) / L"data" / L"bias";
+    BiasDictionary common; std::string err;
+    REQUIRE_MESSAGE(load_bias_file((dir / L"common.json").wstring(), common, &err), err);
+    for (const std::wstring& name : bias_names()) {
+        if (name == L"none") continue;
+        BiasDictionary field;
+        REQUIRE_MESSAGE(load_bias_file((dir / (name + L".json")).wstring(), field, &err), err);
+        const BiasDictionary indexed = name == L"common" ? common : merge_bias(common, field);
+        REQUIRE(indexed.term_index.count == indexed.terms.size());   // the index is the one used
+        BiasDictionary searched = indexed;
+        searched.term_index = BiasTermIndex{};                       // count 0: every term in turn
+        std::wstring all;
+        size_t checked = 0;
+        for (const BiasTerm& t : indexed.terms) {
+            std::wstring lower = t.from, upper = t.from;
+            for (wchar_t& c : lower) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+            for (wchar_t& c : upper) if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
+            for (const std::wstring& w : {t.from, lower, upper}) {
+                for (const std::wstring& text : {w, L"see " + w + L" now", L"(" + w + L").", L"x" + w, w + L"x", w + L"\u0301 ok", w + w}) {
+                    CHECK_MESSAGE(apply_bias_terms(text, indexed) == apply_bias_terms(text, searched), to_utf8(name + L": " + text));
+                    ++checked;
+                }
+            }
+            all += t.from + L", ";
+        }
+        CHECK(apply_bias_terms(all, indexed) == apply_bias_terms(all, searched));
+        CHECK(checked > 1000);
+    }
+    // Terms changed afterwards: searched one by one until indexed again, then found through the index.
+    BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[{"from":"BP","to":"blood pressure"}],"units":{},"patterns":[]})");
+    d.terms.push_back({L"hr", L"heart rate", false, L"HR"});
+    CHECK(apply_bias_terms(L"BP and hr", d) == L"blood pressure and heart rate");
+    index_bias_terms(d);
+    CHECK(d.term_index.count == 2);
+    CHECK(apply_bias_terms(L"BP and HR", d) == L"blood pressure and heart rate");
+}

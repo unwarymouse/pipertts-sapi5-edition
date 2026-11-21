@@ -6,9 +6,13 @@
 
 namespace piper_sapi {
 
-bool is_text_space(wchar_t c) { return std::iswspace(c) || c == 0x00A0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200A); }
+bool is_text_space(wchar_t c) {
+    if (c < 0x80) return c == L' ' || (c >= L'\t' && c <= L'\r');   // std::iswspace's ASCII ones, without the call
+    return std::iswspace(c) || c == 0x00A0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200A);
+}
 
 bool is_combining_mark(wchar_t c) {
+    if (c < 0x0300) return false;   // the first marks are those of Combining Diacritical Marks, U+0300 to U+036F
     WORD type1 = 0, type3 = 0;
     return GetStringTypeW(CT_CTYPE1, &c, 1, &type1) && (type1 & (C1_ALPHA | C1_DIGIT | C1_SPACE)) == 0 &&
            GetStringTypeW(CT_CTYPE3, &c, 1, &type3) && (type3 & (C3_NONSPACING | C3_VOWELMARK)) != 0;
@@ -70,7 +74,7 @@ bool abbreviation_before(std::wstring_view text, size_t from, size_t dot, size_t
         L"corp", L"bros", L"co", L"inc", L"ltd", L"rd", L"ave", L"blvd", L"esq", L"jr", L"sr", L"etc", L"approx",
         L"jan", L"feb", L"mar", L"apr", L"jun", L"jul", L"aug", L"sep", L"sept", L"oct", L"nov", L"dec"};
     if (dot == from || !std::iswalpha(text[dot - 1])) return false;     // after a bracket or quote: "B)."
-    // The word before the dot, read back at most kScan characters: a stretch without whitespace ("a.。a.。...") would
+    // The word before the dot, read back at most kScan characters: a stretch without whitespace ("a." and U+3002 again and again) would
     // otherwise be read again from its start at every dot. A word cut short there is no listed abbreviation.
     constexpr size_t kScan = 64;
     const size_t floor = dot - from > kScan ? dot - kScan : from;
@@ -148,6 +152,11 @@ void add_piece(std::wstring_view text, size_t from, size_t to, size_t max_weight
 // visarga U+0903, the Telugu and Malayalam anusvara U+0C02 and U+0D02). CT_CTYPE1 also calls the Latin-1
 // symbols (copyright U+00A9, plus-minus U+00B1, degree U+00B0, times U+00D7) punctuation, so they cost 1.
 int char_weight(wchar_t c, wchar_t /*next: unused, kept for callers walking text*/) {
+    if (c < 0x80) {   // what the classes below give ASCII, without the call: digits 6, letters, controls and the space 1
+        if (c >= L'0' && c <= L'9') return 6;
+        if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || c <= L' ' || c == 0x7F) return 1;
+        return std::wcschr(L".,;:'\"-()?!", c) ? 1 : 4;
+    }
     if (is_low_surrogate(c)) return 0;                           // its high surrogate carried the weight
     if (is_high_surrogate(c)) return 8;                          // supplementary plane: emoji and symbols
     WORD type = 0;

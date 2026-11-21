@@ -61,11 +61,11 @@ TEST_CASE("foreign scripts: the spacing and what ends a run") {
         {L"", L""},
         {L"plain text, 123 and a café", nullptr},
         // a script's own digits are no letters: eSpeak NG reads them as a number
-        {L"Call ١٢٣٤ now", nullptr},                               // Arabic-Indic
-        {L"Thai year ๒๕๖๗", nullptr},                              // Thai
-        {L"۱۲ and ໑ and ၁", nullptr},                              // Persian, Lao, Burmese
-        {L"สวัสดี ๒๕", L"Thai letters ๒๕"},   // after the last letter
-        {L"﻿﻿Hello", nullptr},                                               // byte order marks
+        {L"Call \u0661\u0662\u0663\u0664 now", nullptr},                               // Arabic-Indic
+        {L"Thai year \u0E52\u0E55\u0E56\u0E57", nullptr},                              // Thai
+        {L"\u06F1\u06F2 and \u0ED1 and \u1041", nullptr},                              // Persian, Lao, Burmese
+        {L"\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35 \u0E52\u0E55", L"Thai letters \u0E52\u0E55"},   // after the last letter
+        {L"\uFEFF\uFEFFHello", nullptr},                                               // byte order marks
     };
     check_table(cases);
 }
