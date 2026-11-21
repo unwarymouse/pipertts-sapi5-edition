@@ -24,6 +24,8 @@ TEST_CASE("rewrite_numbers follows the spec") {
     CHECK(rewrite_numbers(L"It was -5 degrees") == L"It was minus five degrees");
     CHECK(rewrite_numbers(L"well-known x86 MP3 at 10:30 on 1st") == L"well-known x86 MP3 at 10:30 on 1st");   // untouched
     CHECK(rewrite_numbers(L"Call 555-1234") == L"Call five five five-one two three four");
+    CHECK(rewrite_numbers(L"a .5 mm gap, -.5 and (.25)") == L"a .5 mm gap, -.5 and (.25)");   // a leading point: the voice reads "point five"
+    CHECK(rewrite_numbers(L"Section 2.5 or v1.5") == L"Section two point five or v1.5");
     CHECK(rewrite_numbers(L"").empty());
 }
 TEST_CASE("links") {
@@ -41,6 +43,7 @@ TEST_CASE("replacements: whole word, case-insensitive, phrases, longest first") 
     std::vector<Replacement> r = {{L"NVDA", L"N V D A", true}, {L"gif", L"jif", true}, {L"sapi 5", L"sappy five", true}, {L"tts", L"text to speech", false}};
     CHECK(apply_replacements(L"nvda reads a GIF with SAPI 5 TTS.", r) == L"N V D A reads a jif with sappy five text to speech.");
     CHECK(apply_replacements(L"gifts", r) == L"gifts");                              // whole word
+    CHECK(apply_replacements(L"gif́ ok", r) == L"gif́ ok");                // a combining mark is part of the word
     CHECK(apply_replacements(L"ttsx", r) == L"text to speechx");                     // substring rule
     CHECK(apply_replacements(L"plain", {}) == L"plain");
 }
@@ -450,6 +453,17 @@ TEST_CASE("apply_text_rules: the 1.2 parts of the carried state, a rule that is 
     run.letter = U'a'; run.letters = 3; run.word = 18;
     CHECK(apply_text_rules(L"aaabc ok", rules, true, &run) == L"bc ok");   // the a's go on with the run and go; the word is 18 + "bc"
     CHECK(run.letter == U'k'); CHECK(run.letters == 1); CHECK(run.word == 2); CHECK(run.symbols == 0);
+    {   // a word the rules wrote at a hard cut is no word cut in two: kana named "Japanese letters", then more kana
+        TextRules strict;
+        strict.long_word_limit = 12;
+        RunState cut;
+        CHECK(apply_text_rules(L"ヴァリス", strict, true, &cut) == L"Japanese letters");
+        CHECK(cut.word == 0);                                              // the source ends in kana, not in a word
+        CHECK(apply_text_rules(L"グラメス", strict, true, &cut) == L"Japanese letters");   // not " letters"
+        cut.word = 9;
+        CHECK(apply_text_rules(L"", strict, true, &cut).empty());
+        CHECK(cut.word == 9);                                              // an empty text goes on with the word
+    }
     rules.repeated_letters = false;
     rules.long_words = false;
     run.letter = U'z'; run.letters = 9; run.word = 99; run.symbols = 9;

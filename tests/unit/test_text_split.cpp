@@ -1,3 +1,4 @@
+#include <windows.h>
 #include <doctest.h>
 #include <string>
 #include "text_split.h"
@@ -32,6 +33,21 @@ TEST_CASE("abbreviations and single letters do not end a sentence") {
     CHECK(pieces_of(L"(See note B). Then stop.").size() == 2);              // the '.' follows a bracket, not a letter
     CHECK(pieces_of(L"\u7d42\u308f\u308a\u3002Dr. Smith came.") ==          // the word starts with the piece
           std::vector<std::wstring>{L"\u7d42\u308f\u308a\u3002", L"Dr. Smith came."});
+    // A word cut at 64 characters back from its dot is no listed abbreviation; a single letter still is.
+    CHECK(pieces_of(std::wstring(70, L'-') + L"Dr. Smith came.").size() == 2);
+    CHECK(pieces_of(std::wstring(70, L'-') + L"a. then more.").size() == 1);
+}
+
+TEST_CASE("a long stretch of abbreviation dots without whitespace is split in one pass") {
+    // "a." before a CJK full stop, 30,000 times and no space: every dot read the word back to the piece's start
+    // (12 s for these 90,000 characters before the fix).
+    std::wstring text;
+    for (int i = 0; i < 30000; ++i) text += L"a.\u3002";
+    const ULONGLONG t0 = GetTickCount64();
+    const auto spans = split_sentences(text, 200);
+    const ULONGLONG ms = GetTickCount64() - t0;
+    CHECK_FALSE(spans.empty());
+    CHECK_MESSAGE(ms < 2000, "split_sentences took ", ms, " ms");
 }
 
 // The titles and abbreviations the bias research met (Task 16 fix round), in two kinds (confirmation review I-1). A title

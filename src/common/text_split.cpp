@@ -70,8 +70,13 @@ bool abbreviation_before(std::wstring_view text, size_t from, size_t dot, size_t
         L"corp", L"bros", L"co", L"inc", L"ltd", L"rd", L"ave", L"blvd", L"esq", L"jr", L"sr", L"etc", L"approx",
         L"jan", L"feb", L"mar", L"apr", L"jun", L"jul", L"aug", L"sep", L"sept", L"oct", L"nov", L"dec"};
     if (dot == from || !std::iswalpha(text[dot - 1])) return false;     // after a bracket or quote: "B)."
+    // The word before the dot, read back at most kScan characters: a stretch without whitespace ("a.。a.。...") would
+    // otherwise be read again from its start at every dot. A word cut short there is no listed abbreviation.
+    constexpr size_t kScan = 64;
+    const size_t floor = dot - from > kScan ? dot - kScan : from;
     size_t start = dot;
-    while (start > from && !is_text_space(text[start - 1])) --start;
+    while (start > floor && !is_text_space(text[start - 1])) --start;
+    const bool whole_word = start == from || is_text_space(text[start - 1]);
     std::wstring letters;
     size_t last_run = 0;
     for (size_t i = start; i < dot; ++i) {
@@ -89,6 +94,7 @@ bool abbreviation_before(std::wstring_view text, size_t from, size_t dot, size_t
                                (is_capital(text[next]) || (is_opener(text[next]) && next + 1 < text.size() && is_capital(text[next + 1])));
     if (last_run == 1 && (letters == L"am" || letters == L"pm")) return !sentence_next;   // "a.m.", "p.m."
     if (last_run == 1) return true;
+    if (!whole_word) return false;
     for (std::wstring_view abbreviation : kAfterWord)
         if (letters == abbreviation) return !sentence_next;
     for (std::wstring_view title : kBeforeName)

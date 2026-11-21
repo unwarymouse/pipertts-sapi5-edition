@@ -477,23 +477,31 @@ def cmd_build(args):
         run(["cmake", "--build", b], env)
 
 
+def require_built(exe: Path) -> Path:
+    """exe, or an exit naming it: a program the build makes is never skipped quietly."""
+    if not exe.exists():
+        sys.exit(f"{exe} is missing: run `python build.py build`")
+    return exe
+
+
 def cmd_test(args):
     # The Roman numeral word lists compiled into the engine must be what data/roman/lists.json says (spec 3.4c).
     run([sys.executable, ROOT / "tools" / "gen_roman_lists.py", "--check"], cwd=ROOT)
     require_libpiper()   # the libpiper test and the host read its espeak-ng-data
     for arch in ARCHES:
         run([BUILD / arch / "tests" / "unit_tests.exe"], cwd=ROOT)
-    host_test = BUILD / "x64" / "tests" / "host_test.exe"
-    if host_test.exists():
+    # Every one of them is built with x64 (tests/CMakeLists.txt): a missing one fails the run instead of being skipped.
+    host_test = require_built(BUILD / "x64" / "tests" / "host_test.exe")
+    if host_test:
         run([host_test, "--host", BUILD / "x64" / "src" / "host" / "PiperSapiHost.exe",
              "--voices-dir", ROOT / "voices", "--espeak-data", LIBPIPER / "espeak-ng-data",
              "--voice", BUNDLED_VOICE], cwd=ROOT)
-    libpiper_test = BUILD / "x64" / "tests" / "libpiper_test.exe"
-    if libpiper_test.exists():
+    libpiper_test = require_built(BUILD / "x64" / "tests" / "libpiper_test.exe")
+    if libpiper_test:
         run([libpiper_test, "--voice", VOICES / f"{BUNDLED_VOICE}.onnx", "--espeak-data", LIBPIPER / "espeak-ng-data"],
             cwd=ROOT)
-    settings_exe = BUILD / "x64" / "src" / "settings" / "PiperVoiceSettings.exe"
-    if settings_exe.exists():
+    settings_exe = require_built(BUILD / "x64" / "src" / "settings" / "PiperVoiceSettings.exe")
+    if settings_exe:
         # The self-test's voice tab checks start the staged host (on a pipe of their own): stage it when it is missing
         # or older than the build, or the stage lacks the espeak data or piper.dll.
         built_host = BUILD / "x64" / "src" / "host" / "PiperSapiHost.exe"
@@ -609,6 +617,8 @@ def _bench_t_star(scores: dict[int, float], cores: int, name: str, what: str = "
     within = [t for t in candidates if scores[t] <= 1.10 * best]
     if not within:   # only 1 thread is within 10 % of the best: report it and go on with the best of the others
         print("no thread count of 2 or more is within 10 % of the best score")
+    if not candidates:   # a computer of one core: no count of 2 or more was measured
+        candidates = [min(scores, key=lambda t: scores[t])]
     t_star = within[0] if within else min(candidates, key=lambda t: scores[t])
     print(f"\nT* = {t_star}{' ' + what if what else ''} (on {name}: best score {best:.0f} ms, T*'s "
           f"{scores[t_star]:.0f} ms)")
@@ -920,9 +930,8 @@ def cmd_stage(args):
     shutil.copy2(BUILD / "x64" / "src" / "engine" / "PiperSapi.dll", STAGE / "bin" / "x64" / "PiperSapi.dll")
     shutil.copy2(BUILD / "x86" / "src" / "engine" / "PiperSapi.dll", STAGE / "bin" / "x86" / "PiperSapi.dll")
     for exe in ("src/host/PiperSapiHost.exe", "src/settings/PiperVoiceSettings.exe"):
-        src = BUILD / "x64" / exe
-        if src.exists():
-            shutil.copy2(src, STAGE / "bin" / src.name)
+        src = require_built(BUILD / "x64" / exe)
+        shutil.copy2(src, STAGE / "bin" / src.name)
     for name in ("piper.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"):
         shutil.copy2(LIBPIPER / "bin" / name, STAGE / "bin" / name)
     for dll in vc_runtime_dlls():
@@ -976,7 +985,21 @@ def require_staged_dictionary():
                  "run `python build.py stage` before `installer`")
 
 
+def refuse_released_package():
+    """Exits when dist/ already holds the setup of a version that is tagged as released: building it again would write
+    another file over the released package (HANDOFF, Releasing, step 7). Raise VERSION first."""
+    setup = DIST / f"PiperTTS-Setup-{VERSION}.exe"
+    if not setup.exists():
+        return
+    tagged = subprocess.call(["git", "rev-parse", "-q", "--verify", f"refs/tags/v{VERSION}"], cwd=str(ROOT),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    if tagged:
+        sys.exit(f"{setup} is the released {VERSION} (tag v{VERSION}): raise VERSION before building another installer "
+                 "(or move that file out of dist first)")
+
+
 def cmd_installer(args):
+    refuse_released_package()   # before the source zip or anything else is written into dist
     require_staged_dictionary()   # before anything is written into dist
     cmd_source_zip(args)   # first: the setup installs it
     _compile_installer()
@@ -1072,11 +1095,14 @@ def cmd_unregister_dev(args):
     for exe, dll in ((r"C:\Windows\System32\regsvr32.exe", "x64"), (r"C:\Windows\SysWOW64\regsvr32.exe", "x86")):
         path = STAGE / "bin" / dll / "PiperSapi.dll"
         if path.exists():
-            subprocess.call([exe, "/u", "/s", str(path)])
+            rc = subprocess.call([exe, "/u", "/s", str(path)])
+            if rc != 0:
+                sys.exit(f"{exe} /u {path} failed with {rc} (an elevated prompt is needed): the COM class may still be registered")
     print("dev registration removed")
 
 
 def cmd_all(args):
+    refuse_released_package()   # before an hour of building ends in the refusal
     if not libpiper_ok():
         cmd_libpiper(args)
     cmd_build(args)

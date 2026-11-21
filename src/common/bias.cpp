@@ -274,7 +274,7 @@ const BiasTerm* term_at(std::wstring_view text, std::wstring_view up, size_t i, 
         const size_t len = t.key.size();
         const std::wstring_view source = t.exact_case ? text : up;
         if (len == 0 || len > n - i || source[i] != t.key[0] || source.compare(i, len, t.key) != 0) continue;
-        if (i + len < n && is_letter_or_digit(text[i + len])) continue;
+        if (i + len < n && (is_letter_or_digit(text[i + len]) || is_combining_mark(text[i + len]))) continue;   // "café" decomposed
         return &t;
     }
     return nullptr;

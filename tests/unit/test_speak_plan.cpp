@@ -112,6 +112,13 @@ TEST_CASE("build_steps: a change of rate or volume starts a new piece") {
     const auto abbr = build_steps({text_item(L"Ask Dr. ", 0), text_item(L"Smith.", 20, 3)});   // "Dr." ends nothing
     REQUIRE(abbr.size() == 2);
     CHECK_FALSE(abbr[0].sentence_end);
+    // "a.m." and "etc." end a sentence before a capital only: the text after the break decides, as unbroken.
+    const auto am = build_steps({text_item(L"We met at 10 a.m. ", 0), text_item(L"Then we left.", 30, 3)});
+    REQUIRE(am.size() == 2);
+    CHECK(am[0].sentence_end);
+    const auto am_mid = build_steps({text_item(L"We met at 10 a.m. ", 0), text_item(L"sharp.", 30, 3)});
+    REQUIRE(am_mid.size() == 2);
+    CHECK_FALSE(am_mid[0].sentence_end);
 }
 
 TEST_CASE("build_steps: a silence breaks the run and is a step of its own") {

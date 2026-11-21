@@ -60,6 +60,12 @@ TEST_CASE("foreign scripts: the spacing and what ends a run") {
         {L"ヴァリス\nグラ", L"Japanese letters"},                      // a line break inside a run
         {L"", L""},
         {L"plain text, 123 and a café", nullptr},
+        // a script's own digits are no letters: eSpeak NG reads them as a number
+        {L"Call ١٢٣٤ now", nullptr},                               // Arabic-Indic
+        {L"Thai year ๒๕๖๗", nullptr},                              // Thai
+        {L"۱۲ and ໑ and ၁", nullptr},                              // Persian, Lao, Burmese
+        {L"สวัสดี ๒๕", L"Thai letters ๒๕"},   // after the last letter
+        {L"﻿﻿Hello", nullptr},                                               // byte order marks
     };
     check_table(cases);
 }

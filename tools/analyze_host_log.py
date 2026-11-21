@@ -30,6 +30,8 @@ def describe(name, values, unit="ms"):
 
 
 def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__.splitlines()[0])
     path = sys.argv[1]
     days = sys.argv[2:] or None
     reqs = []

@@ -306,7 +306,9 @@ std::wstring replace_patterns(std::wstring_view text, std::vector<Pattern>& patt
         for (const Pattern& p : patterns) {
             const size_t len = p.upper.size();
             if (len > n - i || up[i] != p.upper[0] || up.compare(i, len, p.upper) != 0) continue;
-            if (p.whole_word && ((i > 0 && is_alnum(text[i - 1])) || (i + len < n && is_alnum(text[i + len])))) continue;
+            // A combining mark after it belongs to its last letter ("cafe" + U+0301 is "café"): no whole word ends there.
+            if (p.whole_word && ((i > 0 && is_alnum(text[i - 1])) ||
+                                 (i + len < n && (is_alnum(text[i + len]) || is_combining_mark(text[i + len]))))) continue;
             hit = &p;
             break;
         }
@@ -543,7 +545,11 @@ std::wstring rewrite_numbers(std::wstring_view text) {
         const bool minus = i > 0 && text[i - 1] == L'-' && (i == 1 || is_text_space(text[i - 2]) || text[i - 2] == L'(');
         const size_t begin = minus ? i - 1 : i;
         const bool readable = std::all_of(chain.begin(), chain.end(), [](const NumberGroup& g) { return g.readable; });
-        const bool alone = (begin == 0 || !blocks_number_after(text[begin - 1])) && (end == text.size() || !blocks_number(text[end]));
+        // A decimal point with no digit before it (".5 mm", "-.5", "$.99") is the number's own: read as a whole number,
+        // "five" would lose it; left as written, the voice reads "point five". A '.' after a letter or a digit is not.
+        const bool leading_point = begin > 0 && text[begin - 1] == L'.' && (begin == 1 || !is_alnum(text[begin - 2]));
+        const bool alone = (begin == 0 || !blocks_number_after(text[begin - 1])) && !leading_point &&
+                           (end == text.size() || !blocks_number(text[end]));
         if (readable && alone) {
             const bool by_digit = std::any_of(chain.begin(), chain.end(), [](const NumberGroup& g) { return g.integer.size() >= 4; });
             out.append(text.substr(copied, begin - copied));
@@ -735,8 +741,24 @@ std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bo
         const std::vector<std::wstring>& words = rules.censor_words.empty() ? default_censor_words() : rules.censor_words;
         said = apply_censor(said, words, rules.censor_replacement.empty() ? std::wstring_view(L"bleep") : std::wstring_view(rules.censor_replacement));
     }
-    if (rules.long_words) said = skip_long_words(said, rules.long_word_limit, run);
-    else if (run) run->word = 0;
+    if (rules.long_words) {
+        // The word carried over a hard cut is the source's: when the source neither goes on with a word at its start nor
+        // ends in one, what the rules above wrote there ("Japanese letters" for a run of kana) is no part of a word cut
+        // in two, and its count must not be added to the next piece's first word.
+        const auto is_word = [](CharClass k) { return k == CharClass::Letter || k == CharClass::Digit; };
+        CharClass first = CharClass::Letter, last = CharClass::Letter;   // an empty text goes on with the word
+        for (size_t i = 0; i < text.size();) {
+            const Character c = character_at(text, i);
+            if (i == 0) first = c.kind;
+            last = c.kind;
+            i = c.end;
+        }
+        if (run && !is_word(first)) run->word = 0;
+        said = skip_long_words(said, rules.long_word_limit, run);
+        if (run && !is_word(last)) run->word = 0;
+    } else if (run) {
+        run->word = 0;
+    }
     if (english_voice && rules.numbers) said = rewrite_numbers(said);
     return said;
 }

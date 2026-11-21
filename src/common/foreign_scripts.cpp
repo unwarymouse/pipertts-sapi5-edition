@@ -39,11 +39,22 @@ constexpr char32_t kFirstScriptCode = 0x0370;
 constexpr char32_t kFirstRomanNumeral = 0x2160, kLastRomanNumeral = 0x217F;   // I to M (1 to 12, 50, 100, 500, 1000), then the small forms
 constexpr int kRomanValues[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 50, 100, 500, 1000};
 
+// The script of a letter or mark; -1 for anything else. The ranges are whole blocks, and some of them hold digits of
+// their own (Arabic-Indic, Thai, Lao, Tibetan, Burmese, Odia, Telugu), which eSpeak NG reads as numbers, and the
+// Arabic presentation block ends in U+FEFF (the byte order mark): those belong to no script, so they are left as written.
 int script_of(char32_t cp) {
     if (cp < kFirstScriptCode) return -1;
     for (const ScriptRange& r : kRanges) {
         if (cp < r.first) return -1;
-        if (cp <= r.last) return r.script;
+        if (cp <= r.last) {
+            if (cp == 0xFEFF) return -1;
+            if (cp <= 0xFFFF) {
+                const auto c = static_cast<wchar_t>(cp);
+                WORD type = 0;
+                if (GetStringTypeW(CT_CTYPE1, &c, 1, &type) && (type & C1_DIGIT) != 0) return -1;
+            }
+            return r.script;
+        }
     }
     return -1;
 }

@@ -591,14 +591,25 @@ HRESULT SpeakSession::run(const SPVTEXTFRAG* frags) {
 } // namespace
 
 STDMETHODIMP CPiperEngine::Speak(DWORD, REFGUID, const WAVEFORMATEX*, const SPVTEXTFRAG* frags, ISpTTSEngineSite* site) {
+    // An exception leaves the connection in an unknown state (a frame header read without its payload, requests still
+    // in flight): it is closed, so the next Speak connects afresh instead of reading the rest as frames.
+    const auto drop = [this] {
+        try {
+            client_.close();
+            client_voice_.clear();
+        } catch (...) {
+        }
+    };
     try {
         if (!site) return E_INVALIDARG;
         SpeakSession session(*this, site);
         return session.run(frags);
     } catch (const std::bad_alloc&) {
+        drop();
         log_quietly("speak: out of memory");
         return E_OUTOFMEMORY;
     } catch (...) {
+        drop();
         log_quietly("speak: unexpected exception");
         return E_FAIL;
     }

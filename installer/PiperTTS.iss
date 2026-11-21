@@ -171,7 +171,7 @@ end;
 
 { Runs before [Dirs]. Any user may create folders in ProgramData: a link made at either path would carry the voices
   folder's Users Modify (and the voice files) to wherever it points. A non-empty result stops Setup (exit code 7). }
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function DataFolderLinkMessage(): String;
 var
   Data: String;
 begin
@@ -182,6 +182,11 @@ begin
     Result := LinkMessage(Data + '\voices')
   else
     Result := '';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := DataFolderLinkMessage();
 end;
 
 { The [Files] check of the bundled voice (spec 3.6, 1.7): its files are installed when the voices folder already holds
@@ -220,12 +225,24 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Problem: String;
 begin
   { On an upgrade, stop the running hosts so piper.dll and the host exe can be replaced (it waits for them to exit). }
   if (CurStep = ssInstall) and FileExists(ExpandConstant('{app}\bin\PiperSapiHost.exe')) then
     Exec(ExpandConstant('{app}\bin\PiperSapiHost.exe'),
          '--shutdown-all --voices-dir "' + ExpandConstant('{commonappdata}\Piper TTS\voices') + '"',
          '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  { The links again, right before [Dirs]: the voices folder's Users Modify lets a user replace it with a link while the
+    pages after PrepareToInstall and the shutdown above wait. Abort here ends Setup before anything is installed. }
+  if CurStep = ssInstall then begin
+    Problem := DataFolderLinkMessage();
+    if Problem <> '' then begin
+      Log(Problem);
+      SuppressibleMsgBox(Problem, mbCriticalError, MB_OK, IDOK);
+      Abort;
+    end;
+  end;
 end;
 
 { The Settings window runs from bin: close it, as its Cancel button would (nothing is saved), so that its exe can be

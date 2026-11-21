@@ -12,6 +12,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <system_error>
 #include <thread>
@@ -43,6 +44,7 @@ constexpr ULONGLONG kCacheLifetime = 24ull * 60 * 60 * 10'000'000;   // a day, i
 // closed (a catalogue or model card fetch cannot be interrupted): once hwnd is null nothing reaches the dialog.
 struct Shared {
     std::atomic<HWND> hwnd{nullptr};
+    std::mutex post_mutex;   // held from reading hwnd until a message with a pointer is posted, and while hwnd is cleared
     std::atomic<bool> cancel{false};   // the running download stops at its next piece
 };
 
@@ -67,7 +69,9 @@ struct DoneMessage {
 
 // Hands `message` to the dialog; when the dialog is gone, it is freed here.
 template <typename T>
-void post(const Shared& shared, UINT id, std::unique_ptr<T> message) {
+void post(Shared& shared, UINT id, std::unique_ptr<T> message) {
+    // Under the lock: destroy() frees what was posted before it cleared hwnd, so nothing may be posted after its sweep.
+    std::lock_guard<std::mutex> lock(shared.post_mutex);
     const HWND hwnd = shared.hwnd.load();
     if (hwnd && PostMessageW(hwnd, id, 0, reinterpret_cast<LPARAM>(message.get()))) message.release();
 }
@@ -658,7 +662,10 @@ void DownloadDialog::warn(const std::wstring& text) {
 
 void DownloadDialog::destroy() {
     KillTimer(hwnd_, kCardTimer);
-    shared_->hwnd = nullptr;   // the workers still running post nowhere from now on
+    {
+        std::lock_guard<std::mutex> lock(shared_->post_mutex);
+        shared_->hwnd = nullptr;   // the workers still running post nowhere from now on
+    }
     MSG m;                     // what they posted before: free what it carries
     while (PeekMessageW(&m, hwnd_, kCatalogLoaded, kCardLoaded, PM_REMOVE)) {
         if (m.message == kCatalogLoaded) delete reinterpret_cast<CatalogMessage*>(m.lParam);

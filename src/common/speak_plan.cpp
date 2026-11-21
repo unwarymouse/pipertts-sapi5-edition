@@ -76,9 +76,14 @@ bool needs_space(const std::wstring& run, const std::wstring& next) {
 
 // Whether a run's last piece, followed by the rest of the run (whitespace only), ends a sentence the way
 // split_sentences sees it (a terminator or a line break): with more text after it, the split still ends it there.
-bool ends_sentence(std::wstring_view tail) {
+// next: the start of the text that follows the run, when it is known; an abbreviation that ends a sentence only
+// before a capital ("a.m.", "etc.") is judged by it as the unbroken text would be. Unknown (empty): a lower-case word.
+bool ends_sentence(std::wstring_view tail, std::wstring_view next) {
+    while (!next.empty() && is_text_space(next.front())) next.remove_prefix(1);
     std::wstring probe(tail);
-    probe += L" x";
+    probe += L' ';
+    if (next.empty()) probe += L'x';
+    else probe += next.substr(0, 8);
     return split_sentences(probe, 0).size() > 1;
 }
 
@@ -91,7 +96,7 @@ public:
 private:
     struct Segment { size_t run_offset; size_t length; ULONG src_offset; ULONG src_length; };   // one Text item of the run
     struct Mark { std::wstring name; size_t run_offset; };
-    void flush(bool more_follows);
+    void flush(bool more_follows, std::wstring_view following = {});
     void push(SpeakStep step);
     size_t max_weight_;
     size_t early_over_;       // 0: no early cut
@@ -121,7 +126,7 @@ void StepBuilder::add(const PlanItem& item) {
         return;
     }
     if (item.spell_out) {
-        flush(true);
+        flush(true, item.text);
         SpeakStep step;
         step.text = item.text;
         step.src_offset = item.src_offset;   // its events cover the whole fragment
@@ -134,7 +139,7 @@ void StepBuilder::add(const PlanItem& item) {
         push(std::move(step));
         return;
     }
-    if (has_text_ && (item.rate_adj != rate_adj_ || item.volume != volume_)) flush(true);
+    if (has_text_ && (item.rate_adj != rate_adj_ || item.volume != volume_)) flush(true, item.text);
     if (!has_text_) {
         has_text_ = true;
         rate_adj_ = item.rate_adj;
@@ -145,8 +150,9 @@ void StepBuilder::add(const PlanItem& item) {
     text_ += item.text;
 }
 
-// Ends the open run: its pieces, then its bookmarks. more_follows: something may come after it.
-void StepBuilder::flush(bool more_follows) {
+// Ends the open run: its pieces, then its bookmarks. more_follows: something may come after it; following: the
+// start of the text that comes after it, when known.
+void StepBuilder::flush(bool more_follows, std::wstring_view following) {
     std::vector<TextSpan> spans = split_sentences(text_, max_weight_);
     // The early cut (spec 3.4b C): only the Speak's first piece, the one the listener waits for.
     const bool no_piece_yet = std::none_of(steps_.begin(), steps_.end(),
@@ -161,7 +167,7 @@ void StepBuilder::flush(bool more_follows) {
             spans.insert(spans.begin() + 1, {first.offset + next, first.length - next, first.sentence_end});
         }
     }
-    if (more_follows && !spans.empty() && !ends_sentence(std::wstring_view(text_).substr(spans.back().offset)))
+    if (more_follows && !spans.empty() && !ends_sentence(std::wstring_view(text_).substr(spans.back().offset), following))
         spans.back().sentence_end = false;
     const size_t first = steps_.size();
     for (const TextSpan& span : spans) {

@@ -67,7 +67,9 @@ std::wstring boost_text(int percent) { return percent == 0 ? std::wstring(L"Off"
 
 // Waits at most `timeout_ms` for `handle` (none: simply that long) while the window stays responsive: sent messages,
 // posted messages, timers and painting are handled, so it repaints and answers screen readers. Keyboard and mouse
-// input stays queued until the wait is over, so nothing is pressed half way through. True when `handle` signalled.
+// input stays queued until the wait is over, so nothing is pressed half way through; a press that arrives as a posted
+// message (a screen reader's default action on a button can post BM_CLICK) is dropped for the same reason, and so are
+// posted commands and closes. True when `handle` signalled.
 bool wait_responsive(HANDLE handle, DWORD timeout_ms) {
     constexpr DWORD kHandled = QS_SENDMESSAGE | QS_POSTMESSAGE | QS_TIMER | QS_HOTKEY | QS_PAINT;
     const ULONGLONG deadline = GetTickCount64() + timeout_ms;
@@ -78,6 +80,9 @@ bool wait_responsive(HANDLE handle, DWORD timeout_ms) {
                 PostQuitMessage(static_cast<int>(message.wParam));
                 return false;
             }
+            if (message.message == BM_CLICK || message.message == WM_COMMAND || message.message == WM_SYSCOMMAND ||
+                message.message == WM_CLOSE)
+                continue;
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -182,7 +187,15 @@ void VoicePage::load(std::vector<std::wstring>& problems) {
         problems.push_back(kNoVoices);
     } else if (!find(active_id_)) {
         problems.push_back(kVoiceMissing);
-        active_id_ = voices_.front().id;
+        // The voice the engine speaks with then (speak.cpp, prepare): the token's default voice, else the first voice
+        // in the folder by file name; the list's own order (by language) is only the last resort.
+        if (find(ctx_->default_voice)) {
+            active_id_ = ctx_->default_voice;
+        } else if (const std::wstring first = first_voice_id(ctx_->voices_dir); !first.empty() && find(first)) {
+            active_id_ = first;
+        } else {
+            active_id_ = voices_.front().id;
+        }
     }
     set_trackbar_pos(item(IDC_SPEED), stored.speed);
     set_trackbar_pos(item(IDC_BOOST), stored.volume_boost);

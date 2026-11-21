@@ -210,9 +210,17 @@ int wmain(int argc, wchar_t** argv) {
     if (!what.empty()) return child(what, narrow(voice), narrow(espeak), threads);
 
     std::printf("1. thread counts, a v1.8.0 caller's struct and the other options\n");
-    const ChildResult one = run_child(argv[0], L"length", 1, voice, espeak);
-    const ChildResult four = run_child(argv[0], L"length", 4, voice, espeak);
-    const ChildResult old = run_child(argv[0], L"old-struct", 4, voice, espeak);
+    // A thread Windows starts in the child meanwhile (a thread pool worker of the loader) is counted too and makes a
+    // count one too high: measured again, at most three times in all, until the counts agree (seen once in a few runs).
+    ChildResult one, four, old;
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+        one = run_child(argv[0], L"length", 1, voice, espeak);
+        four = run_child(argv[0], L"length", 4, voice, espeak);
+        old = run_child(argv[0], L"old-struct", 4, voice, espeak);
+        if (one.gained >= 0 && four.gained == one.gained + 3 && old.gained == one.gained) break;
+        if (attempt < 3) std::printf("  the thread counts disagree (1 thread %d, 4 threads %d, v1.8.0 struct %d): measuring again\n",
+                                     one.gained, four.gained, old.gained);
+    }
     const ChildResult options = run_child(argv[0], L"options", 4, voice, espeak);
     CHECK(one.samples > 0 && four.samples > 0, "1 thread and 4 threads both synthesize");
     const size_t diff = one.samples > four.samples ? one.samples - four.samples : four.samples - one.samples;
