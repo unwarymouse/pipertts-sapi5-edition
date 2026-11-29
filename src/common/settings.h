@@ -12,7 +12,7 @@ constexpr wchar_t kDefaultVoiceId[] = L"en_GB-northern_english_male-medium";
 struct UserSettings {
     std::wstring active_voice;          // voice id (file stem); empty = the token's DefaultVoice
     int speaker_id = 0;
-    int speed = 0;                      // -10..10
+    int speed = 0;                      // -20..20, steps of 0.1x (rate_map.h speed_factor)
     std::optional<float> noise_scale;   // nullopt = the voice config's value
     std::optional<float> noise_w;
     int sentence_pause_ms = 200;
@@ -27,7 +27,7 @@ struct UserSettings {
 };
 
 // Never fails: a missing key or value yields the defaults above. Out-of-range values are clamped
-// (speed to -10..10, sentence_pause_ms to 0..5000, speaker_id to >= 0, volume_boost to 0..200, threads to 0 when
+// (speed to -20..20, sentence_pause_ms to 0..5000, speaker_id to >= 0, volume_boost to 0..200, threads to 0 when
 // over 64).
 UserSettings load_user_settings(const wchar_t* subkey = kUserSettingsKey, HKEY root = HKEY_CURRENT_USER);
 bool save_user_settings(const UserSettings& s, const wchar_t* subkey = kUserSettingsKey, HKEY root = HKEY_CURRENT_USER);

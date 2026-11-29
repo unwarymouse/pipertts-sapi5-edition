@@ -57,7 +57,7 @@ int noise_pos(float value) { return std::clamp(static_cast<int>(std::lround(valu
 // between the number and the word: "×" on screen, " times" for screen readers.
 std::wstring speed_text(int speed, const wchar_t* times) {
     if (speed == 0) return L"Normal";
-    const float factor = rate_factor(speed);
+    const float factor = speed_factor(speed);
     wchar_t number[16];
     std::swprintf(number, std::size(number), L"%.1f", static_cast<double>(speed > 0 ? factor : 1.0f / factor));
     return number + std::wstring(times) + (speed > 0 ? L" faster" : L" slower");
@@ -169,7 +169,7 @@ void VoicePage::init_controls() {
     add_list_column(list, 2, L"Quality", 60);
     add_list_column(list, 3, L"Speakers", 60);
     add_list_column(list, 4, L"Size", 70);
-    set_trackbar_range(item(IDC_SPEED), -10, 10, 5, 2);
+    set_trackbar_range(item(IDC_SPEED), -kSpeedMax, kSpeedMax, 5, 5);   // arrows 0.1x, Page Up/Down 0.5x
     set_trackbar_range(item(IDC_BOOST), 0, 200, 25, 10);
     set_trackbar_range(item(IDC_NOISE_SCALE), 0, 100, 0, 10);
     set_trackbar_range(item(IDC_NOISE_W), 0, 100, 0, 10);
@@ -245,6 +245,7 @@ bool VoicePage::apply(std::wstring& error) {
         return false;
     }
     saved_ = s;
+    update_buttons();   // the voice that was the saved one until now may be removed
     return true;
 }
 

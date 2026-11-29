@@ -9,6 +9,12 @@ connection, and Piper TTS is free software under the GNU GPL v3.
 
 ## What's new
 
+**1.7.2**
+
+- The Speed slider moves in even steps of 0.1×, from 3.0× slower to 3.0× faster: 1.1×, 1.2×, 1.3× and so on. Before,
+  each notch was about 12 % and the label jumped from 1.2× to 1.4×. Your saved speed is kept, rounded to the nearest
+  step. Arrow keys move 0.1×, Page Up and Page Down 0.5×.
+
 **1.7.0**
 
 - Letters of a script the voice cannot read are named once. A file name such as
@@ -100,7 +106,7 @@ You need 64-bit Windows 10 or Windows 11 and about 100 MB of disk space, plus 20
 you add later (most voices are about 63 MB). Nothing else has to be installed first, and the first voice
 needs no internet connection.
 
-1. Download `PiperTTS-Setup-1.7.0.exe`.
+1. Download `PiperTTS-Setup-1.7.2.exe`.
 2. Run it. When Windows asks whether the app may make changes to your device, answer Yes: the voice is
    installed for everyone who uses the computer.
 3. Click Next on each page. On the licence page, choose "I accept the agreement" first. The suggested
@@ -218,9 +224,9 @@ light otherwise; a High Contrast theme always wins.
 - **Open voices folder**: opens the voices folder, `C:\ProgramData\Piper TTS\voices`. Every user of the
   computer may add and remove files there.
 - **Speaker**: for voices with several speakers (some have more than a hundred), chooses who speaks.
-- **Speed**: from -10 to +10; the label beside it shows the result, for example "1.6× faster". +10 is
-  about three times the voice's normal pace, -10 about a third of it. A program's own speed setting adds
-  to this one. Reset returns to Normal.
+- **Speed**: from 3.0× slower to 3.0× faster in steps of 0.1× (Page Up and Page Down move 0.5×); the
+  label beside it shows the result, for example "1.6× faster". A program's own speed setting multiplies
+  with this one. Reset returns to Normal.
 - **Volume boost**: 0 to 200 %, where 100 % is the voice's normal level. Above 100 % a limiter keeps loud
   passages from distorting; at 0 % (Off) the voice is silent. Reset returns to 100 %.
 - **Advanced**: "Use the voice's own expressiveness settings" (ticked at first) keeps the values each

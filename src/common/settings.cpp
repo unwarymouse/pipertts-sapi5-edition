@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cwchar>
 #include <iterator>
+#include "rate_map.h"
 #include "synth_tuning.h"
 
 namespace piper_sapi {
@@ -73,7 +74,15 @@ UserSettings load_user_settings(const wchar_t* subkey, HKEY root) {
     if (!subkey || RegOpenKeyExW(root, subkey, 0, KEY_QUERY_VALUE, &key.h) != ERROR_SUCCESS) return s;
     if (auto v = read_sz(key.h, L"ActiveVoice")) s.active_voice = *v;
     if (auto v = read_dword(key.h, L"SpeakerId")) s.speaker_id = std::max(0, static_cast<int>(*v));
-    if (auto v = read_dword(key.h, L"Speed")) s.speed = std::clamp(static_cast<int>(*v), -10, 10);   // DWORD bit pattern of the int
+    // SpeedStep (DWORD bit pattern of the int) is ours; Speed is the -10..10 value of 1.7.1 and older, which save
+    // writes beside it. A Speed that is not the one saved with SpeedStep was set by an older version after a
+    // rollback, so it is the newer of the two and wins.
+    const auto step = read_dword(key.h, L"SpeedStep");
+    const auto old = read_dword(key.h, L"Speed");
+    if (step && (!old || legacy_rate_from_speed(static_cast<int>(*step)) == static_cast<int>(*old)))
+        s.speed = clamp_speed(static_cast<int>(*step));
+    else if (old)
+        s.speed = speed_from_legacy_rate(static_cast<int>(*old));
     if (auto v = read_sz(key.h, L"NoiseScale")) s.noise_scale = parse_float(*v);
     if (auto v = read_sz(key.h, L"NoiseW")) s.noise_w = parse_float(*v);
     if (auto v = read_dword(key.h, L"SentencePauseMs")) s.sentence_pause_ms = std::clamp(static_cast<int>(*v), 0, 5000);
@@ -90,7 +99,8 @@ bool save_user_settings(const UserSettings& s, const wchar_t* subkey, HKEY root)
         return false;
     return write_sz(key.h, L"ActiveVoice", s.active_voice)
         && write_dword(key.h, L"SpeakerId", static_cast<DWORD>(s.speaker_id))
-        && write_dword(key.h, L"Speed", static_cast<DWORD>(s.speed))
+        && write_dword(key.h, L"SpeedStep", static_cast<DWORD>(s.speed))
+        && write_dword(key.h, L"Speed", static_cast<DWORD>(legacy_rate_from_speed(s.speed)))   // for a rollback to 1.7.1
         && write_sz(key.h, L"NoiseScale", format_float(s.noise_scale))
         && write_sz(key.h, L"NoiseW", format_float(s.noise_w))
         && write_dword(key.h, L"SentencePauseMs", static_cast<DWORD>(s.sentence_pause_ms))

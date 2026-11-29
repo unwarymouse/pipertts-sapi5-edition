@@ -66,6 +66,36 @@ TEST_CASE("out-of-range values are clamped on load") {
     UserSettings s; s.speed = 50; s.sentence_pause_ms = 99999; s.speaker_id = -3; s.volume_boost = 999;
     REQUIRE(save_user_settings(s, kTestKey));
     const UserSettings back = load_user_settings(kTestKey);
-    CHECK(back.speed == 10); CHECK(back.sentence_pause_ms == 5000); CHECK(back.speaker_id == 0); CHECK(back.volume_boost == 200);
+    CHECK(back.speed == 20); CHECK(back.sentence_pause_ms == 5000); CHECK(back.speaker_id == 0); CHECK(back.volume_boost == 200);
+    delete_user_settings(kTestKey);
+}
+
+TEST_CASE("Speed: a 1.7.1 -10..10 value is converted when no SpeedStep is stored; save writes both") {
+    delete_user_settings(kTestKey);
+    const auto store = [](const wchar_t* name, int v) {
+        const DWORD d = static_cast<DWORD>(v);
+        return RegSetKeyValueW(HKEY_CURRENT_USER, kTestKey, name, REG_DWORD, &d, sizeof d) == ERROR_SUCCESS;
+    };
+    const auto read = [](const wchar_t* name) {
+        DWORD d = 0, size = sizeof d;
+        RegGetValueW(HKEY_CURRENT_USER, kTestKey, name, RRF_RT_REG_DWORD, nullptr, &d, &size);
+        return static_cast<int>(d);
+    };
+    REQUIRE(store(L"Speed", -3));
+    CHECK(load_user_settings(kTestKey).speed == -4);   // 1.39x slower -> 1.4x slower
+    UserSettings s; s.speed = 7;
+    REQUIRE(save_user_settings(s, kTestKey));
+    CHECK(read(L"SpeedStep") == 7);
+    CHECK(read(L"Speed") == 5);
+    CHECK(load_user_settings(kTestKey).speed == 7);    // the pair save wrote: SpeedStep is the finer value
+    REQUIRE(store(L"Speed", 2));                       // 1.7.1 changed the speed after a rollback
+    CHECK(load_user_settings(kTestKey).speed == 2);    // the older version's value is the newer one
+    s.speed = 20;
+    REQUIRE(save_user_settings(s, kTestKey));
+    CHECK(read(L"SpeedStep") == 20);
+    CHECK(read(L"Speed") == 10);
+    CHECK(load_user_settings(kTestKey).speed == 20);
+    REQUIRE(RegDeleteKeyValueW(HKEY_CURRENT_USER, kTestKey, L"Speed") == ERROR_SUCCESS);
+    CHECK(load_user_settings(kTestKey).speed == 20);   // SpeedStep alone
     delete_user_settings(kTestKey);
 }
