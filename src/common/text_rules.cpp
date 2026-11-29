@@ -211,6 +211,9 @@ std::wstring site_name(std::wstring_view host) {
         i = dot + 1;
     }
     if (labels.empty()) return {};
+    // An IP address: its last two numbers ("link to 1 dot 1" for 192.168.1.1) name nothing.
+    if (std::all_of(labels.begin(), labels.end(), [](std::wstring_view label) { return std::all_of(label.begin(), label.end(), is_ascii_digit); }))
+        return {};
     size_t take = std::min<size_t>(2, labels.size());
     if (labels.size() >= 3) {
         static constexpr std::wstring_view kSecondLevel[] = {L"co", L"com", L"org", L"net", L"ac", L"gov", L"edu"};
@@ -671,13 +674,23 @@ std::wstring rewrite_numbers(std::wstring_view text) {
     return out;
 }
 
-std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_site_label) {
+std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_site_label, RunState* run) {
+    const bool carried = run && run->link;
+    if (run) run->link = false;
+    if (mode == LinkMode::Full) return std::wstring(text);
+    // What follows a link up to the end of the text is only the punctuation token_end leaves out: the link ends the text.
+    const auto ends_text = [&](size_t end) { return std::all_of(text.begin() + static_cast<ptrdiff_t>(end), text.end(), is_trailing_punct); };
+    size_t start = 0;
+    if (carried) {   // the rest of the link the piece before was cut in: said with that piece, or skipped with it
+        start = token_end(text, 0);
+        if (ends_text(start)) run->link = true;   // no whitespace yet: the link goes on in the next piece too
+    }
     // Every link holds a '.' or a ':' (a scheme's "://", "www.", a domain's dots, an address's domain): without either,
     // the text has none.
-    if (mode == LinkMode::Full || text.find_first_of(L".:") == std::wstring_view::npos) return std::wstring(text);
+    if (text.find_first_of(L".:", start) == std::wstring_view::npos) return std::wstring(text.substr(start));
     std::wstring out;
-    size_t copied = 0;
-    for (size_t i = 0; i < text.size();) {
+    size_t copied = start;
+    for (size_t i = start; i < text.size();) {
         Link link;
         // A link starts with a character of an address's local part (which the labels', "http" and "www" are), and never
         // right after an ASCII letter or digit (no scheme, "www.", address or domain may: free_start, email_at, word_start).
@@ -701,6 +714,7 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_sit
         } else if (mode == LinkMode::Link) {
             out += L"link";
         }
+        if (run && ends_text(link.end)) run->link = true;
         copied = i = resume;
     }
     out.append(text.substr(copied));
@@ -851,7 +865,7 @@ std::wstring apply_censor(std::wstring_view text, const std::vector<std::wstring
 
 std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bool english_voice, RunState* run,
                               const BiasDictionary* bias) {
-    std::wstring said = rewrite_links(text, rules.links, rules.long_words ? rules.long_word_limit : 0);
+    std::wstring said = rewrite_links(text, rules.links, rules.long_words ? rules.long_word_limit : 0, run);
     // Before the symbol runs, so "******" is one asterisk, not three; after the links, whose "//" are gone by then.
     if (rules.symbol_repeats) said = collapse_symbol_repeats(said, run);
     else if (run) run->symbol.fill(L'\0');

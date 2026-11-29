@@ -28,6 +28,9 @@ TEST_CASE("minimal and broken configs") {
     REQUIRE(load_voice_config(dir / L"min.json", c, err));
     CHECK(c.sample_rate == 16000); CHECK(c.num_speakers == 2); CHECK(c.speaker_id_map.at("b") == 1);
     CHECK(c.phoneme_type.empty()); CHECK(c.language_code.empty());
+    { std::ofstream(dir / L"many.json") << R"({"audio":{"sample_rate":16000},"num_speakers":2000000000})"; }
+    REQUIRE(load_voice_config(dir / L"many.json", c, err));
+    CHECK(c.num_speakers == 1);   // a number no voice has: the default, not a list of two thousand million speakers
     { std::ofstream(dir / L"bad.json") << "{not json"; }
     CHECK_FALSE(load_voice_config(dir / L"bad.json", c, err)); CHECK_FALSE(err.empty());
     { std::ofstream(dir / L"norate.json") << R"({"num_speakers":1})"; }

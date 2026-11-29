@@ -769,3 +769,27 @@ TEST_CASE("replacements and swear words: lists of several threads at once") {
     t2.join();
     CHECK(wrong.load() == 0);
 }
+
+TEST_CASE("links: an IP address has no site name") {
+    CHECK(rewrite_links(L"Open http://192.168.1.1/admin now", LinkMode::Site) == L"Open link now");
+    CHECK(rewrite_links(L"http://127.0.0.1:8000", LinkMode::Site) == L"link");
+    CHECK(rewrite_links(L"See https://1.example.com/x", LinkMode::Site) == L"See link to example dot com");
+}
+
+TEST_CASE("links: the rest of a link cut in two pieces is not read") {
+    RunState run;
+    CHECK(rewrite_links(L"See https://example.com/1234", LinkMode::Site, 0, &run) == L"See link to example dot com");
+    CHECK(run.link);
+    CHECK(rewrite_links(L"5678901234", LinkMode::Site, 0, &run).empty());   // no space yet: it goes on
+    CHECK(run.link);
+    CHECK(rewrite_links(L"5678). Then www.a.org is next", LinkMode::Site, 0, &run) == L"). Then link to a dot org is next");
+    CHECK_FALSE(run.link);
+    CHECK(rewrite_links(L"5678 more", LinkMode::Site, 0, &run) == L"5678 more");   // nothing carried: plain text
+    run.link = true;
+    CHECK(rewrite_links(L"tail more", LinkMode::Skip, 0, &run) == L" more");
+    run.link = true;
+    CHECK(rewrite_links(L"tail more", LinkMode::Full, 0, &run) == L"tail more");   // read in full: all of it
+    CHECK_FALSE(run.link);
+    CHECK(rewrite_links(L"a link in the middle, https://a.b/c, ends here", LinkMode::Link, 0, &run) == L"a link in the middle, link, ends here");
+    CHECK_FALSE(run.link);
+}

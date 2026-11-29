@@ -50,7 +50,10 @@ bool load_voice_config(const std::filesystem::path& json_path, VoiceConfig& out,
             return false;
         }
         read_string(member(*audio, "quality"), c.quality);
-        if (int n = 0; read_int(member(j, "num_speakers"), n) && n >= 1) c.num_speakers = n;
+        // The largest voice in the catalogue has 2,306 speakers; a larger number than kMaxSpeakers is a damaged file,
+        // and the settings window would list every one of them.
+        constexpr int kMaxSpeakers = 10000;
+        if (int n = 0; read_int(member(j, "num_speakers"), n) && n >= 1 && n <= kMaxSpeakers) c.num_speakers = n;
         if (const json* map = member(j, "speaker_id_map"); map && map->is_object()) {
             for (const auto& item : map->items()) {
                 if (int id = 0; read_int(&item.value(), id)) c.speaker_id_map[item.key()] = id;

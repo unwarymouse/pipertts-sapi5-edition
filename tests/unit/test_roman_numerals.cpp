@@ -441,6 +441,8 @@ TEST_CASE("roman numerals: plain text, other scripts, edges") {
         {L"第IV章", nullptr},                              // Chinese letters touch it
         {L"亨利 VIII 很有名", nullptr},        // Chinese words before it
         {L"stage iv", nullptr},
+        {L"stage iv chemotherapy", nullptr},                       // a number (Medical reads "stage four"), not the drip
+        {L"grade iv infusion", nullptr},
     };
     check_table(cases);
 }

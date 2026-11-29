@@ -963,11 +963,26 @@ def cmd_source_zip(args):
     if not (ROOT / ".git").exists():
         print("  note: no .git here (not a git checkout): the source zip is skipped, and the installer goes without it")
         return
+    refuse_released_package()   # `source-zip` on its own would write over a released version's zip as well
+    # The zip is named for the working tree's VERSION and holds HEAD's files: with VERSION raised and not committed it
+    # would be this version's source by name and the last one's by content.
+    head = subprocess.run(["git", "show", "HEAD:VERSION"], cwd=str(ROOT), capture_output=True, text=True)
+    if head.returncode == 0 and head.stdout.strip() != VERSION:
+        sys.exit(f"VERSION is {VERSION} but the last commit's is {head.stdout.strip()}: the source zip is made from the "
+                 "last commit, so commit first")
     DIST.mkdir(exist_ok=True)
     run(["git", "archive", "--format=zip", "-o", SOURCE_ZIP, "HEAD"], cwd=ROOT)
-    if subprocess.call(["git", "diff", "--quiet", "HEAD"], cwd=str(ROOT), stderr=subprocess.DEVNULL) != 0:
-        print("  note: the working tree has uncommitted changes, which are not in the source zip")
     print(f"source zip: {SOURCE_ZIP} ({SOURCE_ZIP.stat().st_size:,} bytes)")
+    warn_uncommitted()
+
+
+def warn_uncommitted():
+    """Says so when the working tree differs from HEAD (changed or untracked files): the binaries are built from the
+    working tree and the source zip from HEAD, so such a package must not be released."""
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=str(ROOT), capture_output=True, text=True)
+    if status.returncode == 0 and status.stdout.strip():
+        print(f"  WARNING: {len(status.stdout.splitlines())} uncommitted or untracked file(s) are not in the source zip: "
+              "it is not the source of these binaries. Commit and build again before releasing.")
 
 
 def require_staged_dictionary():
@@ -989,13 +1004,13 @@ def refuse_released_package():
     """Exits when dist/ already holds the setup of a version that is tagged as released: building it again would write
     another file over the released package (HANDOFF, Releasing, step 7). Raise VERSION first."""
     setup = DIST / f"PiperTTS-Setup-{VERSION}.exe"
-    if not setup.exists():
+    if not setup.exists() and not SOURCE_ZIP.exists():
         return
     tagged = subprocess.call(["git", "rev-parse", "-q", "--verify", f"refs/tags/v{VERSION}"], cwd=str(ROOT),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
     if tagged:
-        sys.exit(f"{setup} is the released {VERSION} (tag v{VERSION}): raise VERSION before building another installer "
-                 "(or move that file out of dist first)")
+        sys.exit(f"dist holds the released {VERSION} (tag v{VERSION}; {setup.name} or {SOURCE_ZIP.name}): raise VERSION "
+                 "before building another installer or source zip (or move those files out of dist first)")
 
 
 def cmd_installer(args):
@@ -1003,6 +1018,8 @@ def cmd_installer(args):
     require_staged_dictionary()   # before anything is written into dist
     cmd_source_zip(args)   # first: the setup installs it
     _compile_installer()
+    if (ROOT / ".git").exists():
+        warn_uncommitted()   # again, as the last line: the one above has scrolled away
 
 
 def _write_token(view_flag: int, install_dir: str, voices_dir: str):

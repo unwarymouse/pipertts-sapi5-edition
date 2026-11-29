@@ -46,6 +46,7 @@ struct RunState {
     char32_t letter = 0;    // the letter (case-folded) of the letter run the text goes on with / ends in, 0 = none
     size_t letters = 0;     // its length
     size_t word = 0;        // characters of the word the text goes on with / ends in (0 = none)
+    bool link = false;      // the text goes on with / ends in a link (rewrite_links): the rest of it is not read
 };
 
 // A letter or a digit: GetStringTypeW's C1_ALPHA or C1_DIGIT (ASCII without the call). What a whole word may not touch,
@@ -91,8 +92,11 @@ std::wstring rewrite_numbers(std::wstring_view text);
 // Site -> "link to <site>" ("link" when no host is found, or when `max_site_label` is not 0 and the site holds a word
 // longer than it, which skip_long_words would take out: apply_text_rules passes the long-word limit while that rule is
 // on, so a site is never said as "link to  dot com"), Link -> "link", Skip -> removed with one adjacent whitespace
-// character (the one before it, else the one after), Full -> the text unchanged.
-std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_site_label = 0);   // http(s)://, www., name.tld/path, e-mail
+// character (the one before it, else the one after), Full -> the text unchanged. A host of numbers only (an IP
+// address) has no name: "link". `run`, when given: its `link` says that the text goes on with a link the piece before
+// was cut in (a link heavier than a piece has no space to cut at), whose rest, up to the next whitespace, is left out
+// like the link itself; it comes back true when the text ends in a link.
+std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_site_label = 0, RunState* run = nullptr);   // http(s)://, www., name.tld/path, e-mail
 // Spec §3.4a symbol runs: a run of more than `keep` consecutive characters that are neither letters, digits nor
 // whitespace keeps its first `keep` characters and loses the rest: "!@$@$!@!@%$" -> "!@$", "Wow!!!!!! Really???" ->
 // "Wow!!! Really???". A character is a code point (a surrogate pair is one) with what extends it: combining marks (no

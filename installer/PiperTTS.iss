@@ -246,8 +246,10 @@ begin
 end;
 
 { The Settings window runs from bin: close it, as its Cancel button would (nothing is saved), so that its exe can be
-  deleted. A window still there after 3 s only keeps the exe until the next restart (uninsrestartdelete). }
-function InitializeUninstall(): Boolean;
+  deleted. A window still there after 3 s only keeps the exe until the next restart (uninsrestartdelete). Not from
+  InitializeUninstall: that runs before Uninstall asks "Are you sure", and a No there must leave the window, and what
+  is not yet saved in it, alone. }
+procedure CloseSettingsWindow();
 var
   Wnd, Posted: HWND;
   Waited: Integer;
@@ -270,5 +272,10 @@ begin
     else
       Log('The Piper TTS Voice Settings window is still open: its exe is deleted at the next restart.');
   end;
-  Result := True;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    CloseSettingsWindow();
 end;

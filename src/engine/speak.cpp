@@ -388,7 +388,9 @@ bool SpeakSession::send_piece(Piece& piece) {
     proto::SynthRequest r;
     r.request_id = client.next_request_id();
     r.speaker_id = settings_.speaker_id;
-    r.length_scale = length_scale_for(config_.length_scale, settings_.speed, static_cast<int>(rate_) + p.rate_adj);
+    // Added in 64 bits: a rate_adj from the text's XML is as large as its writer made it, and the sum must not wrap.
+    const long long rate = std::clamp<long long>(static_cast<long long>(rate_) + p.rate_adj, -10, 10);
+    r.length_scale = length_scale_for(config_.length_scale, settings_.speed, static_cast<int>(rate));
     r.noise_scale = settings_.noise_scale.value_or(config_.noise_scale);
     r.noise_w = settings_.noise_w.value_or(config_.noise_w);
     r.text = piece.text;   // a copy: recover() may send it again
