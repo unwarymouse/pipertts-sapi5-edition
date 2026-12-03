@@ -12,9 +12,9 @@ Source code
 -----------
 
 The complete source code of this version of Piper TTS (the SAPI engine, the voice host, the settings
-window, the installer script and the build script) is installed with it, in the "source" folder of the
-install folder (normally C:\Program Files\Piper TTS\source\PiperTTS-Source-<version>.zip), and is
-distributed with every binary release as PiperTTS-Source-<version>.zip beside the installer; a public
+window, the installer script and the build script) is distributed with every binary release as
+PiperTTS-Source-<version>.zip, a separate download beside the installer (PiperTTS-Setup-<version>.exe,
+which does not hold it); a public
 repository address will be added here when one exists. Its build script (build.py) fetches and builds
 the exact sources of the components below:
 

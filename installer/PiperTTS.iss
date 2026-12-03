@@ -1,7 +1,7 @@
 ; Piper TTS - SAPI 5 edition. Compiled by `python build.py installer`:
-;   ISCC /DMyAppVersion=<ver> /DStageDir=<dist\stage> /DOutputDir=<dist> /DSourceZip=<dist\PiperTTS-Source-<ver>.zip>
-;        installer\PiperTTS.iss
-; The [Files] list mirrors dist\stage file by file, plus the source zip (made just before, outside the stage). A file
+;   ISCC /DMyAppVersion=<ver> /DStageDir=<dist\stage> /DOutputDir=<dist> installer\PiperTTS.iss
+; The [Files] list mirrors dist\stage file by file. The source is not in the setup (from 1.7.2): it is the separate
+; dist\PiperTTS-Source-<ver>.zip, distributed beside it (LICENSES\README.txt). A file
 ; that a SAPI program still held while `build.py stage` ran is left there renamed to *.old: explicit names and
 ; Excludes: "*.old" keep those out of the setup.
 #ifndef MyAppVersion
@@ -12,9 +12,6 @@
 #endif
 #ifndef OutputDir
   #define OutputDir "..\dist"
-#endif
-#ifndef SourceZip
-  #define SourceZip OutputDir + "\PiperTTS-Source-" + MyAppVersion + ".zip"
 #endif
 #define MyAppName "Piper TTS"
 #define EngineClsid "{{D845E8A9-1AB1-43D1-911B-81B81F7BCD0F}"
@@ -86,8 +83,6 @@ Source: "{#StageDir}\espeak-ng-data\*"; Excludes: "*.old"; DestDir: "{app}\espea
 Source: "{#StageDir}\LICENSES\*"; Excludes: "*.old"; DestDir: "{app}\LICENSES"; Flags: ignoreversion
 ; The normalization bias dictionaries (spec 3.4a); the uninstaller removes them, and the folder with {app}.
 Source: "{#StageDir}\bias\*.json"; DestDir: "{app}\bias"; Flags: ignoreversion
-; The GPL source offer (LICENSES\README.txt points here). `build.py source-zip` makes it from a git checkout only.
-Source: "{#SourceZip}"; DestDir: "{app}\source"; Flags: ignoreversion skipifsourcedoesntexist
 ; comparetimestamp: a newer copy of the bundled voice that the user put there is kept.
 ; InstallBundledVoice: left out when the user has removed it and has other voices (spec 3.6, 1.7).
 Source: "{#StageDir}\voices\{#BundledVoice}.onnx"; DestDir: "{commonappdata}\Piper TTS\voices"; Flags: ignoreversion comparetimestamp; Check: InstallBundledVoice
@@ -136,8 +131,10 @@ Filename: "{app}\bin\PiperVoiceSettings.exe"; Description: "Open Piper TTS Voice
 Filename: "{app}\bin\PiperSapiHost.exe"; Parameters: "--shutdown-all --voices-dir ""{commonappdata}\Piper TTS\voices"""; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "StopPiperHosts"
 
 [InstallDelete]
-; An upgrade drops the older versions' source zips; [Files] then installs this version's.
+; Up to 1.7.1 the setup installed the source zip in {app}\source; it is distributed beside the setup now, so an
+; upgrade drops the old one and its folder.
 Type: files; Name: "{app}\source\PiperTTS-Source-*.zip"
+Type: dirifempty; Name: "{app}\source"
 
 [UninstallDelete]
 Type: dirifempty; Name: "{commonappdata}\Piper TTS\voices"

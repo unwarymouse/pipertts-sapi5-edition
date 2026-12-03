@@ -15,7 +15,7 @@
                                            and a summary; --quick: the bundled voice with 1 and 4 threads only; --part: one part
                                            (1-4 by default, 5 = the arena, 6 = 1.5 against 1.4.0); --threads: T* for parts 2 and 4 without part 1
     python build.py stage                  dist/stage in the install layout
-    python build.py installer              source-zip, then dist/PiperTTS-Setup-<version>.exe (which installs that zip too)
+    python build.py installer              source-zip, then dist/PiperTTS-Setup-<version>.exe: two packages, the setup holds no source
     python build.py source-zip             dist/PiperTTS-Source-<version>.zip: the committed sources (git archive HEAD)
     python build.py register-dev           (elevated) COM-register the staged DLLs + a token pointing at dist/stage and voices/
                                            (refuses while the installed product owns the token)
@@ -950,18 +950,18 @@ def _compile_installer():
     if not ISCC.exists():
         sys.exit("tools/innosetup/ISCC.exe missing: run `python build.py fetch`")
     DIST.mkdir(exist_ok=True)
-    # SourceZip: installed as {app}\source\PiperTTS-Source-<version>.zip; skipped by the setup when it is not there.
-    run([ISCC, f"/DMyAppVersion={VERSION}", f"/DStageDir={STAGE}", f"/DOutputDir={DIST}", f"/DSourceZip={SOURCE_ZIP}",
+    # The setup holds the stage only; the source zip goes beside it as a package of its own (from 1.7.2).
+    run([ISCC, f"/DMyAppVersion={VERSION}", f"/DStageDir={STAGE}", f"/DOutputDir={DIST}",
          ROOT / "installer" / "PiperTTS.iss"])
     setup = DIST / f"PiperTTS-Setup-{VERSION}.exe"
     print(f"installer: {setup} ({setup.stat().st_size:,} bytes)")
 
 
 def cmd_source_zip(args):
-    """dist/PiperTTS-Source-<version>.zip, the source that the installer puts in {app}\\source and that goes beside
-    every binary release (LICENSES/README.txt says so): the files git tracks, as committed at HEAD."""
+    """dist/PiperTTS-Source-<version>.zip, the source that goes beside every binary release as a package of its own
+    (LICENSES/README.txt says so; the setup does not hold it): the files git tracks, as committed at HEAD."""
     if not (ROOT / ".git").exists():
-        print("  note: no .git here (not a git checkout): the source zip is skipped, and the installer goes without it")
+        print("  note: no .git here (not a git checkout): the source zip is skipped")
         return
     refuse_released_package()   # `source-zip` on its own would write over a released version's zip as well
     # The zip is named for the working tree's VERSION and holds HEAD's files: with VERSION raised and not committed it
@@ -1016,7 +1016,7 @@ def refuse_released_package():
 def cmd_installer(args):
     refuse_released_package()   # before the source zip or anything else is written into dist
     require_staged_dictionary()   # before anything is written into dist
-    cmd_source_zip(args)   # first: the setup installs it
+    cmd_source_zip(args)   # the other package of the release, beside the setup
     _compile_installer()
     if (ROOT / ".git").exists():
         warn_uncommitted()   # again, as the last line: the one above has scrolled away

@@ -14,6 +14,8 @@ connection, and Piper TTS is free software under the GNU GPL v3.
 - The Speed slider moves in even steps of 0.1×, from 3.0× slower to 3.0× faster: 1.1×, 1.2×, 1.3× and so on. Before,
   each notch was about 12 % and the label jumped from 1.2× to 1.4×. Your saved speed is kept, rounded to the nearest
   step. Arrow keys move 0.1×, Page Up and Page Down 0.5×.
+- The source code is a separate download, `PiperTTS-Source-1.7.2.zip`, beside the installer, and is no longer
+  installed in the `source` folder of the install folder. Setup removes the old copy and the folder.
 
 **1.7.0**
 
@@ -578,9 +580,9 @@ From the repository root, in this order (the elevated steps need a command promp
    without the installer. Then `python build.py test --sapi` runs the tests above plus the end-to-end
    SAPI smoke test for x64 and x86 (it speaks aloud on the default audio device).
    `python build.py unregister-dev` (elevated) removes the registration again.
-7. `python build.py installer`: first the source archive `dist\PiperTTS-Source-<version>.zip` (the committed
-   files at `HEAD`; skipped outside a git checkout), then `dist\PiperTTS-Setup-<version>.exe`, which installs
-   that archive in the `source` folder of the install folder.
+7. `python build.py installer`: two packages, first the source archive `dist\PiperTTS-Source-<version>.zip`
+   (the committed files at `HEAD`; skipped outside a git checkout), then `dist\PiperTTS-Setup-<version>.exe`,
+   which does not hold the source (from 1.7.2). Release both.
 8. `powershell -ExecutionPolicy Bypass -File tools\test_installer.ps1` (elevated): silent install, file and
    registry checks, speech from 64-bit and 32-bit programs, a repair install, uninstall, and a check that
    voices the user added survive it. It removes a dev registration first and puts it back at the end.
@@ -616,8 +618,8 @@ Repository layout:
 ## Licence and credits
 
 Piper TTS for Windows is free software under the GNU General Public License v3 (`LICENSE`). Its source
-code is installed with it, as `source\PiperTTS-Source-<version>.zip` in the install folder, and is
-distributed beside every installer under the same name. The `LICENSES` folder in the install folder holds
+code is distributed beside every installer as a separate download, `PiperTTS-Source-<version>.zip`. The
+`LICENSES` folder in the install folder holds
 the licences of everything it includes; its `README.txt` names the exact versions of the components and
 where their sources are.
 
