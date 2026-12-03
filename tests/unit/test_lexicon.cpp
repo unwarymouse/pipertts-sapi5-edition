@@ -274,19 +274,26 @@ TEST_CASE("LexiconCache follows the file") {
     std::string err;
     REQUIRE_MESSAGE(save_lexicon(path, custom_rules(), err), err);
     LexiconCache cache(path);
-    CHECK(cache.current() == custom_rules());
-    CHECK(cache.current() == custom_rules());
+    std::string problem;
+    CHECK(cache.current(problem) == custom_rules());
+    CHECK(cache.current(problem) == custom_rules());
     Sleep(20);   // so the last-write time differs
     TextRules changed = custom_rules();
     changed.links = LinkMode::Full;
     REQUIRE_MESSAGE(save_lexicon(path, changed, err), err);
-    CHECK(cache.current() == changed);
+    CHECK(cache.current(problem) == changed);
+    CHECK(problem.empty());
     Sleep(20);
-    write_all(path, "{");   // malformed: the rules in use stay
-    CHECK(cache.current() == changed);
+    write_all(path, "{");   // malformed: the rules in use stay, and the caller hears of it once
+    CHECK(cache.current(problem) == changed);
+    CHECK_FALSE(problem.empty());
+    problem.clear();
+    CHECK(cache.current(problem) == changed);
+    CHECK(problem.empty());
     DeleteFileW(path.c_str());   // gone: the defaults
-    CHECK(cache.current() == TextRules{});
+    CHECK(cache.current(problem) == TextRules{});
     REQUIRE_MESSAGE(save_lexicon(path, changed, err), err);   // back again
-    CHECK(cache.current() == changed);
+    CHECK(cache.current(problem) == changed);
+    CHECK(problem.empty());
     DeleteFileW(path.c_str());
 }

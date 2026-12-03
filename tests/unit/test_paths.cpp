@@ -42,6 +42,16 @@ TEST_CASE("pipe names are per session and per user, and sanitized") {
     CHECK(sanitize_voice_id(L"a b/c") == L"a_b_c");
 }
 
+TEST_CASE("two voice ids with one slug have alternate pipe names of their own") {
+    CHECK(pipe_name_for_voice(L"my voice") == pipe_name_for_voice(L"my_voice"));
+    const std::wstring a = alternate_pipe_name(L"my voice"), b = alternate_pipe_name(L"my_voice");
+    CHECK(a != b);
+    CHECK(a == pipe_name_for_voice(L"my voice") + L"." + voice_id_tag(L"my voice"));
+    CHECK(voice_id_tag(L"my voice").size() == 8);
+    CHECK(voice_id_tag(L"") == L"811c9dc5");   // FNV-1a's offset basis: nothing hashed
+    CHECK(voice_id_tag(L"my voice") == voice_id_tag(L"my voice"));
+}
+
 TEST_CASE("the ProgramData folder comes from Windows") {
     const std::wstring dir = program_data_dir();
     CHECK(directory_exists(dir));

@@ -181,10 +181,18 @@ bool starts_with_nocase(std::wstring_view t, size_t i, std::wstring_view lower_p
     return true;
 }
 
-// The end of a link that runs to the next whitespace, the punctuation that closes the sentence around it left out.
+// What ends a link that runs on: whitespace, or a character beyond ASCII that is no letter, digit or combining mark,
+// which no address holds unescaped: a dash (U+2014), an ellipsis, a curly quote, the punctuation of Chinese and
+// Japanese text (U+3002, U+FF0C), an emoji (a surrogate). Letters beyond ASCII, in an international host or a path,
+// are part of it.
+bool ends_link(wchar_t c) {
+    return is_text_space(c) || (c >= 0x80 && !is_alnum(c) && !is_combining_mark(c));
+}
+
+// The end of a link that runs on (ends_link), the punctuation that closes the sentence around it left out.
 size_t token_end(std::wstring_view t, size_t i) {
     size_t end = i;
-    while (end < t.size() && !is_text_space(t[end])) ++end;
+    while (end < t.size() && !ends_link(t[end])) ++end;
     while (end > i && is_trailing_punct(t[end - 1])) --end;
     return end;
 }
@@ -210,6 +218,8 @@ std::wstring site_name(std::wstring_view host) {
         if (dot > i) labels.push_back(host.substr(i, dot - i));
         i = dot + 1;
     }
+    // A leading "www" names no part of the site: www.gov.uk is gov.uk, not "www dot gov dot uk".
+    if (labels.size() >= 3 && lower(labels.front()) == L"www") labels.erase(labels.begin());
     if (labels.empty()) return {};
     // An IP address: its last two numbers ("link to 1 dot 1" for 192.168.1.1) name nothing.
     if (std::all_of(labels.begin(), labels.end(), [](std::wstring_view label) { return std::all_of(label.begin(), label.end(), is_ascii_digit); }))
@@ -683,7 +693,7 @@ std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_sit
     size_t start = 0;
     if (carried) {   // the rest of the link the piece before was cut in: said with that piece, or skipped with it
         start = token_end(text, 0);
-        if (ends_text(start)) run->link = true;   // no whitespace yet: the link goes on in the next piece too
+        if (ends_text(start)) run->link = true;   // nothing has ended it yet: the link goes on in the next piece too
     }
     // Every link holds a '.' or a ':' (a scheme's "://", "www.", a domain's dots, an address's domain): without either,
     // the text has none.
@@ -750,7 +760,8 @@ std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run) {
     std::wstring_view last(carried.data(),
                            static_cast<size_t>(std::find(carried.begin(), carried.end(), L'\0') - carried.begin()));
     bool whole = false;        // the run so far is a '+' run right after an operand ("C++", "arr[i]++"): said whole
-    bool after_word = false;   // the character before is a letter or digit, or a ')' or ']' that closes an operand
+    // The character before is a letter or digit, or a ')' or ']' that closes an operand (one the text goes on after).
+    bool after_word = run && run->operand;
     for (size_t i = 0; i < text.size();) {
         if (const size_t plain = plain_ascii_end(text, i, true); plain > i) {   // none is said once: each ends a repeat
             last = {};
@@ -780,6 +791,7 @@ std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run) {
     if (run) {
         run->symbol.fill(L'\0');
         if (!whole && last.size() <= run->symbol.size()) std::copy(last.begin(), last.end(), run->symbol.begin());
+        run->operand = after_word;
     }
     return out;
 }
@@ -867,8 +879,12 @@ std::wstring apply_text_rules(std::wstring_view text, const TextRules& rules, bo
                               const BiasDictionary* bias) {
     std::wstring said = rewrite_links(text, rules.links, rules.long_words ? rules.long_word_limit : 0, run);
     // Before the symbol runs, so "******" is one asterisk, not three; after the links, whose "//" are gone by then.
-    if (rules.symbol_repeats) said = collapse_symbol_repeats(said, run);
-    else if (run) run->symbol.fill(L'\0');
+    if (rules.symbol_repeats) {
+        said = collapse_symbol_repeats(said, run);
+    } else if (run) {
+        run->symbol.fill(L'\0');
+        run->operand = false;
+    }
     if (rules.symbols) said = trim_symbol_runs(said, 3, run);
     else if (run) run->symbols = 0;
     if (rules.repeated_letters) {

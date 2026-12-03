@@ -14,6 +14,7 @@
 #include "paths.h"
 #include "pipe_io.h"
 #include "synth_tuning.h"
+#include "utf.h"
 
 using namespace piper_sapi;
 using namespace piper_sapi::proto;
@@ -584,6 +585,58 @@ int wmain(int argc, wchar_t** argv) {
     HANDLE probe = CreateFileW(HostClient::pipe_name(loc).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
     CHECK(probe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND, "pipe gone after shutdown");
     if (probe != INVALID_HANDLE_VALUE) CloseHandle(probe);
+
+    std::printf("18. two voice ids with one pipe slug (\"x y\" and \"x_y\") each get a host\n");
+    {   // The voice under both names, in a folder of their own: hard links, or copies on another volume.
+        wchar_t temp[MAX_PATH + 1] = {};
+        GetTempPathW(MAX_PATH + 1, temp);
+        const std::wstring tag = std::to_wstring(GetCurrentProcessId());
+        const std::wstring dir = std::wstring(temp) + L"piper-host-test-" + tag;
+        const std::wstring ids[2] = {L"host test " + tag, L"host_test_" + tag};
+        std::vector<std::wstring> made;
+        CreateDirectoryW(dir.c_str(), nullptr);
+        for (const std::wstring& id : ids) {
+            for (const wchar_t* ext : {L".onnx", L".onnx.json"}) {
+                const std::wstring from = loc.voices_dir + L"\\" + loc.voice_id + ext, to = dir + L"\\" + id + ext;
+                if (CreateHardLinkW(to.c_str(), from.c_str(), nullptr) || CopyFileW(from.c_str(), to.c_str(), FALSE)) made.push_back(to);
+            }
+        }
+        CHECK(made.size() == 4, "the voice under two names whose pipe slugs are the same");
+        if (made.size() == 4) {
+            HostLocation a = loc, b = loc;
+            a.pipe_override.clear(); b.pipe_override.clear();   // the real names: the fallback works on those alone
+            a.voices_dir = b.voices_dir = dir;
+            a.voice_id = ids[0]; b.voice_id = ids[1];
+            a.idle_seconds = b.idle_seconds = 5;
+            CHECK(HostClient::pipe_name(a) == HostClient::pipe_name(b), "one pipe name for both ids");
+            HostClient ca, cb; std::wstring e;
+            const auto ra = ca.connect(a, 30000, [] { return false; }, e);
+            CHECK(ra == HostClient::ConnectResult::Ok && ca.info().voice_id == to_utf8(ids[0]), "the first id's host holds the shared name");
+            const auto rb = cb.connect(b, 30000, [] { return false; }, e);
+            std::printf("  second id: result %d %ls\n", static_cast<int>(rb), e.c_str());
+            CHECK(rb == HostClient::ConnectResult::Ok && cb.info().voice_id == to_utf8(ids[1]),
+                  "the second id gets a host of its own, not \"another voice answered on this pipe\"");
+            CHECK(wait_for_pipe(alternate_pipe_name(ids[1]), 1000), "on its alternate name");
+            if (rb == HostClient::ConnectResult::Ok) {
+                auto hello = synth_and_collect(cb, "Hello.");
+                CHECK(hello.got_done && hello.done.status == kDoneOk && !hello.audio.empty(), "and it speaks");
+            }
+            for (HostClient* each : {&ca, &cb}) {
+                if (!each->connected()) continue;
+                each->send_shutdown();
+                Frame f;
+                each->read(f, 5000);
+                each->close();
+            }
+        }
+        // The hosts hold the model until they exit: a few seconds of tries.
+        for (int i = 0; i < 100 && !made.empty(); ++i) {
+            std::erase_if(made, [](const std::wstring& p) { return DeleteFileW(p.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND; });
+            if (!made.empty()) Sleep(100);
+        }
+        CHECK(made.empty(), "its files deleted after the shutdown");
+        RemoveDirectoryW(dir.c_str());
+    }
 
     if (g_failures) std::printf("HOST TEST FAIL (%d)\n", g_failures);
     else if (g_skipped) std::printf("HOST TEST PASS (%d timing sections skipped: see why above)\n", g_skipped);

@@ -368,7 +368,7 @@ void VoicePage::show_active(int speaker_id) {
 }
 
 // Names from speaker_id_map in id order ("Speaker 1".."Speaker N" when a multi-speaker voice has no names); enabled
-// only for multi-speaker voices.
+// only for multi-speaker voices, with its label, so that Alt+P does not lead on to the Speed slider.
 void VoicePage::fill_speakers(const InstalledVoice* voice, int speaker_id) {
     const HWND combo = item(IDC_SPEAKER);
     ComboBox_ResetContent(combo);
@@ -387,6 +387,7 @@ void VoicePage::fill_speakers(const InstalledVoice* voice, int speaker_id) {
         }
         ComboBox_SetCurSel(combo, select);
     }
+    enable_control(item(IDC_SPEAKER_LABEL), multi);
     enable_control(combo, multi);
 }
 
@@ -590,7 +591,9 @@ void VoicePage::remove_selected() {
     const int selected = selected_index();
     if (selected < 0) return;
     const InstalledVoice voice = voices_[static_cast<size_t>(selected)];
-    if (!removable(voice.id)) {
+    // The stored voice is read again: another settings window may have made this voice the one programs use.
+    const std::wstring stored = load_user_settings(ctx_->settings_key.c_str()).active_voice;
+    if (!removable(voice.id) || same_id(voice.id, stored.empty() ? ctx_->default_voice : stored)) {
         MessageBoxW(root, L"The active voice cannot be removed. Use another voice first.", kTitle, MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -610,7 +613,7 @@ void VoicePage::remove_selected() {
         removed = remove_voice(ctx_->voices_dir, voice.id, error);
     }
     SetCursor(cursor ? cursor : LoadCursorW(nullptr, IDC_ARROW));
-    reload_voices(active_id_);
+    reload_voices(removed ? active_id_ : voice.id);   // a voice that stays stays selected, for another try
     events_.status(L"The voice " + voice.display_name + (removed ? L" was removed." : L" could not be removed."));
     if (!removed) MessageBoxW(root, error.c_str(), kTitle, MB_OK | MB_ICONWARNING);
 }

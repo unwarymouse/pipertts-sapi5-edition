@@ -331,9 +331,12 @@ SpeakSession::Outcome SpeakSession::prepare() {
 // nothing but whitespace is silent (a skipped long word or link can leave one); the last piece that is heard ends the
 // utterance (no sentence pause after it).
 void SpeakSession::rewrite_pieces() {
-    const TextRules& rules = engine_.lexicon().current();
-    const bool english = config_.language_family.empty() ? voice_id_.starts_with(L"en_") : config_.language_family == "en";
     std::string problem;
+    const TextRules& rules = engine_.lexicon().current(problem);
+    // engine_log(), not global_log(): a failure is recorded even with debug off (the log opens on first use).
+    if (!problem.empty()) engine_log().log("speech text rules: %s; the rules in use stay", problem.c_str());
+    problem.clear();
+    const bool english = config_.language_family.empty() ? voice_id_.starts_with(L"en_") : config_.language_family == "en";
     const BiasDictionary* bias = engine_.bias().current(paths_.install_dir, rules.bias, problem);
     if (!problem.empty()) engine_log().log("normalization bias %ls: %s", rules.bias.c_str(), problem.c_str());
     const std::vector<std::wstring> said = spoken_texts(steps_, rules, english, bias);

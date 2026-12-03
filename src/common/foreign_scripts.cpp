@@ -39,19 +39,36 @@ constexpr char32_t kFirstScriptCode = 0x0370;
 constexpr char32_t kFirstRomanNumeral = 0x2160, kLastRomanNumeral = 0x217F;   // I to M (1 to 12, 50, 100, 500, 1000), then the small forms
 constexpr int kRomanValues[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 50, 100, 500, 1000};
 
-// The script of a letter or mark; -1 for anything else. The ranges are whole blocks, and some of them hold digits of
-// their own (Arabic-Indic, Thai, Lao, Tibetan, Burmese, Odia, Telugu), which eSpeak NG reads as numbers, and the
-// Arabic presentation block ends in U+FEFF (the byte order mark): those belong to no script, so they are left as written.
+// A combining mark, a joiner or a variation selector (VS1 to VS16, or VS17 to VS256, the ideographic variation
+// selectors that follow a Han letter): it belongs to the letter before it and is no letter itself.
+bool is_mark(char32_t cp) {
+    if (cp >= 0xE0100 && cp <= 0xE01EF) return true;
+    if (cp < 0x0300 || cp > 0xFFFF) return false;
+    if (cp == 0x200C || cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F)) return true;
+    const auto c = static_cast<wchar_t>(cp);
+    WORD type = 0;
+    return GetStringTypeW(CT_CTYPE3, &c, 1, &type) && (type & (C3_NONSPACING | C3_VOWELMARK)) != 0;
+}
+
+// The script of a letter or mark; -1 for anything else. The ranges are whole blocks, and besides letters and marks
+// they hold digits of their own (Arabic-Indic, Thai, Lao, Tibetan, Burmese, Odia, Telugu), which eSpeak NG reads as
+// numbers, punctuation (the Greek question mark U+037E, the Hebrew geresh U+05F3, the Arabic comma and question mark,
+// the katakana middle dot U+30FB, the Ethiopic and Tibetan full stops), symbols (the baht and riel signs U+0E3F and
+// U+17DB, the Greek tonos U+0384) and, at the end of the Arabic presentation block, U+FEFF (the byte order mark):
+// those belong to no script, so they are left as written. A code point newer than Windows' character table has no
+// class at all and is taken for a letter, as is a spacing vowel sign, which Windows classes as nothing but defined
+// (U+0C02, U+103C).
 int script_of(char32_t cp) {
     if (cp < kFirstScriptCode) return -1;
     for (const ScriptRange& r : kRanges) {
         if (cp < r.first) return -1;
         if (cp <= r.last) {
-            if (cp == 0xFEFF) return -1;
-            if (cp <= 0xFFFF) {
+            if (cp <= 0xFFFF && !is_mark(cp)) {
                 const auto c = static_cast<wchar_t>(cp);
-                WORD type = 0;
-                if (GetStringTypeW(CT_CTYPE1, &c, 1, &type) && (type & C1_DIGIT) != 0) return -1;
+                WORD type1 = 0, type3 = 0;
+                GetStringTypeW(CT_CTYPE1, &c, 1, &type1);
+                GetStringTypeW(CT_CTYPE3, &c, 1, &type3);
+                if ((type1 & (C1_DIGIT | C1_SPACE | C1_PUNCT | C1_CNTRL)) != 0 || (type3 & C3_SYMBOL) != 0) return -1;
             }
             return r.script;
         }
@@ -69,15 +86,6 @@ char32_t code_point_at(std::wstring_view t, size_t i, size_t& length) {
     }
     length = 1;
     return c;
-}
-
-// A combining mark, a joiner or a variation selector: it belongs to the letter before it and is no letter itself.
-bool is_mark(char32_t cp) {
-    if (cp < 0x0300 || cp > 0xFFFF) return false;
-    if (cp == 0x200C || cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F)) return true;
-    const auto c = static_cast<wchar_t>(cp);
-    WORD type = 0;
-    return GetStringTypeW(CT_CTYPE3, &c, 1, &type) && (type & (C3_NONSPACING | C3_VOWELMARK)) != 0;
 }
 
 // A letter of a script that is not listed (Latin, Hangul, Devanagari): it ends a run. Beyond U+FFFF, where Windows

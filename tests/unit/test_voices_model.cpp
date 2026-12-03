@@ -133,6 +133,38 @@ TEST_CASE("adding and removing voice files") {
     CHECK(scan_voices((dir / L"dst").wstring()).empty());
 }
 
+TEST_CASE("a voice added from read-only files can be removed") {
+    const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"voices_read_only";
+    const auto read_only = [](const std::filesystem::path& p) {
+        const DWORD a = GetFileAttributesW(p.c_str());
+        return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY) != 0;
+    };
+    const auto set_read_only = [](const std::filesystem::path& p, bool on) {
+        SetFileAttributesW(p.c_str(), on ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL);
+    };
+    const std::filesystem::path src[] = {dir / L"src" / L"zz_ZZ-ro-low.onnx", dir / L"src" / L"zz_ZZ-ro-low.onnx.json",
+                                         dir / L"src" / L"zz_ZZ-ro-low.MODEL_CARD"};
+    for (const auto& p : src) set_read_only(p, false);   // a run that failed half-way left them so
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / L"src");
+    std::filesystem::create_directories(dir / L"dst");
+    { std::ofstream(src[0]) << "model"; }
+    { std::ofstream(src[1]) << R"({"audio":{"sample_rate":16000},"num_speakers":1,"phoneme_type":"espeak"})"; }
+    { std::ofstream(src[2]) << "card"; }
+    for (const auto& p : src) set_read_only(p, true);   // as 7-Zip or tar unpack a 0444 archive, or a CD holds them
+    std::wstring id, err;
+    CHECK(add_voice_from_file(src[0].wstring(), (dir / L"dst").wstring(), id, err) == AddResult::Ok);
+    CHECK_FALSE(read_only(dir / L"dst" / L"zz_ZZ-ro-low.onnx"));
+    CHECK_FALSE(read_only(dir / L"dst" / L"zz_ZZ-ro-low.onnx.json"));
+    CHECK_FALSE(read_only(dir / L"dst" / L"zz_ZZ-ro-low.MODEL_CARD"));
+    // A copy that kept the attribute (an older version's) is removed all the same.
+    set_read_only(dir / L"dst" / L"zz_ZZ-ro-low.onnx", true);
+    CHECK(remove_voice((dir / L"dst").wstring(), L"zz_ZZ-ro-low", err));
+    CHECK(scan_voices((dir / L"dst").wstring()).empty());
+    CHECK_FALSE(std::filesystem::exists(dir / L"dst" / L"zz_ZZ-ro-low.onnx"));
+    for (const auto& p : src) set_read_only(p, false);
+}
+
 TEST_CASE("adding voices from a zip") {
     const auto dir = std::filesystem::temp_directory_path() / L"piper_sapi_tests" / L"voices_zip";
     std::filesystem::remove_all(dir);

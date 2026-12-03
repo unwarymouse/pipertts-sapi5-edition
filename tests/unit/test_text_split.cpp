@@ -330,3 +330,34 @@ TEST_CASE("is_text_space, is_combining_mark and char_weight agree with the Windo
     CHECK(wrong_mark == 0);
     CHECK(wrong_weight == 0);
 }
+
+TEST_CASE("a hard cut falls between characters: not inside a flag or an emoji ZWJ sequence, nor before a mark, a skin tone or a selector") {
+    const std::wstring flag = L"\U0001F1FA\U0001F1F8";                     // two regional indicators, 8 each
+    CHECK(pieces_of(flag + flag + flag, 30) == std::vector<std::wstring>{flag, flag, flag});   // not 3 + 3 indicators
+    std::wstring flags;
+    for (int i = 0; i < 20; ++i) flags += flag;
+    for (const std::wstring& p : pieces_of(L"Go " + flags + L" team")) {
+        size_t indicators = 0;
+        for (wchar_t c : p) indicators += c == 0xD83C ? 1 : 0;
+        CHECK(indicators % 2 == 0);                                      // whole flags only
+    }
+    // U+1F468 ZWJ U+1F469 ZWJ U+1F467 ZWJ U+1F466: one family, weight 35; the cut comes after a whole one.
+    const std::wstring family = L"\U0001F468\u200D\U0001F469\u200D\U0001F467\u200D\U0001F466";
+    std::wstring families;
+    for (int i = 0; i < 10; ++i) families += family;
+    std::wstring five;
+    for (int i = 0; i < 5; ++i) five += family;
+    CHECK(pieces_of(families) == std::vector<std::wstring>{five, five});
+    const std::wstring accented = L"e\u0301";                             // a letter and its mark, 1 each
+    CHECK(pieces_of(accented + accented + accented + accented + accented, 9) ==
+          std::vector<std::wstring>{accented + accented + accented + accented, accented});
+    const std::wstring thumb = L"\U0001F44D\U0001F3FD";                   // a skin tone
+    CHECK(pieces_of(thumb + thumb + thumb, 40) == std::vector<std::wstring>{thumb + thumb, thumb});
+    const std::wstring han = L"\u845B\U000E0100";                          // an ideographic variation selector
+    CHECK(pieces_of(han + han + han, 10) == std::vector<std::wstring>{han, han, han});
+    const std::wstring heart = L"\u2764\uFE0F";                            // VS16, 8 + 1
+    CHECK(pieces_of(heart + heart + heart, 17) == std::vector<std::wstring>{heart, heart, heart});
+    // A character heavier than the budget: cut where the budget ran out, as before.
+    CHECK(pieces_of(L"e\u0301\u0301\u0301\u0301\u0301\u0301", 3) ==
+          std::vector<std::wstring>{L"e\u0301\u0301", L"\u0301\u0301\u0301", L"\u0301"});
+}

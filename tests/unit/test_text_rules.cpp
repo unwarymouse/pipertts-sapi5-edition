@@ -793,3 +793,66 @@ TEST_CASE("links: the rest of a link cut in two pieces is not read") {
     CHECK(rewrite_links(L"a link in the middle, https://a.b/c, ends here", LinkMode::Link, 0, &run) == L"a link in the middle, link, ends here");
     CHECK_FALSE(run.link);
 }
+
+TEST_CASE("links: a link ends at whitespace or at a character beyond ASCII that is no letter, digit or mark") {
+    CHECK(rewrite_links(L"Go to https://example.com\u2014it's free.", LinkMode::Site) == L"Go to link to example dot com\u2014it's free.");
+    CHECK(rewrite_links(L"Go to https://example.com\u2014it's free.", LinkMode::Skip) == L"Go to\u2014it's free.");
+    CHECK(rewrite_links(L"Try https://example.com\u2026or not.", LinkMode::Site) == L"Try link to example dot com\u2026or not.");
+    CHECK(rewrite_links(L"www.example.com\u2014it is free", LinkMode::Site) == L"link to example dot com\u2014it is free");
+    CHECK(rewrite_links(L"\u201Chttps://example.com/x\u201D, he said", LinkMode::Site) == L"\u201Clink to example dot com\u201D, he said");
+    CHECK(rewrite_links(L"https://x.io\U0001F389 yay", LinkMode::Site) == L"link to x dot io\U0001F389 yay");   // an emoji
+    // Chinese and Japanese punctuation: the sentence after the link is read.
+    CHECK(rewrite_links(L"\u8BF7\u8BBF\u95EE https://example.com\u3002\u8C22\u8C22\uFF01", LinkMode::Site) ==
+          L"\u8BF7\u8BBF\u95EE link to example dot com\u3002\u8C22\u8C22\uFF01");
+    CHECK(rewrite_links(L"\u94FE\u63A5\uFF1Ahttps://example.com\uFF0C\u8BF7\u67E5\u770B", LinkMode::Site) ==
+          L"\u94FE\u63A5\uFF1Alink to example dot com\uFF0C\u8BF7\u67E5\u770B");
+    // Letters and marks beyond ASCII are part of it: an international host, an accented path.
+    CHECK(rewrite_links(L"See https://b\u00FCcher.de/stra\u00DFe now", LinkMode::Site) == L"See link to b\u00FCcher dot de now");
+    CHECK(rewrite_links(L"See https://example.com/cafe\u0301 now", LinkMode::Site) == L"See link to example dot com now");
+    CHECK(rewrite_links(L"See https://example.com/\u65E5\u672C now", LinkMode::Site) == L"See link to example dot com now");
+}
+
+TEST_CASE("links: the rest of a cut link ends where a link ends; the text after it is read") {
+    RunState run;
+    run.link = true;
+    CHECK(rewrite_links(L"5678\u3002\u8C22\u8C22\uFF01\u6211\u4EEC\u660E\u5929\u89C1\u3002", LinkMode::Site, 0, &run) ==
+          L"\u3002\u8C22\u8C22\uFF01\u6211\u4EEC\u660E\u5929\u89C1\u3002");
+    CHECK_FALSE(run.link);
+    run.link = true;
+    CHECK(rewrite_links(L"/path\u2014and more", LinkMode::Site, 0, &run) == L"\u2014and more");
+    CHECK_FALSE(run.link);
+    run.link = true;
+    CHECK(rewrite_links(L"stra\u00DFe/x\u00E9", LinkMode::Site, 0, &run).empty());   // letters beyond ASCII: it goes on
+    CHECK(run.link);
+    CHECK(rewrite_links(L"\u3002", LinkMode::Site, 0, &run) == L"\u3002");
+    CHECK_FALSE(run.link);
+}
+
+TEST_CASE("links: a leading www is no part of the site name") {
+    CHECK(rewrite_links(L"https://www.gov.uk/browse", LinkMode::Site) == L"link to gov dot uk");
+    CHECK(rewrite_links(L"see www.gov.uk now", LinkMode::Site) == L"see link to gov dot uk now");
+    CHECK(rewrite_links(L"www.ox.ac.uk", LinkMode::Site) == L"link to ox dot ac dot uk");
+    CHECK(rewrite_links(L"WWW.Amazon.co.uk", LinkMode::Site) == L"link to amazon dot co dot uk");
+    CHECK(rewrite_links(L"https://www.example.com", LinkMode::Site) == L"link to example dot com");
+    CHECK(rewrite_links(L"https://www.com", LinkMode::Site) == L"link to www dot com");   // two labels: www is the name
+}
+
+TEST_CASE("symbol repeats: a + run after an operand the piece before ended in is said whole") {
+    RunState run;
+    CHECK(collapse_symbol_repeats(L"use C", &run) == L"use C");
+    CHECK(run.operand);
+    CHECK(collapse_symbol_repeats(L"++ now", &run) == L"++ now");     // "C++" cut after the C
+    CHECK(collapse_symbol_repeats(L"arr[i]", &run) == L"arr[i]");
+    CHECK(collapse_symbol_repeats(L"++;", &run) == L"++;");
+    CHECK_FALSE(run.operand);                                          // it ends in ';'
+    CHECK(collapse_symbol_repeats(L"go ", &run) == L"go ");
+    CHECK_FALSE(run.operand);
+    CHECK(collapse_symbol_repeats(L"++ x", &run) == L"+ x");           // after a space: a run like any other
+    CHECK(collapse_symbol_repeats(L"x", &run) == L"x");
+    CHECK(collapse_symbol_repeats(L"", &run).empty());                 // an empty text goes on with the operand
+    CHECK(run.operand);
+    TextRules rules;
+    rules.symbol_repeats = false;
+    apply_text_rules(L"C", rules, true, &run);
+    CHECK_FALSE(run.operand);                                          // the rule off carries nothing
+}

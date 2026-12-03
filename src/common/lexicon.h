@@ -26,12 +26,12 @@ bool load_lexicon(const std::wstring& path, TextRules& out, std::string& error);
 // Writes the default censor list out when censor_words is empty, so the user sees and can edit it; UTF-8, indented.
 bool save_lexicon(const std::wstring& path, const TextRules& rules, std::string& error);   // creates folders; writes .tmp then MoveFileEx-replaces
 // Re-reads the file when its last-write time changes (one GetFileAttributesEx per call); one per engine instance.
-// A file that appears or disappears counts as a change (no file: the defaults). A malformed file is logged once,
-// through global_log() when it is enabled, and the rules in use stay. Not thread-safe: Speak alone uses it.
+// A file that appears or disappears counts as a change (no file: the defaults). A malformed file keeps the rules in
+// use and sets `problem` once, at the call that finds it, for the caller to log. Not thread-safe: Speak alone uses it.
 class LexiconCache {
 public:
     explicit LexiconCache(std::wstring path = lexicon_path());
-    const TextRules& current();
+    const TextRules& current(std::string& problem);
 private:
     std::wstring path_; TextRules rules_; unsigned long long last_write_ = 0; bool loaded_ = false;
 };

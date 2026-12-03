@@ -640,7 +640,10 @@ void DownloadDialog::update_controls() {
     const int index = selected_index();
     const bool idle = loaded_ && !downloading_;
     enable_control(item(IDC_DL_CANCEL), downloading_ && !shared_->cancel.load());
+    // Each label with its control: the access key of a label whose control is disabled would lead to the next one.
+    enable_control(item(IDC_LANG_FILTER_LABEL), idle);
     enable_control(item(IDC_LANG_FILTER), idle);
+    enable_control(item(IDC_CATALOG_LABEL), !downloading_);
     enable_control(item(IDC_CATALOG_LIST), !downloading_);
     enable_control(item(IDC_DOWNLOAD), idle && index >= 0 && !installed_[static_cast<size_t>(index)]);
 }

@@ -1,6 +1,8 @@
 #include "paths.h"
 #include <sddl.h>
 #include <shlobj.h>
+#include <cstdint>
+#include <cwchar>
 #include <vector>
 #include "utf.h"
 
@@ -157,6 +159,22 @@ std::wstring pipe_name_for_voice(const std::wstring& voice_id) {
     DWORD session = 0;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) session = 0;
     return L"\\\\.\\pipe\\PiperTTS.SAPI." + std::to_wstring(session) + L"." + sid + L"." + sanitize_voice_id(voice_id);
+}
+
+std::wstring alternate_pipe_name(const std::wstring& voice_id) {
+    const std::wstring primary = pipe_name_for_voice(voice_id);
+    return primary.empty() ? primary : primary + L"." + voice_id_tag(voice_id);
+}
+
+std::wstring voice_id_tag(const std::wstring& voice_id) {
+    uint32_t hash = 2166136261u;
+    for (const wchar_t c : voice_id) {
+        hash ^= static_cast<uint16_t>(c);
+        hash *= 16777619u;
+    }
+    wchar_t text[9];
+    swprintf_s(text, L"%08x", hash);
+    return text;
 }
 
 std::wstring sanitize_voice_id(const std::wstring& voice_id) {

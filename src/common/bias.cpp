@@ -278,6 +278,8 @@ bool term_matches(const BiasTerm& t, std::wstring_view text, std::wstring_view u
 
 using IndexEntry = BiasTermIndex::Entry;
 
+bool is_amount_sign(wchar_t c) { return c == L'$' || c == L'#' || c == kPound || c == kEuro || c == kYen; }
+
 // The terms of `groups` whose key starts with `c` (`ascii`: the groups of the ASCII units); none when there are none.
 std::pair<const IndexEntry*, const IndexEntry*> group_of(const BiasTermIndex& index, const std::vector<std::pair<wchar_t, BiasTermIndex::Group>>& groups,
                                                          const std::array<uint16_t, 128>& ascii, wchar_t c) {
@@ -297,6 +299,8 @@ std::pair<const IndexEntry*, const IndexEntry*> group_of(const BiasTermIndex& in
 // and a term whose key is too long for the rest of the text, or whose second unit differs, is passed over unread.
 const BiasTerm* term_at(std::wstring_view text, std::wstring_view up, size_t i, const BiasDictionary& d) {
     if (i > 0 && is_letter_or_digit(text[i - 1])) return nullptr;   // a whole word starts after no letter or digit
+    // A term that starts with a point (the calibre ".50") after an amount sign is the amount's decimal point: "$.50".
+    if (i > 0 && text[i] == L'.' && is_amount_sign(text[i - 1])) return nullptr;
     const BiasTermIndex& index = d.term_index;
     if (index.count != d.terms.size()) {   // no index for these terms: each in turn
         for (const BiasTerm& t : d.terms)
@@ -316,8 +320,6 @@ const BiasTerm* term_at(std::wstring_view text, std::wstring_view up, size_t i, 
 }
 
 // ---- military time ----
-
-bool is_amount_sign(wchar_t c) { return c == L'$' || c == L'#' || c == kPound || c == kEuro || c == kYen; }
 
 // The digits text[begin, end) as a military time: exactly four, hh 00-23 and mm 00-59.
 bool military_time_at(std::wstring_view t, size_t begin, size_t end, unsigned& hh, unsigned& mm) {
@@ -570,8 +572,11 @@ std::wstring apply_bias_units(std::wstring_view text, const BiasDictionary& d) {
             i = end;
             continue;
         }
-        // Exactly "1", and not the end of a larger number ("2,1", "3.1" read as a whole elsewhere).
-        const bool one = text.substr(i, end - i) == L"1" && !(i >= 2 && (text[i - 1] == L',' || text[i - 1] == L'.') && is_digit(text[i - 2]));
+        // Exactly "1", and not the end of a larger number ("2,1", "3.1" read as a whole elsewhere) nor a fraction after a
+        // point with no letter or digit before it (".1 mg": point one, less than one).
+        const bool larger = i >= 2 && (text[i - 1] == L',' || text[i - 1] == L'.') && is_digit(text[i - 2]);
+        const bool fraction = i >= 1 && text[i - 1] == L'.' && (i == 1 || !is_letter_or_digit(text[i - 2]));
+        const bool one = text.substr(i, end - i) == L"1" && !larger && !fraction;
         out.append(text.substr(copied, end - copied));
         out += L' ';
         out += one ? unit->second.singular : unit->second.plural;
@@ -639,9 +644,12 @@ std::wstring rewrite_money_magnitudes(std::wstring_view t) {
         }
         const size_t integer_end = digits_end(t, i);
         size_t end = integer_end;
-        if (end + 1 < t.size() && t[end] == L'.' && is_digit(t[end + 1])) end = digits_end(t, end + 1);
-        const wchar_t* currency = i > 0 ? currency_words(t[i - 1]) : nullptr;
-        const size_t begin = currency ? i - 1 : i;   // the token: its sign, or its first digit
+        // A decimal point with no letter or digit before it (".5M", "$.5M"): the digits are the fraction, "point five".
+        const bool leading_point = i > 0 && t[i - 1] == L'.' && (i == 1 || !is_letter_or_digit(t[i - 2]));
+        if (!leading_point && end + 1 < t.size() && t[end] == L'.' && is_digit(t[end + 1])) end = digits_end(t, end + 1);
+        const size_t number = leading_point ? i - 1 : i;   // the number: its point, or its first digit
+        const wchar_t* currency = number > 0 ? currency_words(t[number - 1]) : nullptr;
+        const size_t begin = currency ? number - 1 : number;   // the token: its sign, or the number
         const Magnitude* magnitude = nullptr;
         for (const Magnitude& m : kMagnitudes) {
             const size_t stop = end + m.text.size();
@@ -652,11 +660,12 @@ std::wstring rewrite_money_magnitudes(std::wstring_view t) {
         }
         const bool part_of_more = begin >= 2 && (t[begin - 1] == L'.' || t[begin - 1] == L',') && is_digit(t[begin - 2]);   // "1,250K"
         const bool alone = (begin == 0 || !is_letter_or_digit(t[begin - 1])) && !part_of_more;
-        if (magnitude && integer_end - i <= 3 && alone) {
+        if (magnitude && (leading_point || integer_end - i <= 3) && alone) {
             unsigned integer = 0;
             for (size_t k = i; k < integer_end; ++k) integer = integer * 10 + digit_value(t[k]);
             out.append(t.substr(copied, begin - copied));
-            out += amount_words(integer);
+            if (leading_point) out += L"point " + speak_digits(t.substr(i, integer_end - i));
+            else out += amount_words(integer);
             if (end > integer_end) out += L" point " + speak_digits(t.substr(integer_end + 1, end - integer_end - 1));
             out += L" ";
             out += magnitude->words;

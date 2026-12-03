@@ -43,8 +43,10 @@ bool is_combining_mark(wchar_t c);
 // piece. A piece heavier than max_weight is cut after the last , ; : or dash (- U+2013 U+2014) within
 // budget that is followed by whitespace and is not the first character of the text left to cut (keeping
 // the punctuation with the left part; "1,000" and "10:30" stay whole, a leading "- " is no cut), else at
-// the last space, else hard (taking at least one character, never half a surrogate pair); max_weight 0
-// means no cutting. Every part of a cut piece but the last has sentence_end false.
+// the last space, else hard (taking at least one character, never half a surrogate pair, and moved back to
+// the start of a character when that leaves the part one: not before a combining mark, ZWNJ, ZWJ, variation
+// selector, skin tone or tag, not right after a ZWJ, not between the two regional indicators of a flag);
+// max_weight 0 means no cutting. Every part of a cut piece but the last has sentence_end false.
 std::vector<TextSpan> split_sentences(std::wstring_view text, size_t max_weight = 200);
 
 // The early cut of a Speak's first piece (spec 3.4b C). For a piece that weighs more than `over`: the offset just

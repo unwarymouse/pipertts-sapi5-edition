@@ -31,4 +31,8 @@ std::wstring current_user_sid();
 // 3, a client fails with "cannot determine the current user").
 std::wstring pipe_name_for_voice(const std::wstring& voice_id);
 std::wstring sanitize_voice_id(const std::wstring& voice_id);
+// The slug is not one-to-one ("my voice" and "my_voice"): a client that finds another voice's host on
+// pipe_name_for_voice moves to this name, which is that one with "." and voice_id_tag(voice_id) after it.
+std::wstring alternate_pipe_name(const std::wstring& voice_id);
+std::wstring voice_id_tag(const std::wstring& voice_id);   // 8 hex digits, FNV-1a of the id's UTF-16 code units
 }

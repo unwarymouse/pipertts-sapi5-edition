@@ -106,11 +106,42 @@ bool abbreviation_before(std::wstring_view text, size_t from, size_t dot, size_t
     return false;
 }
 
+// The code point at t[i]: a surrogate pair is one.
+char32_t code_point_at(std::wstring_view t, size_t i) {
+    if (is_high_surrogate(t[i]) && i + 1 < t.size() && is_low_surrogate(t[i + 1]))
+        return 0x10000 + ((static_cast<char32_t>(t[i]) - 0xD800) << 10) + (static_cast<char32_t>(t[i + 1]) - 0xDC00);
+    return t[i];
+}
+
+bool is_regional_indicator(char32_t cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; }
+
+// A code point that belongs to the character before it, as the text rules count characters (text_rules.cpp,
+// extends_character): a combining mark, ZWNJ, ZWJ, an emoji skin tone, a tag or VS17-VS256.
+bool extends_character(char32_t cp) {
+    if (cp > 0xFFFF)
+        return (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0020 && cp <= 0xE007F) || (cp >= 0xE0100 && cp <= 0xE01EF);
+    return cp == 0x200C || cp == 0x200D || is_combining_mark(static_cast<wchar_t>(cp));
+}
+
+// Whether a hard cut may fall right before text[k] (from < k): not inside a surrogate pair, before a code point that
+// extends the character before it, right after a ZWJ (an emoji ZWJ sequence goes on with what follows it), or between
+// the two regional indicators of a flag (an odd number of them stands right before k, from `from` on).
+bool cut_allowed(std::wstring_view text, size_t from, size_t k) {
+    if (is_low_surrogate(text[k]) && is_high_surrogate(text[k - 1])) return false;
+    const char32_t cp = code_point_at(text, k);
+    if (extends_character(cp) || text[k - 1] == 0x200D) return false;
+    if (!is_regional_indicator(cp)) return true;
+    size_t before = 0;
+    for (size_t j = k; j >= from + 2 && is_regional_indicator(code_point_at(text, j - 2)); j -= 2) ++before;
+    return before % 2 == 0;
+}
+
 // Where the part of the piece text[from, to) that starts at from (a non-space) ends: to when the rest
 // weighs at most max_weight; else right after the last clause mark within budget that is not text[from]
 // (a leading "- " is no cut) and that whitespace follows; else at the space the budget ran out on, or
-// the last space within it; else where the budget runs out, taking at least one character. A low
-// surrogate weighs 0, so the budget never runs out between it and its high surrogate.
+// the last space within it; else where the budget runs out, taking at least one character, moved back to the start
+// of the character it would cut (cut_allowed) unless that character starts the part. A low surrogate weighs 0, so
+// the budget never runs out between it and its high surrogate.
 size_t part_end(std::wstring_view text, size_t from, size_t to, size_t max_weight) {
     size_t weight = 0;
     size_t clause = from, space = from;    // the cut candidates found so far; from means none
@@ -121,7 +152,12 @@ size_t part_end(std::wstring_view text, size_t from, size_t to, size_t max_weigh
             if (clause > from) return clause;
             if (is_text_space(c)) return i;
             if (space > from) return space;
-            if (i > from) return i;
+            if (i > from) {   // a hard cut: back to where the character the budget ran out in starts
+                size_t cut = i;
+                while (cut > from && !cut_allowed(text, from, cut))
+                    cut -= cut >= from + 2 && is_low_surrogate(text[cut - 1]) && is_high_surrogate(text[cut - 2]) ? 2 : 1;
+                return cut > from ? cut : i;   // one character heavier than the budget: cut where the budget ran out
+            }
             return i + 1 < to && is_high_surrogate(c) && is_low_surrogate(text[i + 1]) ? i + 2 : i + 1;
         }
         weight += w;

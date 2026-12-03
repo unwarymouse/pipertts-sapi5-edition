@@ -158,7 +158,8 @@ bool HostClient::spawn_host(const HostLocation& where, HANDLE* process, std::wst
 HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD timeout_ms,
                                               const std::function<bool()>& should_abort, std::wstring& error) {
     close();
-    const std::wstring name = pipe_name(where);
+    HostLocation target = where;   // its pipe_override becomes alternate_pipe_name below, at most once
+    std::wstring name = pipe_name(target);
     if (name.empty()) {   // pipe_name_for_voice: this process's user SID could not be read
         error = L"cannot determine the current user";
         return ConnectResult::HostFailed;
@@ -169,6 +170,7 @@ HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD t
     int spawns = 0;              // hosts this call started: the first, and at most one more after a 0 exit
     ULONGLONG respawn_at = 0;    // when that one more host is due (0: none planned)
     int closed_retries = 0;
+    bool move = false;           // another voice's host answered on the shared slug: this voice moves to its own name
     for (;;) {
         HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
@@ -195,8 +197,14 @@ HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD t
                     if (st == PipeStream::ReadStatus::Closed) break;      // host went away during the handshake: retry below
                     if (f.type == proto::MsgType::HelloOk) {
                         if (!proto::decode_hello_ok(f.payload, info_)) { close(); error = L"the voice host sent a malformed HELLO_OK"; return ConnectResult::HostFailed; }
-                        // Two voice ids can share one pipe name (the slug replaces characters outside [A-Za-z0-9._-]).
-                        if (info_.voice_id != wanted_voice) { close(); error = L"another voice answered on this pipe"; return ConnectResult::HostFailed; }
+                        // Two voice ids can share one pipe name (the slug replaces characters outside [A-Za-z0-9._-]):
+                        // this voice then moves, once, to a name of its own.
+                        if (info_.voice_id != wanted_voice) {
+                            if (target.pipe_override.empty()) { move = true; break; }
+                            close();
+                            error = L"another voice answered on this pipe";
+                            return ConnectResult::HostFailed;
+                        }
                         return ConnectResult::Ok;
                     }
                     if (f.type == proto::MsgType::Error) {
@@ -209,6 +217,17 @@ HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD t
                 }
             }
             close();
+            if (move) {   // the other voice's host stays for its own clients; this voice gets a host on its own name
+                move = false;
+                target.pipe_override = alternate_pipe_name(where.voice_id);
+                name = target.pipe_override;
+                if (spawned.handle) CloseHandle(spawned.handle);
+                spawned.handle = nullptr;
+                spawns = 0;
+                respawn_at = 0;
+                closed_retries = 0;
+                continue;
+            }
             if (++closed_retries > 1) { error = L"the voice host closed the connection"; return ConnectResult::HostFailed; }
         } else {
             const DWORD err = GetLastError();
@@ -216,7 +235,7 @@ HostClient::ConnectResult HostClient::connect(const HostLocation& where, DWORD t
                 WaitNamedPipeW(name.c_str(), 50);
             } else if (err == ERROR_FILE_NOT_FOUND) {
                 if (spawns == 0 || (respawn_at != 0 && GetTickCount64() >= respawn_at)) {
-                    if (!spawn_host(where, &spawned.handle, error)) return ConnectResult::HostFailed;
+                    if (!spawn_host(target, &spawned.handle, error)) return ConnectResult::HostFailed;
                     ++spawns;
                     respawn_at = 0;
                 } else if (spawned.handle && WaitForSingleObject(spawned.handle, 0) == WAIT_OBJECT_0) {

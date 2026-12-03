@@ -193,7 +193,11 @@ void shutdown_all(const std::wstring& voices_dir) {
         const std::wstring name = found.cFileName;
         const bool model = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && name.size() > 5 &&
                            _wcsicmp(name.c_str() + name.size() - 5, L".onnx") == 0;
-        if (model) slugs.push_back(sanitize_voice_id(name.substr(0, name.size() - 5)));
+        if (model) {   // the voice's own name, and the one it moves to when another voice holds that (paths.h)
+            const std::wstring id = name.substr(0, name.size() - 5);
+            slugs.push_back(sanitize_voice_id(id));
+            slugs.push_back(sanitize_voice_id(id) + L"." + voice_id_tag(id));
+        }
     } while (FindNextFileW(find, &found));
     FindClose(find);
     std::vector<std::wstring> pipes;   // all found first: every shutdown changes the list of pipes

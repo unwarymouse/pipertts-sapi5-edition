@@ -11,9 +11,11 @@ namespace piper_sapi {
 // words it writes are English.
 //
 // A run starts and ends with a letter of one listed script and holds, between its letters, nothing but letters of that
-// script, whitespace, symbols, digits and combining marks; a letter of any other script (Latin, Hangul, another listed
-// script) or a Roman numeral character ends it. Combining marks, joiners and variation selectors right after the last
-// letter belong to the run. The run becomes the script's name and "letters" ("Japanese letters"); what stands before
+// script, whitespace, symbols, punctuation, digits and combining marks; a letter of any other script (Latin, Hangul,
+// another listed script) or a Roman numeral character ends it. The digits, punctuation and symbols in a script's block
+// (the baht sign, the Greek question mark, the Arabic question mark) are not its letters: a run never starts or ends
+// with one. Combining marks, joiners and variation selectors (VS1 to VS256) right after the last letter belong to the
+// run. The run becomes the script's name and "letters" ("Japanese letters"); what stands before
 // and after it stays ("(Japanese letters)"). Kana and Han (with bopomofo) are one script: "Japanese" when the run holds
 // a kana, "Chinese" when it does not. A run of one letter (marks are not counted) becomes "<name> letter" for the
 // scripts whose characters eSpeak NG cannot name; for those whose letters it names (Greek, Cyrillic, Hebrew, Arabic) it

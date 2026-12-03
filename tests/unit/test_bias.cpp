@@ -617,3 +617,25 @@ TEST_CASE("the term index finds what a search of every term finds") {
     CHECK(d.term_index.count == 2);
     CHECK(apply_bias_terms(L"BP and HR", d) == L"blood pressure and heart rate");
 }
+
+TEST_CASE("money magnitudes: a decimal point with no digit before it") {
+    CHECK(rewrite_money_magnitudes(L"a .5M grant") == L"a point five million grant");
+    CHECK(rewrite_money_magnitudes(L"raised $.5M today") == L"raised point five million dollars today");
+    CHECK(rewrite_money_magnitudes(L".25bn (\u20AC.5k)") == L"point two five billion (point five thousand euros)");
+    CHECK(rewrite_money_magnitudes(L"1.2.5M 2,.5M $.50 .5MB") == L"1.2.5M 2,.5M $.50 .5MB");   // part of a larger number; no magnitude
+}
+
+TEST_CASE("bias units: a fraction after a point with no digit before it is no 1") {
+    const BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[],"units":{"mg":["milligram","milligrams"]},"patterns":[]})");
+    CHECK(apply_bias_units(L"Take .1 mg daily", d) == L"Take .1 milligrams daily");
+    CHECK(apply_bias_units(L".1mg (.1mg)", d) == L".1 milligrams (.1 milligrams)");
+    CHECK(apply_bias_units(L"1 mg, 3.1 mg", d) == L"1 milligram, 3.1 milligrams");
+    CHECK(apply_bias_units(L"5 mg,1 mg", d) == L"5 milligrams,1 milligram");   // a comma after a word: a list, not a decimal
+}
+
+TEST_CASE("bias terms: a term that starts with a full stop does not match after an amount sign") {
+    const BiasDictionary d = parsed(R"({"name":"t","title":"T","version":1,"terms":[{"from":".50","to":"fifty"},{"from":".45","to":"forty five"}],"units":{},"patterns":[]})");
+    CHECK(apply_bias_terms(L"It cost $.50 each", d) == L"It cost $.50 each");
+    CHECK(apply_bias_terms(L"\u00A3.50 \u20AC.45 \u00A5.50 #.50", d) == L"\u00A3.50 \u20AC.45 \u00A5.50 #.50");
+    CHECK(apply_bias_terms(L"a .50 cal and a .45, ($.45)", d) == L"a fifty cal and a forty five, ($.45)");
+}

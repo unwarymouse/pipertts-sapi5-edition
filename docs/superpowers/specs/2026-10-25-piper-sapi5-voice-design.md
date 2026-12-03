@@ -201,6 +201,9 @@ missing `ActiveVoice` falls back to the token's `DefaultVoice`. Text rules come 
 two logged-in users do not collide; the voice id is the file stem, sanitised to `[A-Za-z0-9_.-]`). Changed
 2026-10-26: `PiperTTS.SAPI.<session-id>.<user-sid>.<voice-id>` with an explicit DACL (SYSTEM, Administrators, the
 user) and a client-side check that the server is `PiperSapiHost.exe` (research 01, section 4.9).
+Changed 2026-12-02: the sanitised id is not one-to-one ("my voice" and "my_voice"), so a client that finds
+another voice's host on its pipe (HELLO_OK names that voice) moves, once, to `<that name>.<tag>`, `<tag>` the 8
+hex digits of the voice id's FNV-1a, and starts its host with `--pipe` there; `--shutdown-all` stops those too.
 `--voice-dir` and `--espeak-data` override the paths (dev and tests).
 
 Lifecycle:
@@ -598,9 +601,10 @@ modification time changes:
     "zero six hundred hours"; "2400", "1260", three- or five-digit runs are untouched; a year such as 2026 stays with the
     number rule unless a cue precedes it ("by 2026" → "by twenty twenty six"). `money_magnitudes` (Financial): a number with a
     magnitude letter (K/k thousand, M/m/MM/mm/mn million, B/b/bn/bln billion, T/tn trillion), with an integer part of up
-    to three digits and an optional decimal part, is read as an ordinary number plus the magnitude ("250K" →
-    "two hundred fifty thousand", "1.5M" → "one point five million"); with a currency sign before it ($ € £ ¥)
-    the currency follows ("$1.5M" → "one point five million dollars", "£10k" → "ten thousand pounds"; the currency is
+    to three digits and an optional decimal part, or a decimal part alone after a point that no letter or digit
+    precedes, is read as an ordinary number plus the magnitude ("250K" → "two hundred fifty thousand", "1.5M" → "one
+    point five million", ".5M" → "point five million"); with a currency sign before it ($ € £ ¥)
+    the currency follows ("$1.5M" → "one point five million dollars", "$.5M" → "point five million dollars", "£10k" → "ten thousand pounds"; the currency is
     always plural, since an amount with a magnitude is never one); amounts without a magnitude ("$2.50") stay as they are (the voice reads them).
   The engine loads the chosen file from the install folder when the lexicon names it and re-reads it when its
   modification time changes; a missing or malformed file is logged once and the other file still applies

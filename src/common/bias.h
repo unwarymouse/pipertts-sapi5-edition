@@ -84,13 +84,16 @@ bool load_bias_file(const std::wstring& path, BiasDictionary& out, std::string* 
 // again). An exact_case term compares ordinally, the others on CharUpperBuffW copies. A `from` that ends in a full stop
 // with nothing but whitespace and closing quotes or brackets after it in the text ends the sentence too: the full stop
 // stays after the `to` ("pears, etc." -> "pears, et cetera.", "(etc.)" -> "(et cetera.)"). The splitter ends a piece
-// after such an abbreviation before a capital letter ("Acme Corp. Then"), so the stop reaches the voice.
+// after such an abbreviation before a capital letter ("Acme Corp. Then"), so the stop reaches the voice. A `from` that
+// starts with a full stop does not match right after an amount sign ($ # U+00A3 U+20AC U+00A5): in "$.50" the stop is
+// the amount's decimal point, not the calibre ".50".
 std::wstring apply_bias_terms(std::wstring_view text, const BiasDictionary& d);
 // Units: a number (an ASCII digit run not glued to a letter, a digit or a currency sign before it, so an amount such
 // as "$5mm" is left to the money pattern, with an optional decimal part: "." and digits), then nothing or one space
 // (U+0020, U+00A0, U+2009 or U+202F), then a unit key, followed by neither a letter nor a digit: the number stays, the
 // key becomes its words after one space, singular when the number is exactly "1" (not "1.0", nor the end of a larger
-// number such as "2,1"): "5mg" -> "5 milligrams", "1 mg" -> "1 milligram", "0.5mL" -> "0.5 millilitres", "16GB" -> "16
+// number such as "2,1", nor a fraction after a full stop with no letter or digit before it: ".1 mg" -> ".1
+// milligrams"): "5mg" -> "5 milligrams", "1 mg" -> "1 milligram", "0.5mL" -> "0.5 millilitres", "16GB" -> "16
 // gigabytes"; "5mgx", "x5mg" and "mg" alone are untouched. Keys match exactly (case-sensitive), the longest that fits
 // first ("km/h" before "km"). A key of one ASCII letter only glued to its number ("65W"; "Route 66 W" and "Grade 1 A"
 // are labels). A key with an apostrophe after it leaves the token as it is ("5 mg's", "the 5 W's"). A full stop after the
@@ -116,17 +119,17 @@ std::wstring apply_bias_units(std::wstring_view text, const BiasDictionary& d);
 // "from eighteen hundred-twenty hundred", while "1800-2000", phone numbers and ISO dates ("555-1234", "2026-10-31")
 // stay for the number rule. "2400", "1260", "600", "12345", "06:00", "1,430" and "3.1415" are untouched.
 std::wstring rewrite_military_time(std::wstring_view text);
-// Money magnitudes: [currency sign] integer part of 1-3 digits ["." decimals] magnitude, where the sign is one of
-// $ U+20AC U+00A3 U+00A5 (optional) and the magnitude K or k (thousand), M, m, MM, mm or mn (million), B, b, bn or bln
-// (billion), T or tn (trillion), as written, right after the number and followed by neither a letter nor a digit; the
-// character before the token (the sign, or the first digit) is no letter or digit, nor a '.' or ',' that follows a
-// digit (a larger number: "1,250K"). It becomes the number in words (the integer part in full: "two hundred fifty";
-// decimals " point " and their digits one by one), the magnitude and, after a sign, the currency in the plural (the
-// amount is never just one):
+// Money magnitudes: [currency sign] (integer part of 1-3 digits ["." decimals] | "." decimals) magnitude, where the
+// sign is one of $ U+20AC U+00A3 U+00A5 (optional) and the magnitude K or k (thousand), M, m, MM, mm or mn (million),
+// B, b, bn or bln (billion), T or tn (trillion), as written, right after the number and followed by neither a letter
+// nor a digit; the character before the token (the sign, or the number) is no letter or digit, nor a '.' or ',' that
+// follows a digit (a larger number: "1,250K"). It becomes the number in words (the integer part in full: "two hundred fifty";
+// decimals " point " and their digits one by one; a "." with no letter or digit before it and no integer part: "point"
+// and the decimals), the magnitude and, after a sign, the currency in the plural (the amount is never just one):
 // "250K" -> "two hundred fifty thousand", "1.5M" -> "one point five million", "$1.5M" -> "one point five million
-// dollars", "$3bn" -> "three billion dollars", "$1M" -> "one million dollars", and with the pound, euro and yen signs
-// "pounds", "euros" and "yen" ("10k" after a pound sign -> "ten thousand pounds"). "$2.50", "1,250K", "M&A", "5MB" and
-// "10km" are untouched; "4K" is read "four thousand" (the Financial bias is the user's choice).
+// dollars", ".5M" -> "point five million", "$.5M" -> "point five million dollars", "$3bn" -> "three billion
+// dollars", "$1M" -> "one million dollars", and with the pound, euro and yen signs "pounds", "euros" and "yen" ("10k"
+// after a pound sign -> "ten thousand pounds"). "$2.50", "1,250K", "M&A", "5MB" and "10km" are untouched; "4K" is read "four thousand" (the Financial bias is the user's choice).
 std::wstring rewrite_money_magnitudes(std::wstring_view text);
 // units -> terms -> patterns, in the dictionary's order of patterns. Units first, so a number keeps its unit ("5 yr" ->
 // "5 years") before a term with the same letters takes them alone ("yr" -> "year"); terms before the patterns, so a

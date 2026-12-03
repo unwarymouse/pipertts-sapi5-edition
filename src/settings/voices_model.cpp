@@ -58,6 +58,13 @@ int compare_text(const std::wstring& a, const std::wstring& b) {
 
 // The parts of a Piper id: "en_GB-northern_english_male-medium" -> "en_GB" and "medium".
 std::wstring id_prefix(const std::wstring& id) { return id.substr(0, id.find(L'-')); }
+
+// Takes FILE_ATTRIBUTE_READONLY off `path`; true when it was set and is now gone.
+bool clear_read_only(const std::wstring& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_READONLY)) return false;
+    return SetFileAttributesW(path.c_str(), attributes & ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY)) != FALSE;
+}
 std::wstring id_suffix(const std::wstring& id) {
     const size_t dash = id.rfind(L'-');
     return dash == std::wstring::npos ? std::wstring() : id.substr(dash + 1);
@@ -182,6 +189,7 @@ AddResult add_voice_from_file(const std::wstring& onnx_path, const std::wstring&
             error = L"Copying " + fs::path(c.from).filename().native() + L" failed: " + win32_message(code);
             return AddResult::CopyFailed;
         }
+        clear_read_only(c.to);   // CopyFileW copies the attribute: Remove voice could not delete a read-only copy
         copied.push_back(c.to);
     }
     new_id = stem;
@@ -197,7 +205,12 @@ bool remove_voice(const std::wstring& voices_dir, const std::wstring& id, std::w
     for (const wchar_t* suffix : {L".onnx", L".onnx.json", L".MODEL_CARD"}) {
         const std::wstring path = join_path(voices_dir, id + suffix);
         if (DeleteFileW(path.c_str())) continue;
-        const DWORD code = GetLastError();
+        DWORD code = GetLastError();
+        // A read-only file is deleted all the same (Add voice files used to copy the attribute along).
+        if (code == ERROR_ACCESS_DENIED && clear_read_only(path)) {
+            if (DeleteFileW(path.c_str())) continue;
+            code = GetLastError();
+        }
         if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) continue;
         error = L"Deleting " + id + suffix + L" failed: " + win32_message(code);
         return false;

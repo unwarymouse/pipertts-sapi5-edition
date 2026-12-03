@@ -42,6 +42,9 @@ struct RunState {
     // the rest zero; all zero = none. A fixed array, so the state stays a plain value that copies without allocating;
     // a character longer than this (a symbol with many marks: no emoji sequence in use comes near) is not carried.
     std::array<wchar_t, 16> symbol{};
+    // The text goes on after / ends in a letter, a digit, ')' or ']' (collapse_symbol_repeats): a '+' run there is said
+    // whole ("C++" cut after the "C").
+    bool operand = false;
     size_t symbols = 0;     // length of the symbol run the text goes on with / ends in
     char32_t letter = 0;    // the letter (case-folded) of the letter run the text goes on with / ends in, 0 = none
     size_t letters = 0;     // its length
@@ -78,23 +81,27 @@ std::wstring three_digit_words(std::wstring_view d3);     // "934" -> "nine thir
 // 1/2, dates with slashes).
 std::wstring rewrite_numbers(std::wstring_view text);
 // Links, left to right: "http://" or "https://" (any case) not glued to a letter, digit or one of - _ @ / \ (after a
-// '.' one starts a new address: "here.https://x.y"), up to the next whitespace; "www." not glued to a letter, digit or
-// one of . - _ @ / \, up to the next whitespace; an e-mail address ([A-Za-z0-9._%+-]+ "@" a domain ending in "." and
-// 2 or more letters); and a bare domain: label(.label)+ of [A-Za-z0-9-] labels at the start of a word (start of text,
-// whitespace or an opening bracket or quote before it) whose last label is a known top-level domain (a fixed list of
-// common ones: com, org, net, io, co, uk, de, app, dev, ...) in all lower or all upper case, not followed by "://",
-// then a '/' and a path up to the next whitespace, or the end, whitespace or punctuation. So file names and words
-// joined by a dot stay text ("readme.txt", "setup.exe", "Node.js", "home.then", "Hello.world", "It ends.In time",
-// "Mr.Smith", "C:\dir\file.txt"), while "example.com", "github.io" and "bbc.co.uk" are links, as are, with any ending,
+// '.' one starts a new address: "here.https://x.y"), up to its end; "www." not glued to a letter, digit or one of
+// . - _ @ / \, up to its end; an e-mail address ([A-Za-z0-9._%+-]+ "@" a domain ending in "." and 2 or more letters);
+// and a bare domain: label(.label)+ of [A-Za-z0-9-] labels at the start of a word (start of text, whitespace or an
+// opening bracket or quote before it) whose last label is a known top-level domain (a fixed list of common ones: com,
+// org, net, io, co, uk, de, app, dev, ...) in all lower or all upper case, not followed by "://", then a '/' and a
+// path up to its end, or the end, whitespace or punctuation. A link that runs on ends at the next whitespace or at the
+// first character beyond ASCII that is no letter, digit or combining mark, which no address holds unescaped: a dash
+// (U+2014 in "https://x.y" U+2014 "it's"), an ellipsis, a curly quote, the punctuation of Chinese and Japanese text
+// (U+3002, U+FF0C), an emoji; what follows it is read. Letters beyond ASCII (an international host or path) are part
+// of it. So file names and words joined by a dot stay text ("readme.txt", "setup.exe", "Node.js", "home.then",
+// "Hello.world", "It ends.In time", "Mr.Smith", "C:\dir\file.txt"), while "example.com", "github.io" and "bbc.co.uk" are links, as are, with any ending,
 // "https://example.zip/x" and "www.example.md". Trailing . , ; : ! ? ) stay outside a link. The site is the host's
 // last two labels, or its last three when there are three or more and the second-last is co, com, org, net, ac, gov or
-// edu ("example.co.uk"), lower case and joined by " dot " (a user, port, path or query is not part of the host).
+// edu ("example.co.uk"), lower case and joined by " dot " (a user, port, path or query is not part of the host); a
+// leading "www" label is left out first, so "www.gov.uk" is "gov dot uk".
 // Site -> "link to <site>" ("link" when no host is found, or when `max_site_label` is not 0 and the site holds a word
 // longer than it, which skip_long_words would take out: apply_text_rules passes the long-word limit while that rule is
 // on, so a site is never said as "link to  dot com"), Link -> "link", Skip -> removed with one adjacent whitespace
 // character (the one before it, else the one after), Full -> the text unchanged. A host of numbers only (an IP
 // address) has no name: "link". `run`, when given: its `link` says that the text goes on with a link the piece before
-// was cut in (a link heavier than a piece has no space to cut at), whose rest, up to the next whitespace, is left out
+// was cut in (a link heavier than a piece has no space to cut at), whose rest, up to where a link ends, is left out
 // like the link itself; it comes back true when the text ends in a link.
 std::wstring rewrite_links(std::wstring_view text, LinkMode mode, size_t max_site_label = 0, RunState* run = nullptr);   // http(s)://, www., name.tld/path, e-mail
 // Spec §3.4a symbol runs: a run of more than `keep` consecutive characters that are neither letters, digits nor
@@ -125,7 +132,8 @@ std::wstring trim_symbol_runs(std::wstring_view text, size_t keep = 3, RunState*
 // whose first '+' directly follows a letter, a digit, ')' or ']' ("C++", "i++", "arr[i]++"; "++i" and "a ++ b"
 // collapse). `run`, when given: its `symbol` is the character the text goes on with (all
 // zero: none) and comes back as the one the text ends in (none when it ends in anything else, in a '+' run said whole,
-// or in a character longer than the field). One pass, linear in the length of the text.
+// or in a character longer than the field); its `operand` says that the text goes on after a letter, a digit, ')' or
+// ']' and comes back as whether it ends in one. One pass, linear in the length of the text.
 std::wstring collapse_symbol_repeats(std::wstring_view text, RunState* run = nullptr);
 // Spec 3.4a repeated letters: a run of more than `keep` of the same letter keeps its first `keep` characters as written
 // and loses the rest: "wwww" -> "www", "soooooo" -> "sooo", "AAAAAaaaa" -> "AAA". Characters are those of

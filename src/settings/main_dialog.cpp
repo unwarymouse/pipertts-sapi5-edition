@@ -1721,6 +1721,8 @@ int run_selftest(HINSTANCE instance, const DialogContext& ctx) {
     const std::vector<HWND> voice_cycle = tab_cycle(dlg);
     t.check(voice_cycle == voice_order, L"Tab visits the tab strip, the Voice page, then the rest:" + control_ids(voice_cycle));
     check_button_rows(dlg, voice_page, t);
+    t.check(!IsWindowEnabled(GetDlgItem(voice_page, IDC_SPEAKER_LABEL)) == !IsWindowEnabled(GetDlgItem(voice_page, IDC_SPEAKER)),
+            L"the Speaker label is enabled with its box (Alt+P never leads on to the Speed slider)");
 
     // Whatever the real keyboard holds meanwhile (the user may type while the suite runs) is no part of the press: here
     // Alt, held in this thread's key state, which the filter would take for Ctrl+Alt+Tab.

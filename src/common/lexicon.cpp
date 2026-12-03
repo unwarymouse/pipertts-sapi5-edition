@@ -6,7 +6,6 @@
 #include <exception>
 #include <json.hpp>
 #include "bias.h"
-#include "logger.h"
 #include "paths.h"
 #include "utf.h"
 
@@ -217,7 +216,7 @@ bool save_lexicon(const std::wstring& path, const TextRules& rules, std::string&
 
 LexiconCache::LexiconCache(std::wstring path) : path_(std::move(path)) {}
 
-const TextRules& LexiconCache::current() {
+const TextRules& LexiconCache::current(std::string& problem) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
     unsigned long long stamp = 0;   // the file's last-write time; 0: no file
     if (GetFileAttributesExW(path_.c_str(), GetFileExInfoStandard, &data) && !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
@@ -228,7 +227,7 @@ const TextRules& LexiconCache::current() {
     TextRules fresh;
     std::string error;
     if (stamp == 0 || load_lexicon(path_, fresh, error)) rules_ = std::move(fresh);   // no file: the defaults
-    else global_log().log("speech text rules: %s; the rules in use stay", error.c_str());
+    else problem = error;
     return rules_;
 }
 

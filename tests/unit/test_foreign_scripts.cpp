@@ -149,3 +149,36 @@ TEST_CASE("foreign scripts: a long text is one pass") {
     for (int k = 0; k < 50000; ++k) greek += L"α ";
     CHECK(name_foreign_scripts(greek) == greek);
 }
+
+TEST_CASE("foreign scripts: the punctuation and symbols in a script's block are no letters of it") {
+    const Case cases[] = {
+        {L"Pad thai costs \u0E3F60 here", nullptr},                            // the baht sign
+        {L"It is \u17DB4000.", nullptr},                                        // the riel sign
+        {L"say \u03C0\u037E ok", nullptr},                                      // the Greek question mark after pi
+        {L"\u03C0\u0384 ok", nullptr},                                          // the Greek tonos, a spacing accent
+        {L"the letter \u05D2\u05F3 is", nullptr},                               // the Hebrew geresh
+        {L"He wrote \u0645\u0631\u062D\u0628\u0627\u061F and left", L"He wrote Arabic letters\u061F and left"},
+        {L"\u1230\u120B\u121D\u1362 ok", L"Ethiopic letters\u1362 ok"},         // the Ethiopic full stop
+        {L"\u30B0\u30E9\u30E1\u30B9\u30FB\u30F4\u30A1\u30EA\u30B9", L"Japanese letters"},   // the middle dot inside a run
+        {L"\u30B3\u30FC\u30D2\u30FC", L"Japanese letters"},                     // the prolonged sound mark U+30FC is a letter
+        {L"\u30B3\u30FC\u30D2\u30FC!", L"Japanese letters!"},
+        {L"\uFF7A\uFF70\uFF8B\uFF70", L"Japanese letters"},                     // halfwidth, U+FF70
+        {L"\u4EBA\u3005", L"Chinese letters"},                                  // the iteration mark U+3005
+        {L"\u0E19\u0E49\u0E33\u0E15\u0E32", L"Thai letters"},                 // a tone mark and sara am
+        {L"\u0E17\u0E35\u0E48\u0E19\u0E35\u0E48", L"Thai letters"},             // ends in a tone mark
+        {L"\u0C2A\u0C26\u0C02", L"Telugu letters"},                             // ends in the anusvara, a spacing mark
+        {L"\u1000\u102C\u1038", L"Burmese letters"},                            // ends in the visarga, a spacing mark
+        {L"\u0EA5\u0EB2\u0E86", L"Lao letters"},                                // U+0E86, newer than Windows' table
+    };
+    check_table(cases);
+}
+
+TEST_CASE("foreign scripts: an ideographic variation selector after the last letter belongs to the run") {
+    const Case cases[] = {
+        {L"name \u845B\U000E0100 ok", L"name Chinese letter ok"},             // VS17
+        {L"\u845B\U000E01EF\u57CE\U000E0100", L"Chinese letters"},            // VS256, and VS17 at the end
+        {L"name \u845B\uFE00 ok", L"name Chinese letter ok"},                  // VS1, as before
+        {L"x\U000E0100", nullptr},                                              // after no letter of a script: stays
+    };
+    check_table(cases);
+}
