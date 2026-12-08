@@ -27,3 +27,5 @@ dist/stage/
 .superpowers/
 .claude/
 *.log
+# Private session notes, kept locally only
+HANDOFF.md
