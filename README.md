@@ -7,7 +7,7 @@ control panel, screen readers such as NVDA, reading programs such as Balabolka, 
 is spoken by Piper, a neural text-to-speech system that runs on your own computer and needs no internet
 connection, and Piper TTS is free software under the GNU GPL v3.
 
-![The Voice tab of Piper TTS Voice Settings](docs/screenshots/voice-tab.png)
+<a href="docs/screenshots/voice-tab.png"><img src="docs/screenshots/voice-tab.png" alt="The Voice tab of Piper TTS Voice Settings" width="526"></a>
 
 ## What's new
 
