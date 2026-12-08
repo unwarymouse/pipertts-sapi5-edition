@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <winhttp.h>
 #include <functional>
 #include <mutex>
 #include <string>

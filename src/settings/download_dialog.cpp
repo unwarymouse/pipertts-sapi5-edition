@@ -220,7 +220,7 @@ int fetch_order(const std::wstring& local_name) {
     return 2;
 }
 
-Outcome download_files(const Shared& shared, const CatalogVoice& voice, const std::wstring& voices_dir, std::wstring& detail) {
+Outcome download_files(Shared& shared, const CatalogVoice& voice, const std::wstring& voices_dir, std::wstring& detail) {
     if (!ensure_directory(voices_dir)) {
         detail = L"The voices folder " + voices_dir + L" could not be created.";
         return Outcome::Failed;
