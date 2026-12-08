@@ -46,6 +46,7 @@ struct Shared {
     std::atomic<HWND> hwnd{nullptr};
     std::mutex post_mutex;   // held from reading hwnd until a message with a pointer is posted, and while hwnd is cleared
     std::atomic<bool> cancel{false};   // the running download stops at its next piece
+    Canceller canceller;               // ...or at once, when it waits on a stalled connection
 };
 
 struct CatalogMessage {
@@ -249,7 +250,7 @@ Outcome download_files(const Shared& shared, const CatalogVoice& voice, const st
             return !shared.cancel.load();
         };
         std::wstring error;
-        const Downloader::Result result = downloader.fetch_to_file(catalog_file_url(item.file->path), item.path, item.file->md5, progress, error);
+        const Downloader::Result result = downloader.fetch_to_file(catalog_file_url(item.file->path), item.path, item.file->md5, progress, error, &shared.canceller);
         if (result == Downloader::Result::Cancelled) return Outcome::Cancelled;
         if (result == Downloader::Result::ChecksumMismatch) return Outcome::Damaged;
         if (result != Downloader::Result::Ok) {
@@ -389,6 +390,10 @@ INT_PTR DownloadDialog::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                     } else if (HIWORD(wparam) == CBN_KILLFOCUS) {
                         SendMessageW(hwnd_, DM_SETDEFID, IDC_DOWNLOAD, 0);
                     }
+                    return TRUE;
+                case IDC_DETAILS:   // Enter in the read-only details box closes too: it must not start a download
+                    if (HIWORD(wparam) == EN_SETFOCUS) SendMessageW(hwnd_, DM_SETDEFID, IDCANCEL, 0);
+                    else if (HIWORD(wparam) == EN_KILLFOCUS) SendMessageW(hwnd_, DM_SETDEFID, IDC_DOWNLOAD, 0);
                     return TRUE;
                 case IDC_DOWNLOAD: start_download(); return TRUE;
                 case IDC_DL_CANCEL: cancel_download(); return TRUE;
@@ -551,6 +556,7 @@ void DownloadDialog::start_download() {
     if (!loaded_ || downloading_ || index < 0 || installed_[static_cast<size_t>(index)]) return;
     const CatalogVoice& v = voices_[static_cast<size_t>(index)];
     shared_->cancel = false;
+    shared_->canceller.reset();
     try {
         std::thread(download_voice, shared_, v, voices_dir_).detach();
     } catch (const std::system_error&) {
@@ -616,6 +622,7 @@ void DownloadDialog::on_done(std::unique_ptr<DoneMessage> message) {
 void DownloadDialog::cancel_download() {
     if (!downloading_ || shared_->cancel.load()) return;
     shared_->cancel = true;
+    shared_->canceller.cancel();
     set_status(L"Stopping the download...", true);
     update_controls();
 }
@@ -632,6 +639,7 @@ void DownloadDialog::close() {
     }
     closing_ = true;
     shared_->cancel = true;
+    shared_->canceller.cancel();
     set_status(L"Stopping the download...", true);
     update_controls();
 }

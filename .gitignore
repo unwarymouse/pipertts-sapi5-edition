@@ -1,5 +1,9 @@
 # Big binary voice models stay out of git (the .onnx.json and MODEL_CARD are kept)
 voices/*.onnx
+# Voices downloaded into voices/ by a register-dev build's Settings window stay out too; only the bundled voice's files are kept
+voices/*
+!voices/en_GB-northern_english_male-medium.onnx.json
+!voices/en_GB-northern_english_male-medium.MODEL_CARD
 # Third-party reference sources and downloaded archives
 research/refs/
 downloads/
@@ -19,3 +23,7 @@ third_party/libpiper.old/
 third_party/piper1-gpl/
 research/*.log
 dist/stage/
+# Local tool state and logs
+.superpowers/
+.claude/
+*.log

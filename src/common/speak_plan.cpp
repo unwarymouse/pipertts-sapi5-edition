@@ -170,6 +170,7 @@ void StepBuilder::flush(bool more_follows, std::wstring_view following) {
     if (more_follows && !spans.empty() && !ends_sentence(std::wstring_view(text_).substr(spans.back().offset), following))
         spans.back().sentence_end = false;
     const size_t first = steps_.size();
+    size_t seg = 0;   // spans and segments_ both rise: each span starts its search where the last one left off
     for (const TextSpan& span : spans) {
         SpeakStep step;
         step.text = text_.substr(span.offset, span.length);
@@ -177,8 +178,10 @@ void StepBuilder::flush(bool more_follows, std::wstring_view following) {
         step.volume = volume_;
         step.sentence_end = span.sentence_end;
         const size_t end = span.offset + span.length;
-        for (const Segment& g : segments_) {   // the fragments this piece draws on
-            if (g.run_offset >= end || g.run_offset + g.length <= span.offset) continue;
+        while (seg < segments_.size() && segments_[seg].run_offset + segments_[seg].length <= span.offset) ++seg;
+        for (size_t k = seg; k < segments_.size() && segments_[k].run_offset < end; ++k) {   // the fragments this piece draws on
+            const Segment& g = segments_[k];
+            if (g.run_offset + g.length <= span.offset) continue;
             const size_t from = std::max(g.run_offset, span.offset);
             const ULONG skipped = static_cast<ULONG>(std::min<size_t>(from - g.run_offset, g.src_length));
             step.sources.push_back({from - span.offset, g.src_offset + skipped, g.src_length - skipped});
@@ -188,12 +191,15 @@ void StepBuilder::flush(bool more_follows, std::wstring_view following) {
         step.src_length = range.length;
         push(std::move(step));
     }
+    size_t i = 0;
+    size_t last_offset = 0;
     for (Mark& m : marks_) {
         if (spans.empty()) {
             waiting_.push_back(std::move(m.name));
             continue;
         }
-        size_t i = 0;
+        if (m.run_offset < last_offset) i = 0;   // marks come in text order, so the span search goes on from the last one
+        last_offset = m.run_offset;
         while (i < spans.size() && m.run_offset > spans[i].offset + spans[i].length) ++i;
         if (i == spans.size()) {
             SpeakStep& last = steps_[first + spans.size() - 1];
@@ -292,7 +298,9 @@ namespace {
 // (no space or clause mark within the budget); false for a cut at whitespace or after a clause mark, which skips the
 // whitespace, and between runs, which markup separates.
 bool continues(const SpeakStep& before, const SpeakStep& step) {
+    // A sentence end is never a hard cut, though the next sentence can start right at it: "「本当？！」「うん」".
     return before.kind == SpeakStep::Kind::Piece && step.kind == SpeakStep::Kind::Piece && !before.spell_out && !step.spell_out &&
+           !before.sentence_end &&
            before.rate_adj == step.rate_adj && before.volume == step.volume && before.src_offset + before.src_length == step.src_offset;
 }
 } // namespace

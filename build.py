@@ -61,6 +61,7 @@ INNO_URL = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innos
 INNO_SHA = "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
 ISCC = TOOLS / "innosetup" / "ISCC.exe"
 DOCTEST_URL = "https://raw.githubusercontent.com/doctest/doctest/v2.4.11/doctest/doctest.h"
+DOCTEST_SHA = "44faa038e9c3f9728efbda143748d01124ea0a27f4bf78f35a15d8fab2e039fb"   # the LF file, as committed
 
 ENGINE_CLSID = "{D845E8A9-1AB1-43D1-911B-81B81F7BCD0F}"
 TOKEN_SUBKEY = r"SOFTWARE\Microsoft\Speech\Voices\Tokens\PiperTTS"
@@ -115,7 +116,7 @@ def download(url: str, dest: Path, sha: str | None = None):
     tmp = DOWNLOADS / (dest.name + ".part")
     print(f"downloading {url}", flush=True)
     req = urllib.request.Request(url, headers={"User-Agent": "piper-sapi-build"})
-    with urllib.request.urlopen(req) as r, open(tmp, "wb") as f:
+    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f)
     got = sha256(tmp)
     if sha and got != sha:
@@ -304,7 +305,8 @@ def compile_english_dictionary(upstream_data: Path, dest_data: Path) -> dict:
 def cmd_fetch(args):
     download(ORT_URL, ORT_ZIP, ORT_SHA)
     download(INNO_URL, INNO_EXE, INNO_SHA)
-    download(DOCTEST_URL, VENDOR / "doctest.h")
+    if not (VENDOR / "doctest.h").exists():   # committed; a CRLF checkout of it would not match the LF hash
+        download(DOCTEST_URL, VENDOR / "doctest.h", DOCTEST_SHA)
     if not (PIPER_SRC / "libpiper" / "CMakeLists.txt").exists():
         run(["git", "clone", "--depth", "1", "--branch", PIPER_TAG, PIPER_REPO, PIPER_SRC])
     head = subprocess.check_output(["git", "-C", str(PIPER_SRC), "rev-parse", "HEAD"], text=True).strip()
@@ -923,7 +925,10 @@ def cmd_stage(args):
     if not bias:
         sys.exit("data/bias holds no *.json dictionary")
     if STAGE.exists():   # deletes everything it can, .old files left by an earlier stage included
-        shutil.rmtree(STAGE, onerror=_retire_on_error)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(STAGE, onexc=lambda func, path, exc: _retire_on_error(func, path, (type(exc), exc, None)))
+        else:
+            shutil.rmtree(STAGE, onerror=_retire_on_error)
     for sub in ("bin/x64", "bin/x86", "voices", "bias"):
         (STAGE / sub).mkdir(parents=True, exist_ok=True)
     # A PiperSapi.dll that a SAPI program still has loaded was renamed to .old just above, so these copies cannot hit it.

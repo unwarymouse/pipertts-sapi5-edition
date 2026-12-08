@@ -70,6 +70,7 @@ public:
         handle_ = handle;
     }
     HINTERNET get() const { return handle_; }
+    void release() { handle_ = nullptr; }   // someone else closed it
     explicit operator bool() const { return handle_ != nullptr; }
 
 private:
@@ -165,7 +166,10 @@ HINTERNET open_session() {
 
 // The timeouts are WinHTTP's: name resolution, connect, send, and each receive, in milliseconds. The default redirect
 // policy follows HTTPS to HTTPS across hosts (the 302 to the CDN) and refuses HTTPS to HTTP.
-Result open_request(const std::wstring& url, int resolve_ms, int connect_ms, int send_ms, int receive_ms, Request& r, std::wstring& error) {
+// on_request(handle) is called once the request handle exists, before anything is sent; false stops with Cancelled.
+template <typename OnRequest>
+Result open_request(const std::wstring& url, int resolve_ms, int connect_ms, int send_ms, int receive_ms, Request& r, std::wstring& error,
+                    OnRequest&& on_request) {
     URL_COMPONENTS parts{};
     parts.dwStructSize = sizeof parts;
     parts.dwHostNameLength = parts.dwUrlPathLength = parts.dwExtraInfoLength = static_cast<DWORD>(-1);
@@ -185,6 +189,10 @@ Result open_request(const std::wstring& url, int resolve_ms, int connect_ms, int
     const DWORD flags = parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
     r.request.reset(WinHttpOpenRequest(r.connection.get(), L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!r.request) return network_failure(error);
+    if (!on_request(r.request.get())) {
+        error = L"The download was cancelled.";
+        return Result::Cancelled;
+    }
     if (!WinHttpSendRequest(r.request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(r.request.get(), nullptr))
         return network_failure(error);
@@ -237,7 +245,7 @@ Downloader::Result Downloader::fetch_to_memory(const std::wstring& url, std::str
     try {
         Request r;
         const int timeout = static_cast<int>(std::min<DWORD>(timeout_ms, INT_MAX));
-        if (const Result opened = open_request(url, timeout, timeout, timeout, timeout, r, error); opened != Result::Ok) return opened;
+        if (const Result opened = open_request(url, timeout, timeout, timeout, timeout, r, error, [](HINTERNET) { return true; }); opened != Result::Ok) return opened;
         std::string data;
         const Result read = read_body(r, error, [&](const char* bytes, DWORD size, uint64_t) {
             if (data.size() + size > kMaxMemoryBody) {
@@ -255,14 +263,68 @@ Downloader::Result Downloader::fetch_to_memory(const std::wstring& url, std::str
     }
 }
 
+void Canceller::cancel() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cancelled_ = true;
+    if (request_ && !closed_) {
+        WinHttpCloseHandle(request_);
+        closed_ = true;
+    }
+}
+
+void Canceller::reset() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cancelled_ = closed_ = false;
+    request_ = nullptr;
+}
+
+bool Canceller::cancelled() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cancelled_;
+}
+
+bool Canceller::attach(HINTERNET request) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cancelled_) return false;
+    request_ = request;
+    closed_ = false;
+    return true;
+}
+
+bool Canceller::detach() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool closed = closed_;
+    request_ = nullptr;
+    closed_ = false;
+    return closed;
+}
+
 Downloader::Result Downloader::fetch_to_file(const std::wstring& url, const std::wstring& dest_path, const std::string& expected_md5,
-                                             const Progress& progress, std::wstring& error) {
+                                             const Progress& progress, std::wstring& error, Canceller* canceller) {
     const std::wstring part = dest_path + L".part";
     Result result = Result::Ok;
+    const auto cancelled = [&] {
+        error = L"The download was cancelled.";
+        return Result::Cancelled;
+    };
     try {
         Request r;
-        result = open_request(url, 10000, 20000, 20000, 60000, r, error);
-        if (result != Result::Ok) return result;   // nothing was written yet
+        // Attached once the request exists; detached (before r closes its handles) on every way out of this block.
+        struct Attachment {
+            Canceller* canceller;
+            Request& r;
+            ~Attachment() {
+                if (canceller && r.request && canceller->detach()) r.request.release();
+            }
+        } attachment{nullptr, r};
+        result = open_request(url, 10000, 20000, 20000, 60000, r, error, [&](HINTERNET request) {
+            if (!canceller) return true;
+            if (!canceller->attach(request)) return false;
+            attachment.canceller = canceller;
+            return true;
+        });
+        if (result != Result::Ok)   // nothing was written yet
+            return canceller && canceller->cancelled() ? cancelled() : result;
         FileHandle file(CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!file) {
             error = L"Saving " + file_name(dest_path) + L" failed: " + system_message(GetLastError());
@@ -286,6 +348,7 @@ Downloader::Result Downloader::fetch_to_file(const std::wstring& url, const std:
             error = L"Saving " + file_name(dest_path) + L" failed: " + system_message(GetLastError());
             result = Result::WriteError;
         }
+        if (result == Result::NetworkError && canceller && canceller->cancelled()) result = cancelled();   // its handle was closed
         if (result == Result::Ok && !expected_md5.empty() && !same_digest(md5.hex(), expected_md5)) {
             error = L"The downloaded file " + file_name(dest_path) + L" is damaged (its MD5 checksum does not match).";
             result = Result::ChecksumMismatch;

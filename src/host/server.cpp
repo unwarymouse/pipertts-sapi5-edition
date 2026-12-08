@@ -218,7 +218,9 @@ bool Server::idle_expired() {
         std::lock_guard lock(queue_mutex_);
         if (!queue_.empty() || current_conn_) return false;
     }
-    return GetTickCount64() - last_activity_ >= static_cast<ULONGLONG>(opts_.idle_seconds) * 1000;
+    const ULONGLONG last = last_activity_.load();   // read before now: a later store cannot make the difference wrap
+    const ULONGLONG now = GetTickCount64();
+    return now > last && now - last >= static_cast<ULONGLONG>(opts_.idle_seconds) * 1000;
 }
 
 void Server::serve(std::shared_ptr<Connection> conn) {
@@ -257,8 +259,8 @@ void Server::serve(std::shared_ptr<Connection> conn) {
     conn->closed = true;   // no new frames from here on, and the worker drops this client's synthesis
     cancel_jobs_of(conn.get(), 0);
     conn->finish();        // what is already queued (a refused HELLO's ERROR) may still leave, briefly
+    last_activity_ = GetTickCount64();   // before the count drops: idle_expired must never see 0 with an old time
     --connections_;
-    last_activity_ = GetTickCount64();
     conn->finished = true;
 }
 

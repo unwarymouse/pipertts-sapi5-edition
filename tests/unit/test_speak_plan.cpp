@@ -307,6 +307,20 @@ TEST_CASE("spoken_texts: a symbol run cut into pieces keeps three symbols in all
 
 // The 1.2 rules go on across the same hard cuts (spec 3.4a): a run of one letter longer than a piece keeps three letters
 // in all, and a word cut in two by the splitter is skipped in both of its pieces ('a' weighs 1: 200 fill a piece).
+// A CJK sentence end needs no space after it, so the next sentence starts where the last one ended: that is no hard
+// cut, and the symbol run of the first ("？！」") must not eat the opening bracket of the second.
+TEST_CASE("spoken_texts: a sentence that starts right after a CJK sentence end starts a new symbol run") {
+    const auto steps = build_steps({text_item(L"「本当？！」「うん」", 0)}, 200);
+    REQUIRE(steps.size() == 2);
+    CHECK(steps[0].sentence_end);
+    CHECK(steps[1].src_offset == steps[0].src_offset + steps[0].src_length);
+    TextRules runs_only;
+    runs_only.symbol_repeats = false;
+    const auto said = spoken_texts(steps, runs_only, false);
+    REQUIRE(said.size() == 2);
+    CHECK(said[1] == L"「うん」");
+}
+
 TEST_CASE("spoken_texts: a letter run and a long word cut into pieces go on from piece to piece") {
     const std::wstring letters(300, L'a');
     const auto steps = build_steps({text_item(letters.c_str(), 0)}, 200);
