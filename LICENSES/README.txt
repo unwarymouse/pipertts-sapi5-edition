@@ -14,8 +14,8 @@ Source code
 The complete source code of this version of Piper TTS (the SAPI engine, the voice host, the settings
 window, the installer script and the build script) is distributed with every binary release as
 PiperTTS-Source-<version>.zip, a separate download beside the installer (PiperTTS-Setup-<version>.exe,
-which does not hold it); a public
-repository address will be added here when one exists. Its build script (build.py) fetches and builds
+which does not hold it), and in the public repository at
+https://github.com/unwarymouse/pipertts-sapi5-edition. Its build script (build.py) fetches and builds
 the exact sources of the components below:
 
 - Piper (libpiper, which builds piper.dll): OHF-Voice/piper1-gpl v1.8.0, commit
