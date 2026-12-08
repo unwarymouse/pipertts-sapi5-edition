@@ -203,6 +203,8 @@ light otherwise; a High Contrast theme always wins.
 
 ### Voice tab
 
+![The Voice tab of Piper TTS Voice Settings](docs/screenshots/voice-tab.png)
+
 - **Installed voices**: your voices, with language, quality, number of speakers and size. "(active)"
   marks the voice Piper TTS speaks with; the line below the tabs names it when the window opens ("Voice
   ready: ...") and when you press Use selected voice.
